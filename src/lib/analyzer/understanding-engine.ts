@@ -818,7 +818,7 @@ export async function tryGroundedAiSynthesis(
   }
 
   const contextBlock = evidencePackets
-    .map((p) => `[${p.id}] (${p.source.label} — ${p.source.url}):\n${p.content}`)
+    .map((p) => `[${p.id}] (${p.source.label}: ${p.source.url}):\n${p.content}`)
     .join("\n\n");
 
   const systemPrompt = `You explain AI models from Hugging Face (such as "${repoId}") to ordinary, non-technical users who want to know what a model can actually help them do.
@@ -846,7 +846,7 @@ REWRITE EXAMPLES (follow this exact tone):
 7. Technical: "Demonstrates strong performance across ARC-C, ARC-E, MMLU and GPQA benchmarks."
    Write instead: "It has performed well in tests that measure reasoning, general knowledge and problem-solving."
 
-For "unverifiedOrMissing", never mention filenames like "config.json" or "README.md" or internal specs like "layer/attention geometry" — only mention practical gaps in plain language if helpful (e.g. "The creator hasn't listed known edge cases yet.").`;
+For "unverifiedOrMissing", never mention filenames like "config.json" or "README.md" or internal specs like "layer/attention geometry": only mention practical gaps in plain language if helpful (e.g. "The creator hasn't listed known edge cases yet.").`;
 
   try {
     let rawJsonText: string | null = null;
@@ -1244,7 +1244,7 @@ export async function analyzeModelUnderstanding(
     );
   }
 
-  // 1. WHAT IT DOES — extracted from intro/overview/description sections + paper abstract + verified lineage
+  // 1. WHAT IT DOES: extracted from intro/overview/description sections + paper abstract + verified lineage
   const introSections = sections.filter(
     (s, idx) =>
       idx === 0 ||
@@ -1494,7 +1494,7 @@ export async function analyzeModelUnderstanding(
     });
   } else if (license.commercialUseAllowed === false) {
     whyItsUseful.push({
-      text: "Intended for personal learning or research — check its license before using it in commercial products.",
+      text: "Intended for personal learning or research: check its license before using it in commercial products.",
       sources: [hubModelSource],
     });
   }
@@ -1543,7 +1543,7 @@ export async function analyzeModelUnderstanding(
 
   const dedupedWhyUseful = dedupePoints(whyItsUseful, 4);
 
-  // 3. WHAT YOU CAN BUILD — grounded strictly in Intended Use / Usage / Applications prose, bullets & real code blocks
+  // 3. WHAT YOU CAN BUILD: grounded strictly in Intended Use / Usage / Applications prose, bullets & real code blocks
   const buildPoints: GroundedPoint[] = [...codeUsagePoints];
   const useSectionRegex =
     /\b(intended\s*use|direct\s*use|downstream|applications?|use\s*cases?|usage|how\s*to\s*use|getting\s*started|examples?|inference)\b/i;
@@ -1613,7 +1613,7 @@ export async function analyzeModelUnderstanding(
       ? "The creator hasn't listed specific example projects yet, so it's best suited for the general tasks shown above."
       : null;
 
-  // 4. LIMITATIONS — grounded strictly in Limitations/Bias/Risks/Notes sections + hard config/license constraints
+  // 4. LIMITATIONS: grounded strictly in Limitations/Bias/Risks/Notes sections + hard config/license constraints
   const limitPoints: GroundedPoint[] = [];
   for (const sec of sections) {
     if (!LIMITATION_WORD_IN_HEADING(sec.heading)) continue;

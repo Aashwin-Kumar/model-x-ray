@@ -363,7 +363,7 @@ function buildRelevantPrecisionOptions(
       {
         id: "fp16",
         label: "16-bit (FP16 / BF16)",
-        sublabel: "Standard production precision — full retrieval/classification accuracy",
+        sublabel: "Standard production precision: full retrieval/classification accuracy",
         totalGb: fp16Total,
         weightsGb: fp16Weights,
         recommended: true,

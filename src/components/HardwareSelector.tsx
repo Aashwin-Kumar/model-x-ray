@@ -43,7 +43,7 @@ const SYSTEM_TYPES: ReadonlyArray<{
   {
     id: "standard-pc",
     title: "Laptop / PC (CPU only)",
-    subtitle: "Integrated graphics only — runs on System RAM",
+    subtitle: "Integrated graphics only, runs on System RAM",
     icon: Laptop,
   },
   {

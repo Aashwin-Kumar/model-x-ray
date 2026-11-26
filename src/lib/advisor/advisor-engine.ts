@@ -298,7 +298,7 @@ function detectFormatAndBackends(
     }
   } else if (hasSafetensors) {
     format = report.hardware.nativePrecision
-      ? `Safetensors (${report.hardware.nativePrecision})`
+      ? `Safetensors · ${report.hardware.nativePrecision}`
       : "Safetensors";
 
     if (workload === "audio") {
@@ -535,8 +535,8 @@ export function evaluateAdvisorCandidates(
         ? "Runnable locally/offline after one-time gated repository approval & weight download."
         : "Public weights can be downloaded once and executed 100% offline with zero outbound telemetry.",
       hostedProviderPolicy: report.hostedInference.available
-        ? `Hosted API available via ${report.hostedInference.providers.map((p) => p.provider).join(", ") || "Hugging Face Inference"} — prompts are sent to third-party servers under provider terms.`
-        : "No public hosted inference provider active; intended for self-hosted / local execution.",
+        ? `Hosted API available via ${report.hostedInference.providers.map((p) => p.provider).join(", ") || "Hugging Face Inference"}. Prompts are sent to third-party servers under provider terms.`
+        : "No public hosted inference provider active. Intended for self-hosted or local execution.",
       runtimeSecurityNotes: [
         format.includes("Safetensors")
           ? "Uses safetensors format (avoids arbitrary code execution risks of raw pickle files)."
@@ -562,11 +562,10 @@ export function evaluateAdvisorCandidates(
       limitations.push("Validate accuracy and latency on your own domain prompts before production.");
     }
 
-    const whySelected = `${report.hardware.parameterDisplay} ${taskCfg.label.toLowerCase()} by ${report.author} — verified ${format} format for ${
+    const whySelected =
       effectiveDeployment === "hosted-api"
-        ? "Hosted Inference API"
-        : backends.join(" / ")
-    }, ${report.license.displayName} licence.`;
+        ? `Selected as a proven ${report.hardware.parameterDisplay} ${taskCfg.label.toLowerCase()} from ${report.author} with active serverless API availability and ${report.license.badgeText.toLowerCase()} terms.`
+        : `Selected for ${req.priority === "speed" ? "low-latency throughput" : req.priority === "quality" ? "maximum capability within budget" : "balanced capability and memory headroom"}: fits in ~${requiredMemoryGb} GB (${usableMemoryGb} GB budget) with verified ${backends.join(", ")} support.`;
 
     scored.push({
       repoId: report.repoId,

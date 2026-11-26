@@ -414,7 +414,7 @@ export function ModelXRayApp() {
         currentRepoIdRef.current &&
         currentRepoIdRef.current.toLowerCase() === nextModel.toLowerCase()
       ) {
-        // Same model — let HardwareSelector handle hw step popstate without re-fetching
+        // Same model: let HardwareSelector handle hw step popstate without re-fetching
         return;
       }
 

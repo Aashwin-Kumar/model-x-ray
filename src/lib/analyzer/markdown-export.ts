@@ -16,7 +16,7 @@ export function formatReportAsMarkdown(report: ModelXRayReport): string {
       `- **Context Window:** ${report.taxonomy.contextWindow.tokens.toLocaleString()} tokens (~${report.taxonomy.contextWindow.approxWords.toLocaleString()} words)`
     );
   }
-  lines.push(`- **License:** ${report.license.displayName} — ${report.license.badgeText}`);
+  lines.push(`- **License:** ${report.license.displayName}: ${report.license.badgeText}`);
   lines.push(`- **Downloads / Likes:** ${report.downloads.toLocaleString()} / ${report.likes.toLocaleString()}`);
   lines.push("");
 

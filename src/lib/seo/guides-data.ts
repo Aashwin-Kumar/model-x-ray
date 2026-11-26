@@ -132,7 +132,7 @@ export const EDITORIAL_GUIDES: readonly GuideArticle[] = [
       {
         heading: "Dense models vs. Mixture-of-Experts (MoE)",
         paragraphs: [
-          "In a dense model, every parameter participates in every forward pass. In an MoE model, only a subset of expert parameters is active per token—giving faster inference per token while still requiring enough RAM/VRAM to hold all total weights.",
+          "In a dense model, every parameter participates in every forward pass. In an MoE model, only a subset of expert parameters is active per token, giving faster inference per token while still requiring enough RAM/VRAM to hold all total weights.",
         ],
       },
     ],
@@ -182,7 +182,7 @@ export const EDITORIAL_GUIDES: readonly GuideArticle[] = [
     slug: "what-are-ai-model-benchmarks",
     title: "What Are AI Model Benchmarks (and When Not to Trust Them)",
     description:
-      "Understand MMLU, HumanEval, GSM8K, MATH, and GPQA—what each benchmark measures, common pitfalls like data contamination, and how to read scores.",
+      "Understand MMLU, HumanEval, GSM8K, MATH, and GPQA: what each benchmark measures, common pitfalls like data contamination, and how to read scores.",
     category: "Benchmarks",
     readingTimeMinutes: 6,
     publishedAt: "2026-11-26",
@@ -223,7 +223,7 @@ export const EDITORIAL_GUIDES: readonly GuideArticle[] = [
     updatedAt: "2026-11-26",
     targetKeyword: "best open source AI models",
     summary:
-      "No single open-source model wins every workload. Matching the model architecture to your exact task—chat, code, embeddings, or audio—cuts compute costs dramatically.",
+      "No single open-source model wins every workload. Matching the model architecture to your exact task (chat, code, embeddings, or audio) cuts compute costs dramatically.",
     sections: [
       {
         heading: "Compact & everyday instruction models",
@@ -331,7 +331,7 @@ export const EDITORIAL_GUIDES: readonly GuideArticle[] = [
       {
         heading: "Training mix and Fill-in-the-Middle (FIM)",
         paragraphs: [
-          "Code models trained with Fill-in-the-Middle objectives can complete code inside an existing file while respecting both prefix and suffix context—essential for IDE autocomplete.",
+          "Code models trained with Fill-in-the-Middle objectives can complete code inside an existing file while respecting both prefix and suffix context, which is essential for IDE autocomplete.",
         ],
       },
       {

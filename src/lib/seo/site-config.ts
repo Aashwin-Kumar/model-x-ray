@@ -2,7 +2,7 @@ import type { ModelXRayReport } from "@/lib/analyzer/types";
 
 export const SITE_NAME = "MODELXRAY";
 export const SITE_TITLE_DEFAULT =
-  "MODELXRAY — Know Any AI Model Before You Run It";
+  "MODELXRAY: Know Any AI Model Before You Run It";
 export const SITE_DESCRIPTION =
   "Analyze any Hugging Face AI model in seconds. Check hardware compatibility, VRAM requirements, licence terms, benchmarks, and plain-English capabilities.";
 

@@ -340,10 +340,10 @@ export function analyzeLicenseFromId(rawLicense: string | null): LicenseAnalysis
       rawLicense: null,
       displayName: "No License Specified",
       status: "unknown",
-      badgeText: "License Missing — Legal Risk",
+      badgeText: "License Missing: Legal Risk",
       commercialUseAllowed: null,
       summary:
-        "This repository does not declare a standard license in its metadata. Under copyright law, no license defaults to 'All Rights Reserved' — do not use commercially without checking the model card or contacting the author.",
+        "This repository does not declare a standard license in its metadata. Under copyright law, no license defaults to 'All Rights Reserved': do not use commercially without checking the model card or contacting the author.",
       requirements: [
         "Verify licensing terms manually in the repository files before any commercial use",
       ],
@@ -406,7 +406,7 @@ export function analyzeLicenseFromId(rawLicense: string | null): LicenseAnalysis
       rawLicense,
       displayName: "Custom License ('other')",
       status: "conditional",
-      badgeText: "Custom License — Read Terms",
+      badgeText: "Custom License: Read Terms",
       commercialUseAllowed: null,
       summary:
         "This model uses a custom license file in the repository rather than a standard SPDX license. Commercial rights depend on the author's custom LICENSE file.",

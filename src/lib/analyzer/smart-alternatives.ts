@@ -477,7 +477,7 @@ export function rankCandidatesForHardware(
       continue;
     }
 
-    // 3. HARD METADATA GATE: Must have a verified parameter count — never guess!
+    // 3. HARD METADATA GATE: Must have a verified parameter count: never guess!
     if (
       candidateReport.hardware.parameterBillions === null ||
       candidateReport.hardware.parameterBillions <= 0.08
@@ -533,7 +533,7 @@ export function rankCandidatesForHardware(
     const utilRatio = evalResult.requiredMemoryGb / evalResult.usableMemoryGb;
     const hasComfortableHeadroom = utilRatio <= 0.85;
 
-    // Determine confidence tier honestly — never claim Best Match if format is unverified
+    // Determine confidence tier honestly: never claim Best Match if format is unverified
     let confidenceTier: RecommendationConfidence;
     let confidenceLabel: string;
     if (backendCheck.formatVerified && hasComfortableHeadroom) {
@@ -657,7 +657,7 @@ export function rankCandidatesForHardware(
       isTopPick: false,
       confidenceTier,
       confidenceLabel,
-      whyBestForYou: `${whyParts[0]} — ${whyParts.slice(1).join(", ")}.`,
+      whyBestForYou: `${whyParts[0]}: ${whyParts.slice(1).join(", ")}.`,
       score: Math.round(score * 10) / 10,
       rawScore: score,
     });

@@ -4,7 +4,7 @@ import type { HfModelApiResponse } from "../types";
 
 describe("smart-alternatives (rankCandidatesForHardware)", () => {
   const mixedCandidates: HfModelApiResponse[] = [
-    // Legacy CI artifact — MUST BE REJECTED
+    // Legacy CI artifact: MUST BE REJECTED
     {
       id: "openai-community/gpt2",
       author: "openai-community",
@@ -14,7 +14,7 @@ describe("smart-alternatives (rankCandidatesForHardware)", () => {
       safetensors: { total: 124_000_000 },
       createdAt: "2019-02-14T00:00:00.000Z",
     },
-    // Raw Base model when user wanted Instruct — MUST BE REJECTED
+    // Raw Base model when user wanted Instruct: MUST BE REJECTED
     {
       id: "Qwen/Qwen2.5-7B",
       author: "Qwen",
@@ -24,7 +24,7 @@ describe("smart-alternatives (rankCandidatesForHardware)", () => {
       safetensors: { total: 7_615_000_000 },
       createdAt: "2024-09-18T00:00:00.000Z",
     },
-    // LoRA adapter without standalone weights — MUST BE REJECTED
+    // LoRA adapter without standalone weights: MUST BE REJECTED
     {
       id: "random-user/qwen-7b-lora",
       author: "random-user",
@@ -35,7 +35,7 @@ describe("smart-alternatives (rankCandidatesForHardware)", () => {
       safetensors: { total: 4_000_000_000 },
       createdAt: "2025-05-01T00:00:00.000Z",
     },
-    // Oversized 14B model (~9.2 GB Q4 > 8 GB usable RAM) — MUST BE REJECTED
+    // Oversized 14B model (~9.2 GB Q4 > 8 GB usable RAM): MUST BE REJECTED
     {
       id: "Qwen/Qwen2.5-14B-Instruct",
       author: "Qwen",

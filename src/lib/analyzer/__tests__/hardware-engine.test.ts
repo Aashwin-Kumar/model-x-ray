@@ -153,7 +153,7 @@ describe("hardware-engine & hardware-advisor", () => {
     expect(mac24.estimatedTokPerSec).toBeGreaterThan(20);
     expect(mac24.safeContextTokens).toBeGreaterThan(8000);
 
-    // 32 GB Dedicated GPU (e.g. RTX 5090 — no arbitrary 24 GB cap!) -> fits 16-bit natively at very high speed
+    // 32 GB Dedicated GPU (e.g. RTX 5090: no arbitrary 24 GB cap!) -> fits 16-bit natively at very high speed
     const gpu32 = evaluateCustomHardware(report, {
       platformId: "gaming-gpu",
       primaryMemoryGb: 32,

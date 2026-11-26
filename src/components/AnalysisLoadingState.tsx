@@ -150,7 +150,7 @@ export function AnalysisLoadingState({
               />
               <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
                 Your request is still running ({elapsedSec}s). Large repositories
-                or busy Hugging Face servers can take extra time—no action
+                or busy Hugging Face servers can take extra time, so no action
                 needed.
               </p>
             </div>
@@ -168,7 +168,7 @@ export function AnalysisLoadingState({
               <div className="space-y-3">
                 <p className="text-xs leading-relaxed text-[var(--text-secondary)] sm:text-sm">
                   Still waiting for a response ({elapsedSec}s). The request is
-                  still active in the background—you can keep waiting, retry a
+                  still active in the background. You can keep waiting, retry a
                   fresh request, or cancel and browse other models.
                 </p>
                 <div className="flex flex-wrap items-center gap-2">

@@ -487,7 +487,7 @@ export function analyzeTaxonomy(
       }
     }
     caveats.add(
-      "Encoder-only model: Generates vector embeddings for similarity/retrieval — it cannot chat or generate text."
+      "Encoder-only model: Generates vector embeddings for similarity/retrieval: it cannot chat or generate text."
     );
   } else if (workloadFamily === "audio") {
     for (const item of pipelineSpec?.defaultUseCases ?? []) {

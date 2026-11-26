@@ -14,7 +14,7 @@ export function ModelXRayLogo({
       aria-label="MODELXRAY"
       className={className}
     >
-      {/* MODEL — ultra-thin geometric sans-serif */}
+      {/* MODEL: ultra-thin geometric sans-serif */}
       <g
         stroke="currentColor"
         strokeWidth="4.6"
@@ -34,13 +34,13 @@ export function ModelXRayLogo({
         <path d="M 392 4 V 112 H 451" />
       </g>
 
-      {/* X — exact bold geometric neon green (#76FD00) */}
+      {/* X: exact bold geometric neon green (#76FD00) */}
       <path
         d="M 451 2 H 480 L 499.5 34 L 519 2 H 548 L 514 57 L 548 114 H 519 L 499.5 81 L 480 114 H 451 L 485 57 Z"
         fill="#76FD00"
       />
 
-      {/* RAY — bold solid geometric sans-serif */}
+      {/* RAY: bold solid geometric sans-serif */}
       <g fill="currentColor">
         {/* R */}
         <path

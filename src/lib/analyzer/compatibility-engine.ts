@@ -820,12 +820,12 @@ export function evaluateHardwareCompatibility(
     provenance: null,
   };
 
-  // Insufficient metadata guard — NEVER fabricate a false compatibility verdict!
+  // Insufficient metadata guard: NEVER fabricate a false compatibility verdict!
   if (!selectedVariant || selectedVariant.weightMemoryBytes === null) {
     return {
       outcome: "insufficient-metadata",
       outcomeLabel: "Insufficient Metadata",
-      headline: "Cannot verify compatibility — weight size unavailable",
+      headline: "Cannot verify compatibility: weight size unavailable",
       explanation:
         "This repository does not publish verifiable weight file sizes or parameter counts. We do not guess compatibility without primary model metadata.",
       deviceName:
@@ -1083,7 +1083,7 @@ export function evaluateHardwareCompatibility(
 
   if (selectedVariant.provenance === "theoretical-estimate") {
     assumptions.push(
-      `The selected ${selectedVariant.precisionFormat} option is a theoretical conversion estimate — it is not officially published in this repository.`
+      `The selected ${selectedVariant.precisionFormat} option is a theoretical conversion estimate: it is not officially published in this repository.`
     );
   }
   if (input.platformId === "apple-silicon") {

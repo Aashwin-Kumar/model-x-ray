@@ -23,7 +23,7 @@ const HTML_ENTITY_MAP = new Map<string, string>([
   ["&quot;", '"'],
   ["&#39;", "'"],
   ["&apos;", "'"],
-  ["&mdash;", "—"],
+  ["&mdash;", ": "],
   ["&ndash;", "–"],
   ["&middot;", "·"],
   ["&bull;", "•"],

@@ -15,7 +15,7 @@ import {
 export const revalidate = 3600;
 
 export const metadata: Metadata = {
-  title: "Open-Source AI Model Directory — Architecture, VRAM & Benchmarks",
+  title: "Open-Source AI Model Directory: Architecture, VRAM & Benchmarks",
   description:
     "Browse open-source Hugging Face AI models with verified parameter counts, hardware compatibility checks, licence terms, and published benchmarks.",
   alternates: {

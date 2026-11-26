@@ -151,7 +151,7 @@ export const REAL_DEVICE_PRESETS: readonly RealDevicePreset[] = [
     supportsMultiGpu: false,
   },
 
-  // --- Dedicated GPU (Laptop & Desktop PC — NVIDIA & AMD) ---
+  // --- Dedicated GPU (Laptop & Desktop PC: NVIDIA & AMD) ---
   {
     id: "gpu-rtx-entry-4-6",
     platformId: "gaming-gpu",

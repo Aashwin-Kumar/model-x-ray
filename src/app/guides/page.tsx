@@ -8,7 +8,7 @@ import { EDITORIAL_GUIDES } from "@/lib/seo/guides-data";
 import { absoluteUrl } from "@/lib/seo/site-config";
 
 export const metadata: Metadata = {
-  title: "Developer Guides — Open-Source AI Models, VRAM & Benchmarks",
+  title: "Developer Guides: Open-Source AI Models, VRAM & Benchmarks",
   description:
     "Practical engineering guides for evaluating open-source LLMs, reading Hugging Face model cards, understanding quantization, and comparing benchmarks.",
   alternates: {

@@ -213,7 +213,7 @@ export async function findRecommendedAlternatives(
       item.parameterBillions !== null &&
       item.parameterBillions < currentParams * 0.65
     ) {
-      reason = `Much lighter (${item.parameterDisplay}) — requires ~${candidateRequiredGb ?? "?"} GB instead, making local runs far easier`;
+      reason = `Much lighter (${item.parameterDisplay}): requires ~${candidateRequiredGb ?? "?"} GB instead, making local runs far easier`;
     } else if (!current.hostedInference.available && item.hostedInference) {
       reason = "Includes a live hosted API endpoint so you can run it without local GPU memory";
     } else if (

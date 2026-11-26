@@ -7,7 +7,7 @@ import { SubpageNav } from "@/components/SubpageNav";
 import { absoluteUrl } from "@/lib/seo/site-config";
 
 export const metadata: Metadata = {
-  title: "ModelXray Advisor — Rule-Based AI Model Recommender",
+  title: "ModelXray Advisor: Rule-Based AI Model Recommender",
   description:
     "Find open-source Hugging Face models that match your task, RAM/VRAM budget, backend, licence, and privacy constraints using deterministic compatibility rules.",
   alternates: {
@@ -58,28 +58,33 @@ export default function AdvisorPage() {
       <JsonLd data={structuredData} />
       <SubpageNav />
 
-      <main className="mx-auto max-w-5xl space-y-8 px-4 pb-24 pt-4 sm:px-6">
-        <header className="space-y-3">
-          <nav aria-label="Breadcrumb" className="text-xs text-[var(--text-muted)]">
-            <Link href="/" className="hover:text-[var(--text-primary)]">
+      <main className="mx-auto max-w-6xl space-y-8 px-4 pb-24 pt-2 sm:px-6">
+        <header className="border-b-2 border-[var(--border-subtle)] pb-6">
+          <div className="flex flex-wrap items-center gap-2.5 text-xs">
+            <Link
+              href="/"
+              className="font-tech uppercase tracking-wider text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
+            >
               Home
-            </Link>{" "}
-            <span aria-hidden="true">/</span>{" "}
-            <span className="text-[var(--text-secondary)]">Advisor</span>
-          </nav>
+            </Link>
+            <span aria-hidden="true" className="text-[var(--text-muted)]">
+              /
+            </span>
+            <span className="font-tech uppercase tracking-wider text-[var(--accent-text)]">
+              Advisor
+            </span>
+          </div>
 
-          <span className="inline-block rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-[0.1em] text-[var(--accent-text)]">
-            Deterministic Rule Engine
-          </span>
-
-          <h1 className="text-3xl font-extrabold tracking-tight text-[var(--text-primary)] sm:text-4xl">
-            ModelXray Advisor
-          </h1>
-          <p className="max-w-2xl text-sm leading-relaxed text-[var(--text-secondary)] sm:text-base">
-            Filter live Hugging Face models against your exact task, RAM/VRAM
-            budget, deployment mode, and privacy constraints—with zero
-            generative-AI guesswork.
-          </p>
+          <div className="mt-4 flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
+            <h1 className="font-display text-4xl uppercase leading-[1.02] tracking-[0.02em] text-[var(--text-primary)] sm:text-6xl">
+              Model Advisor
+            </h1>
+            <p className="max-w-xl text-sm leading-relaxed text-[var(--text-secondary)] sm:text-[15px]">
+              Deterministic compatibility matching over live Hugging Face
+              metadata. Specify your task, memory budget, and privacy rules to
+              compare verified candidates side by side.
+            </p>
+          </div>
         </header>
 
         <AdvisorClient />

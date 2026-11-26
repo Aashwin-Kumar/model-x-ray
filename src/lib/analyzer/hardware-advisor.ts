@@ -120,7 +120,7 @@ function roundOne(val: number): number {
 }
 
 /**
- * Computes realistic usable memory after OS / display / driver overhead — without
+ * Computes realistic usable memory after OS / display / driver overhead: without
  * artificially taxing high-RAM systems (e.g. a 64 GB PC reserves ~4.5 GB for the OS, not 18 GB!).
  */
 function computeUsableMemoryGb(spec: UserHardwareSpec): {
@@ -257,7 +257,7 @@ function formatHumanPrecisionOption(
     if (opt.id === "fp16") {
       return {
         title: "16-bit Standard",
-        description: `Recommended half-precision — full accuracy with low ${memWord} usage`,
+        description: `Recommended half-precision: full accuracy with low ${memWord} usage`,
       };
     }
     return {
@@ -298,7 +298,7 @@ function formatHumanPrecisionOption(
       title: "4-bit Compressed",
       description:
         platformId === "standard-pc"
-          ? "Best choice for CPU — smallest RAM footprint and fastest response speed"
+          ? "Best choice for CPU: smallest RAM footprint and fastest response speed"
           : `Best balance of quality, speed, and ${memWord} efficiency`,
     };
   }
@@ -419,7 +419,7 @@ export function evaluateCustomHardware(
         usableMemoryGb: usableGb,
         level: "usable",
         verdictBadge: "Partial GPU Offload",
-        headline: `Exceeds ${totalPrimaryGb} GB VRAM — runs via RAM offload`,
+        headline: `Exceeds ${totalPrimaryGb} GB VRAM: runs via RAM offload`,
         explanation: `${smallestHuman.title} needs ${roundOne(smallestOption.totalGb)} GB (${deficit} GB above your ${usableGb} GB usable VRAM). Your ${pcOverflowRam} GB System RAM can hold the remaining layers, but generation will be noticeably slower (~4–9 tok/s).`,
         chosenFormatTitle: smallestHuman.title,
         requiredMemoryGb: roundOne(smallestOption.totalGb),
@@ -633,7 +633,7 @@ export function evaluateCustomHardware(
     level,
     verdictBadge,
     headline,
-    explanation: `Recommended in ${chosenHuman.title} — uses ${requiredGb} GB of ${usableGb} GB available ${category.memoryLabel.toLowerCase()}, leaving ${headroomGb} GB free.${moeNote}`,
+    explanation: `Recommended in ${chosenHuman.title}: uses ${requiredGb} GB of ${usableGb} GB available ${category.memoryLabel.toLowerCase()}, leaving ${headroomGb} GB free.${moeNote}`,
     chosenFormatTitle: chosenHuman.title,
     requiredMemoryGb: requiredGb,
     headroomGb,
