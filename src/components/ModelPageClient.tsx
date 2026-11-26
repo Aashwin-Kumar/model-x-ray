@@ -42,12 +42,11 @@ export function ModelPageClient({ initialReport }: ModelPageClientProps) {
     }
 
     const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 30000);
     const slowTimer = window.setTimeout(() => {
       if (!controller.signal.aborted) {
         setAiStatus((prev) => (prev === "pending" ? "slow" : prev));
       }
-    }, 10000);
+    }, 30_000);
 
     fetch(`/api/understanding?model=${encodeURIComponent(initialReport.repoId)}`, {
       signal: controller.signal,
@@ -76,12 +75,10 @@ export function ModelPageClient({ initialReport }: ModelPageClientProps) {
         }
       })
       .finally(() => {
-        window.clearTimeout(timeoutId);
         window.clearTimeout(slowTimer);
       });
 
     return () => {
-      window.clearTimeout(timeoutId);
       window.clearTimeout(slowTimer);
       controller.abort();
     };

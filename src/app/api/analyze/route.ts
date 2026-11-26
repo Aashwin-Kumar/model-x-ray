@@ -4,7 +4,7 @@ import { analyzeModel } from "@/lib/analyzer/analyze-model";
 import { AnalyzerError } from "@/lib/analyzer/types";
 
 export const runtime = "nodejs";
-export const maxDuration = 30;
+export const maxDuration = 60;
 
 const requestQuerySchema = z.object({
   model: z.string().min(1, "Model ID or URL is required").max(300, "Input is too long"),

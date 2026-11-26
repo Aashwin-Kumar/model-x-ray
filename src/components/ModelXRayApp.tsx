@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { ArrowLeft } from "lucide-react";
 import type { HardwareCheckInput } from "@/lib/analyzer/compatibility-engine";
 import type { ModelUnderstanding, ModelXRayReport } from "@/lib/analyzer/types";
 import {
@@ -26,8 +27,8 @@ interface ErrorPayload {
   };
 }
 
-const ANALYZE_TIMEOUT_MS = 25000;
-const AI_UNDERSTANDING_TIMEOUT_MS = 35000;
+const AI_SLOW_NOTICE_MS = 30_000;
+const AI_BACKGROUND_NOTICE_MS = 45_000;
 
 function isNetworkOfflineError(err: unknown): boolean {
   if (typeof navigator !== "undefined" && !navigator.onLine) {
@@ -53,6 +54,10 @@ export function ModelXRayApp() {
   const inFlightModelRef = useRef<string | null>(null);
   const inFlightUnderstandingRef = useRef<string | null>(null);
   const lastAttemptedModelRef = useRef<string>("");
+  const currentRepoIdRef = useRef<string | null>(null);
+  const hasInAppHistoryRef = useRef<boolean>(false);
+
+  currentRepoIdRef.current = report?.repoId ?? null;
 
   const clearAiTimers = useRef<(() => void) | null>(null);
 
@@ -81,23 +86,17 @@ export function ModelXRayApp() {
       const onParentAbort = () => aiController.abort();
       signal.addEventListener("abort", onParentAbort, { once: true });
 
-      let timedOut = false;
-      const timeoutId = window.setTimeout(() => {
-        timedOut = true;
-        aiController.abort();
-      }, AI_UNDERSTANDING_TIMEOUT_MS);
-
       const slowTimer = window.setTimeout(() => {
         if (!aiController.signal.aborted) {
           setAiStatus((prev) => (prev === "pending" ? "slow" : prev));
         }
-      }, 10000);
+      }, AI_SLOW_NOTICE_MS);
 
       const backgroundTimer = window.setTimeout(() => {
         if (!aiController.signal.aborted) {
           setAiStatus((prev) => (prev === "slow" ? "background" : prev));
         }
-      }, 20000);
+      }, AI_BACKGROUND_NOTICE_MS);
 
       const handleOffline = () => {
         if (!aiController.signal.aborted) {
@@ -108,7 +107,6 @@ export function ModelXRayApp() {
       window.addEventListener("offline", handleOffline);
 
       clearAiTimers.current = () => {
-        window.clearTimeout(timeoutId);
         window.clearTimeout(slowTimer);
         window.clearTimeout(backgroundTimer);
         window.removeEventListener("offline", handleOffline);
@@ -152,10 +150,6 @@ export function ModelXRayApp() {
         setAiStatus("idle");
       } catch (err: unknown) {
         if (signal.aborted) return;
-        if (timedOut) {
-          setAiStatus("failed");
-          return;
-        }
         if (isNetworkOfflineError(err)) {
           setAiStatus("offline");
           return;
@@ -176,7 +170,10 @@ export function ModelXRayApp() {
   );
 
   const runAnalysis = useCallback(
-    async (modelInput: string, options?: { force?: boolean }) => {
+    async (
+      modelInput: string,
+      options?: { force?: boolean; skipHistoryPush?: boolean }
+    ) => {
       const normalizedKey = modelInput.trim().toLowerCase();
       if (!normalizedKey) return;
 
@@ -210,8 +207,26 @@ export function ModelXRayApp() {
 
         if (typeof window !== "undefined") {
           const url = new URL(window.location.href);
+          const prevModel = url.searchParams.get("model");
           url.searchParams.set("model", cached.repoId);
-          window.history.replaceState({}, "", url.toString());
+          if (prevModel?.toLowerCase() !== cached.repoId.toLowerCase()) {
+            url.searchParams.delete("hw");
+          }
+          const nextHref = url.toString();
+          if (!options?.skipHistoryPush && nextHref !== window.location.href) {
+            window.history.pushState(
+              { mxrModel: cached.repoId, mxrHwStage: "pick-system" },
+              "",
+              nextHref
+            );
+            hasInAppHistoryRef.current = true;
+          } else {
+            window.history.replaceState(
+              { mxrModel: cached.repoId, mxrHwStage: "pick-system" },
+              "",
+              nextHref
+            );
+          }
         }
 
         if (cached.understanding.generatedBy === "primary-source-synthesis") {
@@ -240,12 +255,6 @@ export function ModelXRayApp() {
       setLoadingStartedAt(Date.now());
       setLoadingModelLabel(modelInput.trim());
       setAiStatus("idle");
-
-      let timedOut = false;
-      const analyzeTimeoutId = window.setTimeout(() => {
-        timedOut = true;
-        controller.abort();
-      }, ANALYZE_TIMEOUT_MS);
 
       const handleOffline = () => {
         if (!controller.signal.aborted) {
@@ -284,7 +293,12 @@ export function ModelXRayApp() {
           const errBody = data as ErrorPayload;
           setReport(null);
           setError({
-            kind: response.status === 404 ? "not-found" : "error",
+            kind:
+              response.status === 404
+                ? "not-found"
+                : response.status === 504
+                  ? "timeout"
+                  : "error",
             message:
               errBody.error?.message ??
               "That model could not be found or loaded.",
@@ -303,8 +317,26 @@ export function ModelXRayApp() {
 
         if (typeof window !== "undefined") {
           const url = new URL(window.location.href);
+          const prevModel = url.searchParams.get("model");
           url.searchParams.set("model", typedReport.repoId);
-          window.history.replaceState({}, "", url.toString());
+          if (prevModel?.toLowerCase() !== typedReport.repoId.toLowerCase()) {
+            url.searchParams.delete("hw");
+          }
+          const nextHref = url.toString();
+          if (!options?.skipHistoryPush && nextHref !== window.location.href) {
+            window.history.pushState(
+              { mxrModel: typedReport.repoId, mxrHwStage: "pick-system" },
+              "",
+              nextHref
+            );
+            hasInAppHistoryRef.current = true;
+          } else {
+            window.history.replaceState(
+              { mxrModel: typedReport.repoId, mxrHwStage: "pick-system" },
+              "",
+              nextHref
+            );
+          }
         }
 
         if (
@@ -319,18 +351,6 @@ export function ModelXRayApp() {
           setAiStatus("idle");
         }
       } catch (err: unknown) {
-        if (timedOut) {
-          setReport(null);
-          setError({
-            kind: "timeout",
-            message:
-              "This request timed out while waiting for Hugging Face to respond.",
-            suggestion:
-              "The repository may be large or upstream traffic may be slow. Please try again.",
-          });
-          return;
-        }
-
         if (err instanceof Error && err.name === "AbortError") {
           return;
         }
@@ -352,12 +372,11 @@ export function ModelXRayApp() {
           });
         }
       } finally {
-        window.clearTimeout(analyzeTimeoutId);
         window.removeEventListener("offline", handleOffline);
         if (inFlightModelRef.current === normalizedKey) {
           inFlightModelRef.current = null;
         }
-        if (!controller.signal.aborted || timedOut) {
+        if (!controller.signal.aborted) {
           setIsLoading(false);
         }
       }
@@ -371,9 +390,41 @@ export function ModelXRayApp() {
     const initialModel = params.get("model");
     if (initialModel && initialModel.trim().length > 0) {
       setInput(initialModel);
-      void runAnalysis(initialModel);
+      void runAnalysis(initialModel, { skipHistoryPush: true });
     }
+
+    const handlePopState = () => {
+      const nextParams = new URLSearchParams(window.location.search);
+      const nextModel = nextParams.get("model")?.trim() ?? "";
+      if (!nextModel) {
+        abortRef.current?.abort();
+        aiAbortRef.current?.abort();
+        clearAiTimers.current?.();
+        inFlightModelRef.current = null;
+        inFlightUnderstandingRef.current = null;
+        setInput("");
+        setReport(null);
+        setError(null);
+        setIsLoading(false);
+        setAiStatus("idle");
+        return;
+      }
+
+      if (
+        currentRepoIdRef.current &&
+        currentRepoIdRef.current.toLowerCase() === nextModel.toLowerCase()
+      ) {
+        // Same model — let HardwareSelector handle hw step popstate without re-fetching
+        return;
+      }
+
+      setInput(nextModel);
+      void runAnalysis(nextModel, { skipHistoryPush: true });
+    };
+
+    window.addEventListener("popstate", handlePopState);
     return () => {
+      window.removeEventListener("popstate", handlePopState);
       abortRef.current?.abort();
       aiAbortRef.current?.abort();
       clearAiTimers.current?.();
@@ -394,8 +445,20 @@ export function ModelXRayApp() {
     if (typeof window !== "undefined") {
       const url = new URL(window.location.href);
       url.searchParams.delete("model");
-      window.history.replaceState({}, "", url.toString());
+      url.searchParams.delete("hw");
+      if (url.toString() !== window.location.href) {
+        window.history.pushState({ mxrView: "discovery" }, "", url.toString());
+        hasInAppHistoryRef.current = true;
+      }
     }
+  };
+
+  const handleSmartBack = () => {
+    if (typeof window !== "undefined" && hasInAppHistoryRef.current) {
+      window.history.back();
+      return;
+    }
+    handleReset();
   };
 
   const handleRetryAi = useCallback(() => {
@@ -420,23 +483,35 @@ export function ModelXRayApp() {
       {/* Minimal top bar */}
       <nav
         aria-label="Primary"
-        className="mx-auto flex max-w-6xl items-center justify-between px-6 py-6"
+        className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-5 sm:px-6 sm:py-6"
       >
-        <button
-          type="button"
-          onClick={handleReset}
-          aria-label="MODELXRAY home"
-          className="text-[var(--text-primary)] transition-opacity hover:opacity-75 focus:outline-none focus:ring-2 focus:ring-[var(--accent)] focus:ring-offset-4 focus:ring-offset-[var(--bg-canvas)]"
-        >
-          <ModelXRayLogo className="h-4 w-auto sm:h-[18px]" />
-        </button>
+        <div className="flex min-w-0 items-center gap-2.5">
+          {hasResultsView && (
+            <button
+              type="button"
+              onClick={handleSmartBack}
+              aria-label="Go back"
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border-2 border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-primary)] shadow-[2px_2px_0_0_var(--border-subtle)] transition-colors hover:border-[var(--accent-border)] hover:text-[var(--accent-text)] active:translate-y-[1px] focus:outline-none focus:ring-2 focus:ring-[var(--accent)] focus:ring-offset-2 focus:ring-offset-[var(--bg-canvas)] sm:hidden"
+            >
+              <ArrowLeft className="h-4 w-4 stroke-[2.5]" aria-hidden="true" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleReset}
+            aria-label="MODELXRAY home"
+            className="shrink-0 text-[var(--text-primary)] transition-opacity hover:opacity-75 focus:outline-none focus:ring-2 focus:ring-[var(--accent)] focus:ring-offset-4 focus:ring-offset-[var(--bg-canvas)]"
+          >
+            <ModelXRayLogo className="h-4 w-auto sm:h-[18px]" />
+          </button>
+        </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex shrink-0 items-center gap-2.5">
           {hasResultsView && (
             <button
               type="button"
               onClick={handleReset}
-              className="inline-flex h-8 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 text-xs font-semibold text-[var(--text-secondary)] transition-colors hover:border-[var(--border-hover)] hover:text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)] focus:ring-offset-2 focus:ring-offset-[var(--bg-canvas)]"
+              className="hidden h-8 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 text-xs font-semibold text-[var(--text-secondary)] transition-colors hover:border-[var(--border-hover)] hover:text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)] focus:ring-offset-2 focus:ring-offset-[var(--bg-canvas)] sm:inline-flex"
             >
               ← Back to discovery
             </button>

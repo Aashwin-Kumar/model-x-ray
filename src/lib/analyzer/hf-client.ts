@@ -19,7 +19,7 @@ import {
 } from "./types";
 
 const HF_BASE_URL = "https://huggingface.co";
-const DEFAULT_TIMEOUT_MS = 10_000;
+const DEFAULT_TIMEOUT_MS = 25_000;
 const MODEL_CACHE_REVALIDATE_SECONDS = 3600;
 const LIST_CACHE_REVALIDATE_SECONDS = 1800;
 const BUNDLE_MEMORY_TTL_MS = 30 * 60 * 1000;

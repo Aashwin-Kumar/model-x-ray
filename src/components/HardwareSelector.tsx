@@ -311,6 +311,78 @@ export function HardwareSelector({
     checkInput?.variantId ?? ""
   );
   const [showAllVariants, setShowAllVariants] = useState<boolean>(false);
+  const transitionLockRef = useRef<boolean>(false);
+  const transitionTimerRef = useRef<number | null>(null);
+
+  const syncStageHistory = (nextStage: FlowStage, push: boolean) => {
+    if (typeof window === "undefined") return;
+    const url = new URL(window.location.href);
+    if (nextStage === "pick-system") {
+      url.searchParams.delete("hw");
+    } else if (nextStage === "ask-details") {
+      url.searchParams.set("hw", "details");
+    } else {
+      url.searchParams.set("hw", "results");
+    }
+    const nextHref = url.toString();
+    const nextState = {
+      ...(typeof window.history.state === "object" && window.history.state !== null
+        ? window.history.state
+        : {}),
+      mxrHwStage: nextStage,
+    };
+    if (push && nextHref !== window.location.href) {
+      window.history.pushState(nextState, "", nextHref);
+    } else {
+      window.history.replaceState(nextState, "", nextHref);
+    }
+  };
+
+  const navigateStage = (nextStage: FlowStage, push: boolean = true) => {
+    setStage(nextStage);
+    syncStageHistory(nextStage, push);
+  };
+
+  // Sync browser/Android Back & Forward navigation across hardware stages
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handlePopState = (event: PopStateEvent) => {
+      const params = new URLSearchParams(window.location.search);
+      const hwParam = params.get("hw");
+      const stateStage = (event.state as { mxrHwStage?: FlowStage } | null)
+        ?.mxrHwStage;
+
+      if (hwParam === "results" || stateStage === "results") {
+        if (compatibility) {
+          setStage("results");
+        } else if (pickedPlatform) {
+          setStage("ask-details");
+        } else {
+          setStage("pick-system");
+        }
+        return;
+      }
+
+      if (hwParam === "details" || stateStage === "ask-details") {
+        if (pickedPlatform) {
+          setStage("ask-details");
+        } else {
+          setStage("pick-system");
+        }
+        return;
+      }
+
+      setStage("pick-system");
+    };
+
+    window.addEventListener("popstate", handlePopState);
+    return () => {
+      window.removeEventListener("popstate", handlePopState);
+      if (transitionTimerRef.current !== null) {
+        window.clearTimeout(transitionTimerRef.current);
+      }
+    };
+  }, [compatibility, pickedPlatform]);
 
   // Reset manual variant override whenever switching to a different model
   useEffect(() => {
@@ -319,6 +391,9 @@ export function HardwareSelector({
   }, [meta.repoId]);
 
   const handleChoosePlatform = (id: HardwareTierId) => {
+    if (transitionLockRef.current) return;
+    transitionLockRef.current = true;
+
     setPickedPlatform(id);
     setSelectedVariantId("");
     const presets = getPresetsForPlatform(id);
@@ -331,6 +406,15 @@ export function HardwareSelector({
       setCustomInstalled("");
       setGpuCount(1);
     }
+
+    if (transitionTimerRef.current !== null) {
+      window.clearTimeout(transitionTimerRef.current);
+    }
+    transitionTimerRef.current = window.setTimeout(() => {
+      navigateStage("ask-details", true);
+      transitionLockRef.current = false;
+      transitionTimerRef.current = null;
+    }, 110);
   };
 
   const handleSwitchCpuToDedicatedGpu = () => {
@@ -407,12 +491,12 @@ export function HardwareSelector({
       backend,
       variantId: nextVariantId,
     });
-    setStage("results");
+    navigateStage("results", stage !== "results");
   };
 
   const handleReset = () => {
     onClearInput();
-    setStage("pick-system");
+    navigateStage("pick-system", true);
   };
 
   return (
@@ -439,7 +523,7 @@ export function HardwareSelector({
           <div
             role="radiogroup"
             aria-label="Choose system category"
-            className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4"
+            className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-3.5 lg:grid-cols-4"
           >
             {SYSTEM_TYPES.map((sys) => {
               const Icon = sys.icon;
@@ -451,7 +535,7 @@ export function HardwareSelector({
                   role="radio"
                   aria-checked={isSelected}
                   onClick={() => handleChoosePlatform(sys.id)}
-                  className={`flex flex-col justify-between rounded-xl border p-4 text-left transition-colors focus:outline-none focus:ring-2 focus:ring-[var(--accent)] focus:ring-offset-2 focus:ring-offset-[var(--bg-card)] ${
+                  className={`flex flex-col justify-between rounded-xl border-2 p-3.5 text-left transition-all active:scale-[0.98] focus:outline-none focus:ring-2 focus:ring-[var(--accent)] focus:ring-offset-2 focus:ring-offset-[var(--bg-card)] sm:p-4 ${
                     isSelected
                       ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--text-primary)]"
                       : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--border-hover)] hover:bg-[var(--bg-elevated)]"
@@ -467,13 +551,18 @@ export function HardwareSelector({
                     >
                       <Icon aria-hidden="true" className="h-4 w-4" />
                     </span>
-                    {isSelected && (
+                    {isSelected ? (
                       <span className="inline-flex h-5 w-5 items-center justify-center rounded-md bg-[var(--accent)] text-[var(--accent-ink)]">
                         <Check className="h-3.5 w-3.5 stroke-[2.5]" aria-hidden="true" />
                       </span>
+                    ) : (
+                      <ArrowRight
+                        className="h-4 w-4 text-[var(--text-muted)] sm:hidden"
+                        aria-hidden="true"
+                      />
                     )}
                   </div>
-                  <div className="mt-4">
+                  <div className="mt-3 sm:mt-4">
                     <p className="text-sm font-bold text-[var(--text-primary)]">{sys.title}</p>
                     <p className="mt-0.5 text-xs font-medium leading-snug text-[var(--text-secondary)]">
                       {sys.subtitle}
@@ -485,10 +574,10 @@ export function HardwareSelector({
           </div>
 
           {pickedPlatform && (
-            <div className="pt-1">
+            <div className="hidden pt-1 sm:block">
               <button
                 type="button"
-                onClick={() => setStage("ask-details")}
+                onClick={() => navigateStage("ask-details", true)}
                 className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-[var(--accent)] px-6 py-3 text-sm font-bold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)] focus:ring-offset-2 focus:ring-offset-[var(--bg-card)] sm:w-auto"
               >
                 <span>Check if my system is compatible with this model</span>
@@ -513,7 +602,7 @@ export function HardwareSelector({
             </div>
             <button
               type="button"
-              onClick={() => setStage("pick-system")}
+              onClick={() => navigateStage("pick-system", true)}
               className="w-fit rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-semibold text-[var(--text-secondary)] transition-colors hover:border-[var(--border-hover)] hover:text-[var(--text-primary)]"
             >
               Change system type
