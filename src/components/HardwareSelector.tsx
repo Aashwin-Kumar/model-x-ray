@@ -108,8 +108,8 @@ function getOutcomeStyles(outcome: CompatibilityOutcome): {
       };
     case "not-recommended":
       return {
-        pill: "bg-[var(--badge-negative-bg)] text-[var(--badge-negative-text)] border-[var(--border-subtle)]",
-        dot: "bg-[var(--text-muted)]",
+        pill: "bg-[#f5b72a]/12 text-[#f5b72a] border-[#f5b72a]/55",
+        dot: "bg-[#f5b72a] mxr-breathe",
       };
     case "insufficient-metadata":
       return {
@@ -311,6 +311,17 @@ export function HardwareSelector({
     checkInput?.variantId ?? ""
   );
   const [showAllVariants, setShowAllVariants] = useState<boolean>(false);
+  const sectionRef = useRef<HTMLElement | null>(null);
+
+  const scrollToSectionTop = () => {
+    if (typeof window === "undefined") return;
+    window.requestAnimationFrame(() => {
+      sectionRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "start",
+      });
+    });
+  };
 
   const syncStageHistory = (nextStage: FlowStage, push: boolean) => {
     if (typeof window === "undefined") return;
@@ -339,6 +350,7 @@ export function HardwareSelector({
   const navigateStage = (nextStage: FlowStage, push: boolean = true) => {
     setStage(nextStage);
     syncStageHistory(nextStage, push);
+    scrollToSectionTop();
   };
 
   // Sync browser/Android Back & Forward navigation across hardware stages
@@ -487,8 +499,9 @@ export function HardwareSelector({
 
   return (
     <section
+      ref={sectionRef}
       aria-label="System compatibility checker"
-      className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-6 sm:p-8"
+      className="scroll-mt-6 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-6 sm:p-8"
     >
       {/* STAGE 1: System Selection Only */}
       {stage === "pick-system" && (
@@ -967,7 +980,7 @@ export function HardwareSelector({
             <div className="flex items-center gap-2.5">
               <button
                 type="button"
-                onClick={() => setStage("ask-details")}
+                onClick={() => navigateStage("ask-details", true)}
                 className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-1.5 text-xs font-semibold text-[var(--text-primary)] transition-colors hover:border-[var(--border-hover)] hover:bg-[var(--bg-elevated)]"
               >
                 Edit specs
@@ -986,7 +999,13 @@ export function HardwareSelector({
           <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
             {/* Left Column: Verdict, Operational Readiness, Key Figures, Expandable Breakdown */}
             <div className="space-y-6 lg:col-span-7">
-              <div className="space-y-3">
+              <div
+                className={
+                  compatibility.outcome === "not-recommended"
+                    ? "space-y-4 rounded-lg border-2 border-[#f5b72a]/50 bg-[var(--bg-surface)] p-5 shadow-[4px_4px_0_0_var(--border-subtle)]"
+                    : "space-y-3"
+                }
+              >
                 <span
                   className={`inline-flex items-center gap-2 rounded-md border px-3 py-1 text-xs font-bold uppercase tracking-wide ${
                     getOutcomeStyles(compatibility.outcome).pill
@@ -1008,6 +1027,78 @@ export function HardwareSelector({
                 <p className="text-[15px] leading-relaxed text-[var(--text-secondary)]">
                   {compatibility.explanation}
                 </p>
+
+                {/* Purposeful Visual Memory-Fit Bar (especially clear for Not Recommended / Limited) */}
+                {compatibility.memory.totalInferenceBytes !== null &&
+                  compatibility.memoryBudgetBytes > 0 && (() => {
+                    const required = compatibility.memory.totalInferenceBytes;
+                    const budget = compatibility.memoryBudgetBytes;
+                    const isOver = required > budget;
+                    const shortfallBytes = Math.max(0, required - budget);
+                    const headroomBytes = Math.max(0, budget - required);
+                    const budgetPct = isOver
+                      ? Math.max(12, Math.min(82, Math.round((budget / required) * 100)))
+                      : 100;
+                    const usedPct = isOver
+                      ? 100
+                      : Math.max(8, Math.min(100, Math.round((required / budget) * 100)));
+
+                    return (
+                      <div className="space-y-2 pt-1">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold tabular-nums">
+                          <span className="text-[var(--text-secondary)]">
+                            {isOver
+                              ? `Needs ${formatGiB(required)} vs ${formatGiB(budget)} available`
+                              : `Uses ${formatGiB(required)} of ${formatGiB(budget)} budget`}
+                          </span>
+                          <span
+                            className={
+                              isOver
+                                ? "font-tech font-bold text-[#f5b72a]"
+                                : "font-tech font-bold text-[var(--accent-text)]"
+                            }
+                          >
+                            {isOver
+                              ? `Short by ${formatGiB(shortfallBytes)}`
+                              : `${formatGiB(headroomBytes)} headroom`}
+                          </span>
+                        </div>
+
+                        <div
+                          aria-hidden="true"
+                          className="relative h-3 w-full overflow-hidden rounded-md border-2 border-[var(--border-subtle)] bg-[var(--bg-canvas)]"
+                        >
+                          {isOver ? (
+                            <>
+                              <div
+                                className="mxr-overflow-stripes h-full w-full"
+                              />
+                              <div
+                                className="absolute inset-y-0 left-0 border-r-2 border-[#f5b72a] bg-[var(--text-primary)]/20 transition-all duration-500 ease-out"
+                                style={{ width: `${budgetPct}%` }}
+                              />
+                            </>
+                          ) : (
+                            <div
+                              className="h-full bg-[var(--accent)] transition-all duration-500 ease-out"
+                              style={{ width: `${usedPct}%` }}
+                            />
+                          )}
+                        </div>
+
+                        {compatibility.outcome === "not-recommended" && (
+                          <div className="flex flex-wrap items-center gap-2 pt-1 text-xs text-[var(--text-secondary)]">
+                            <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-1 font-semibold text-[var(--text-primary)]">
+                              Try a smaller match below
+                            </span>
+                            <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-1 font-medium">
+                              Or run via Cloud / Hosted API
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
               </div>
 
               {/* 4 Explicit Operational Capability Checks */}

@@ -119,10 +119,32 @@ body {
   animation: mxr-fade-in 220ms ease-out both;
 }
 
+@keyframes mxr-stripe-shift {
+  from {
+    background-position: 0 0;
+  }
+  to {
+    background-position: 28px 0;
+  }
+}
+
+.mxr-overflow-stripes {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(245, 183, 42, 0.28) 0px,
+    rgba(245, 183, 42, 0.28) 7px,
+    rgba(245, 183, 42, 0.08) 7px,
+    rgba(245, 183, 42, 0.08) 14px
+  );
+  background-size: 28px 28px;
+  animation: mxr-stripe-shift 1.8s linear infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .mxr-breathe,
   .mxr-shimmer,
-  .mxr-fade-in {
+  .mxr-fade-in,
+  .mxr-overflow-stripes {
     animation: none;
   }
 }

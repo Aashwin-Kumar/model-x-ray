@@ -486,15 +486,6 @@ export function ModelXRayApp() {
         </button>
 
         <div className="flex shrink-0 items-center gap-2.5">
-          {hasResultsView && (
-            <button
-              type="button"
-              onClick={handleReset}
-              className="hidden h-8 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 text-xs font-semibold text-[var(--text-secondary)] transition-colors hover:border-[var(--border-hover)] hover:text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)] focus:ring-offset-2 focus:ring-offset-[var(--bg-canvas)] sm:inline-flex"
-            >
-              ← Back to discovery
-            </button>
-          )}
           <ThemeToggle />
         </div>
       </nav>
