@@ -13,7 +13,7 @@ export function SubpageNav() {
         aria-label="MODELXRAY home"
         className="text-[var(--text-primary)] transition-opacity hover:opacity-75 focus:outline-none focus:ring-2 focus:ring-[var(--accent)] focus:ring-offset-4 focus:ring-offset-[var(--bg-canvas)]"
       >
-        <ModelXRayLogo className="h-4 w-auto sm:h-[18px]" />
+        <ModelXRayLogo className="h-[22px] w-auto sm:h-[26px]" />
       </Link>
 
       <div className="flex items-center gap-2 sm:gap-3">
