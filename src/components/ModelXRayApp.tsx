@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowLeft } from "lucide-react";
 import type { HardwareCheckInput } from "@/lib/analyzer/compatibility-engine";
 import type { ModelUnderstanding, ModelXRayReport } from "@/lib/analyzer/types";
 import {
@@ -453,14 +452,6 @@ export function ModelXRayApp() {
     }
   };
 
-  const handleSmartBack = () => {
-    if (typeof window !== "undefined" && hasInAppHistoryRef.current) {
-      window.history.back();
-      return;
-    }
-    handleReset();
-  };
-
   const handleRetryAi = useCallback(() => {
     if (!report) return;
     const controller = abortRef.current ?? new AbortController();
@@ -485,26 +476,14 @@ export function ModelXRayApp() {
         aria-label="Primary"
         className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-5 sm:px-6 sm:py-6"
       >
-        <div className="flex min-w-0 items-center gap-2.5">
-          {hasResultsView && (
-            <button
-              type="button"
-              onClick={handleSmartBack}
-              aria-label="Go back"
-              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border-2 border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-primary)] shadow-[2px_2px_0_0_var(--border-subtle)] transition-colors hover:border-[var(--accent-border)] hover:text-[var(--accent-text)] active:translate-y-[1px] focus:outline-none focus:ring-2 focus:ring-[var(--accent)] focus:ring-offset-2 focus:ring-offset-[var(--bg-canvas)] sm:hidden"
-            >
-              <ArrowLeft className="h-4 w-4 stroke-[2.5]" aria-hidden="true" />
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={handleReset}
-            aria-label="MODELXRAY home"
-            className="shrink-0 text-[var(--text-primary)] transition-opacity hover:opacity-75 focus:outline-none focus:ring-2 focus:ring-[var(--accent)] focus:ring-offset-4 focus:ring-offset-[var(--bg-canvas)]"
-          >
-            <ModelXRayLogo className="h-[22px] w-auto sm:h-[26px]" />
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={handleReset}
+          aria-label="MODELXRAY home"
+          className="shrink-0 text-[var(--text-primary)] transition-opacity hover:opacity-75 focus:outline-none focus:ring-2 focus:ring-[var(--accent)] focus:ring-offset-4 focus:ring-offset-[var(--bg-canvas)]"
+        >
+          <ModelXRayLogo className="h-[22px] w-auto sm:h-[26px]" />
+        </button>
 
         <div className="flex shrink-0 items-center gap-2.5">
           {hasResultsView && (
@@ -520,29 +499,29 @@ export function ModelXRayApp() {
         </div>
       </nav>
 
-      <main className="mx-auto max-w-6xl px-6 pb-24">
+      <main className="mx-auto max-w-6xl px-4 pb-24 sm:px-6">
         {/* Hero */}
         <section
           aria-label="Search any model"
           className={`mx-auto max-w-3xl text-center transition-all duration-300 ${
-            hasResultsView ? "pb-10 pt-2" : "pb-14 pt-12 sm:pt-20"
+            hasResultsView ? "pb-8 pt-2 sm:pb-10" : "pb-10 pt-8 sm:pb-14 sm:pt-20"
           }`}
         >
           {!hasResultsView && (
             <>
-              <h1 className="font-display text-5xl uppercase leading-[1.02] tracking-[0.015em] text-[var(--text-primary)] sm:text-7xl">
+              <h1 className="font-display text-[clamp(2rem,9vw,2.75rem)] uppercase leading-[1.08] tracking-[0.02em] text-balance text-[var(--text-primary)] sm:text-7xl sm:leading-[1.02] sm:tracking-[0.015em]">
                 Know Any Model
                 <br />
                 Before You Run It
               </h1>
-              <p className="font-body-alt mx-auto mt-5 max-w-xl text-base font-normal leading-relaxed text-[var(--text-secondary)] sm:text-xl">
+              <p className="font-body-alt mx-auto mt-4 max-w-md text-[15px] font-normal leading-[1.6] text-balance text-[var(--text-secondary)] sm:mt-5 sm:max-w-xl sm:text-xl sm:leading-relaxed">
                 Paste a Hugging Face link or name to see if it fits your device,
                 what it does best, and how you can use it.
               </p>
             </>
           )}
 
-          <div className={hasResultsView ? "" : "mt-9"}>
+          <div className={hasResultsView ? "" : "mt-7 sm:mt-9"}>
             <SearchBar
               value={input}
               onChange={setInput}

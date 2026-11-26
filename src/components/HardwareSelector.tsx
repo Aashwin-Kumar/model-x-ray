@@ -311,8 +311,6 @@ export function HardwareSelector({
     checkInput?.variantId ?? ""
   );
   const [showAllVariants, setShowAllVariants] = useState<boolean>(false);
-  const transitionLockRef = useRef<boolean>(false);
-  const transitionTimerRef = useRef<number | null>(null);
 
   const syncStageHistory = (nextStage: FlowStage, push: boolean) => {
     if (typeof window === "undefined") return;
@@ -378,9 +376,6 @@ export function HardwareSelector({
     window.addEventListener("popstate", handlePopState);
     return () => {
       window.removeEventListener("popstate", handlePopState);
-      if (transitionTimerRef.current !== null) {
-        window.clearTimeout(transitionTimerRef.current);
-      }
     };
   }, [compatibility, pickedPlatform]);
 
@@ -391,9 +386,6 @@ export function HardwareSelector({
   }, [meta.repoId]);
 
   const handleChoosePlatform = (id: HardwareTierId) => {
-    if (transitionLockRef.current) return;
-    transitionLockRef.current = true;
-
     setPickedPlatform(id);
     setSelectedVariantId("");
     const presets = getPresetsForPlatform(id);
@@ -407,14 +399,8 @@ export function HardwareSelector({
       setGpuCount(1);
     }
 
-    if (transitionTimerRef.current !== null) {
-      window.clearTimeout(transitionTimerRef.current);
-    }
-    transitionTimerRef.current = window.setTimeout(() => {
-      navigateStage("ask-details", true);
-      transitionLockRef.current = false;
-      transitionTimerRef.current = null;
-    }, 110);
+    // Advance immediately on selection without requiring a second button click
+    navigateStage("ask-details", true);
   };
 
   const handleSwitchCpuToDedicatedGpu = () => {
