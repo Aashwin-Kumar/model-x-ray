@@ -23,6 +23,22 @@ const requestBodySchema = z.object({
   currentRepoId: z.string().min(1).max(200),
   currentAuthor: z.string().min(1).max(100),
   pipelineTag: z.string().min(1).max(80),
+  workloadFamily: z
+    .enum(["llm", "embedding", "classifier", "audio", "diffusion", "other"])
+    .optional(),
+  backend: z
+    .enum([
+      "mlx",
+      "ollama",
+      "llama.cpp",
+      "vllm",
+      "sglang",
+      "tensorrt-llm",
+      "transformers",
+      "faster-whisper",
+      "sentence-transformers",
+    ])
+    .optional(),
   tuningStatus: z.enum(["instruct", "base", "not-applicable"]),
   specializations: z.array(z.string()).max(10),
   hardwareSpec: hardwareSpecSchema,

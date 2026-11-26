@@ -215,6 +215,8 @@ export function ReportDashboard({
         currentRepoId: report.repoId,
         currentAuthor: report.author,
         pipelineTag: report.taxonomy.pipelineTag,
+        workloadFamily: report.hardware.workloadFamily,
+        backend: hardwareInput.backend,
         tuningStatus: report.taxonomy.tuningStatus,
         specializations: report.taxonomy.specializations,
         hardwareSpec: {

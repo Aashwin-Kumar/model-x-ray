@@ -1427,8 +1427,7 @@ export function HardwareSelector({
 
           {/* Smart Hardware-Matched Alternatives When Incompatible or Limited */}
           {(compatibility.outcome === "not-recommended" ||
-            compatibility.outcome === "limited") &&
-            (isLoadingSmartMatches || smartMatches.length > 0) && (
+            compatibility.outcome === "limited") && (
               <div className="space-y-4 border-t border-[var(--border-subtle)] pt-6">
                 <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
                   <div className="flex items-center gap-2">
@@ -1436,8 +1435,8 @@ export function HardwareSelector({
                       <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
                     </span>
                     <h4 className="text-base font-extrabold tracking-tight text-[var(--text-primary)] sm:text-lg">
-                      Better-fitting alternatives for your{" "}
-                      {formatGiB(compatibility.memoryBudgetBytes)} budget
+                      Verified alternatives for {compatibility.backend} (
+                      {formatGiB(compatibility.memoryBudgetBytes)} budget)
                     </h4>
                   </div>
                 </div>
@@ -1450,6 +1449,25 @@ export function HardwareSelector({
                         className="h-36 animate-pulse rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
                       />
                     ))}
+                  </div>
+                ) : smartMatches.length === 0 ? (
+                  <div className="rounded-lg border-2 border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
+                    <p className="text-sm font-bold text-[var(--text-primary)]">
+                      No verified compatible alternatives found for this hardware
+                      and backend.
+                    </p>
+                    <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
+                      Try switching the inference backend in{" "}
+                      <button
+                        type="button"
+                        onClick={() => navigateStage("ask-details", true)}
+                        className="font-semibold text-[var(--accent-text)] underline underline-offset-2 hover:opacity-80"
+                      >
+                        Edit specs
+                      </button>{" "}
+                      (for example, faster-whisper or transformers for speech
+                      models, or sentence-transformers for embeddings).
+                    </p>
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
@@ -1471,13 +1489,12 @@ export function HardwareSelector({
                             </span>
                             {match.isTopPick ? (
                               <span className="shrink-0 rounded-md bg-[var(--accent)] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-[var(--accent-ink)]">
-                                Best Match
+                                {match.confidenceLabel}
                               </span>
                             ) : (
-                              <ArrowUpRight
-                                aria-hidden="true"
-                                className="h-4 w-4 shrink-0 text-[var(--text-muted)] transition-colors group-hover:text-[var(--accent-text)]"
-                              />
+                              <span className="shrink-0 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-[var(--text-secondary)]">
+                                {match.confidenceLabel}
+                              </span>
                             )}
                           </div>
 
