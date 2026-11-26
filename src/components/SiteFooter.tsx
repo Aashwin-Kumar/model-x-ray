@@ -31,6 +31,14 @@ export function SiteFooter() {
               </li>
               <li>
                 <Link
+                  href="/advisor"
+                  className="transition-colors hover:text-[var(--accent-text)]"
+                >
+                  ModelXray Advisor
+                </Link>
+              </li>
+              <li>
+                <Link
                   href="/models"
                   className="transition-colors hover:text-[var(--accent-text)]"
                 >

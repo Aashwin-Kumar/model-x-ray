@@ -1,0 +1,675 @@
+import { evaluateCustomHardware, type UserHardwareSpec } from "@/lib/analyzer/hardware-advisor";
+import type { InferenceBackendId } from "@/lib/analyzer/hardware-catalog";
+import { analyzeHardware } from "@/lib/analyzer/hardware-engine";
+import { extractHostedInference, fetchHfModelList } from "@/lib/analyzer/hf-client";
+import { analyzeLicense } from "@/lib/analyzer/license-engine";
+import { parseReadme } from "@/lib/analyzer/readme-parser";
+import { analyzeTaxonomy } from "@/lib/analyzer/taxonomy-engine";
+import type {
+  HfModelApiResponse,
+  LicenseStatus,
+  ModelXRayReport,
+  WorkloadFamily,
+} from "@/lib/analyzer/types";
+
+export type AdvisorTaskId = "chat" | "coding" | "speech" | "embeddings" | "image";
+export type AdvisorDeploymentMode = "local-offline" | "private-cloud" | "hosted-api";
+export type AdvisorComputeMode = "cpu-only" | "apple-silicon" | "dedicated-gpu" | "cloud-gpu";
+export type AdvisorDataSensitivity = "public" | "internal" | "confidential";
+export type AdvisorPriority = "balanced" | "speed" | "quality" | "low-cost";
+
+export interface AdvisorRequest {
+  readonly task: AdvisorTaskId;
+  readonly useCase?: string;
+  readonly notes?: string;
+  readonly deploymentMode: AdvisorDeploymentMode;
+  readonly computeMode: AdvisorComputeMode;
+  readonly ramGb: number;
+  readonly vramGb?: number | null;
+  readonly dataSensitivity: AdvisorDataSensitivity;
+  readonly priority: AdvisorPriority;
+}
+
+export interface AdvisorPrivacyAssessment {
+  readonly licenseAndProvenance: string;
+  readonly localOfflineAvailability: string;
+  readonly hostedProviderPolicy: string;
+  readonly runtimeSecurityNotes: readonly string[];
+  readonly unknownOrUnverified: readonly string[];
+}
+
+export interface AdvisorRecommendation {
+  readonly repoId: string;
+  readonly modelName: string;
+  readonly author: string;
+  readonly hubUrl: string;
+  readonly filesUrl: string;
+  readonly parameterDisplay: string;
+  readonly taskLabel: string;
+  readonly whySelected: string;
+  readonly hardwareSummary: string;
+  readonly requiredMemoryGb: number | null;
+  readonly usableMemoryGb: number | null;
+  readonly deploymentMethod: string;
+  readonly modelFormat: string;
+  readonly compatibleBackends: readonly InferenceBackendId[];
+  readonly licenseDisplayName: string;
+  readonly licenseBadge: string;
+  readonly licenseStatus: LicenseStatus;
+  readonly privacy: AdvisorPrivacyAssessment;
+  readonly limitations: readonly string[];
+  readonly downloads30d: number;
+  readonly likes: number;
+  readonly score: number;
+}
+
+export interface AdvisorResponse {
+  readonly recommendations: readonly AdvisorRecommendation[];
+  readonly appliedConstraints: readonly string[];
+  readonly emptyReason: string | null;
+}
+
+interface TaskConfig {
+  readonly pipelineTag: string;
+  readonly workloadFamily: WorkloadFamily;
+  readonly label: string;
+  readonly searchHint?: string;
+}
+
+const TASK_CONFIGS: Record<AdvisorTaskId, TaskConfig> = {
+  chat: {
+    pipelineTag: "text-generation",
+    workloadFamily: "llm",
+    label: "Chat & General Assistant",
+    searchHint: "instruct",
+  },
+  coding: {
+    pipelineTag: "text-generation",
+    workloadFamily: "llm",
+    label: "Code Generation & Debugging",
+    searchHint: "coder",
+  },
+  speech: {
+    pipelineTag: "automatic-speech-recognition",
+    workloadFamily: "audio",
+    label: "Speech-to-Text (ASR)",
+    searchHint: "whisper",
+  },
+  embeddings: {
+    pipelineTag: "feature-extraction",
+    workloadFamily: "embedding",
+    label: "Search, RAG & Embeddings",
+  },
+  image: {
+    pipelineTag: "text-to-image",
+    workloadFamily: "diffusion",
+    label: "Image Generation",
+  },
+};
+
+const LEGACY_OR_JUNK_REGEX =
+  /(?:^|\/)(gpt2(?:-medium|-large|-xl)?|distilgpt2|openai-gpt|opt-\d|bloom-\d|pythia-\d|test-|dummy-|tiny-random|trl-internal-testing)(?:$|[-_])/i;
+
+const ADAPTER_TAGS = new Set(["lora", "qlora", "peft", "adapter", "gguf-imatrix"]);
+
+const TRUSTED_ORGS = new Set([
+  "qwen",
+  "meta-llama",
+  "google",
+  "microsoft",
+  "mistralai",
+  "deepseek-ai",
+  "openai",
+  "baai",
+  "sentence-transformers",
+  "huggingfacetb",
+  "allenai",
+  "nvidia",
+  "ibm-granite",
+  "black-forest-labs",
+  "stabilityai",
+  "nomic-ai",
+  "jinaai",
+  "systran",
+]);
+
+interface ParsedNoteConstraints {
+  readonly requireCommercialLicense: boolean;
+  readonly forceOffline: boolean;
+  readonly preferSmallFast: boolean;
+  readonly notesDetected: readonly string[];
+}
+
+/**
+ * Deterministic rule-based parser for optional natural-language user notes.
+ * Requires zero external AI calls.
+ */
+export function parseNaturalLanguageNotes(
+  useCase?: string,
+  notes?: string
+): ParsedNoteConstraints {
+  const combined = `${useCase ?? ""} ${notes ?? ""}`.toLowerCase();
+  const detected: string[] = [];
+
+  const requireCommercialLicense =
+    /\b(commercial|production|enterprise|saas|apache|mit|sell|client)\b/.test(
+      combined
+    );
+  if (requireCommercialLicense) {
+    detected.push("Prioritizing commercially permissive licences");
+  }
+
+  const forceOffline =
+    /\b(offline|air[- ]?gapped|no internet|on[- ]?prem|hipaa|gdpr|phi|pii|strict privacy)\b/.test(
+      combined
+    );
+  if (forceOffline) {
+    detected.push("Enforcing local/offline-capable models (no external API required)");
+  }
+
+  const preferSmallFast =
+    /\b(fast|low latency|realtime|real-time|lightweight|edge|laptop|small)\b/.test(
+      combined
+    );
+  if (preferSmallFast) {
+    detected.push("Favoring low-latency compact models");
+  }
+
+  return {
+    requireCommercialLicense,
+    forceOffline,
+    preferSmallFast,
+    notesDetected: detected,
+  };
+}
+
+function mapComputeToHardwareSpec(req: AdvisorRequest): UserHardwareSpec {
+  switch (req.computeMode) {
+    case "cpu-only":
+      return {
+        platformId: "standard-pc",
+        primaryMemoryGb: Math.max(4, req.ramGb),
+        cpuMemoryGen: "ddr4",
+      };
+    case "apple-silicon":
+      return {
+        platformId: "apple-silicon",
+        primaryMemoryGb: Math.max(8, req.ramGb),
+      };
+    case "dedicated-gpu":
+      return {
+        platformId: "gaming-gpu",
+        primaryMemoryGb: Math.max(4, req.vramGb ?? 8),
+        pcSystemRamGb: Math.max(8, req.ramGb),
+      };
+    case "cloud-gpu":
+      return {
+        platformId: "workstation-cloud",
+        primaryMemoryGb: Math.max(16, req.vramGb ?? 24),
+        gpuCount: 1,
+      };
+  }
+}
+
+function buildEvalReport(meta: HfModelApiResponse): ModelXRayReport {
+  const repoId = meta.id;
+  const [authorPart, modelPart] = repoId.includes("/")
+    ? [repoId.split("/")[0]!, repoId.split("/")[1]!]
+    : [meta.author ?? "huggingface", repoId];
+
+  const hardware = analyzeHardware(repoId, meta, null);
+  const license = analyzeLicense(meta);
+  const taxonomy = analyzeTaxonomy(repoId, meta, null, hardware.parameterBillions);
+  const hostedInference = extractHostedInference(meta);
+
+  return {
+    repoId,
+    hubUrl: `https://huggingface.co/${repoId}`,
+    author: meta.author ?? authorPart,
+    modelName: modelPart,
+    downloads: meta.downloads ?? 0,
+    downloadsAllTime: meta.downloadsAllTime ?? null,
+    likes: meta.likes ?? 0,
+    trendingScore: meta.trendingScore ?? null,
+    createdAt: meta.createdAt ?? null,
+    lastModified: meta.lastModified ?? null,
+    libraryName: meta.library_name ?? null,
+    gated: Boolean(meta.gated),
+    tags: meta.tags ?? [],
+    hostedInference,
+    hardware,
+    license,
+    taxonomy,
+    readme: parseReadme(null),
+    understanding: {
+      generatedBy: "primary-source-synthesis",
+      plainSummary: "",
+      taskFit: [],
+      whyItsUseful: [],
+      whatItDoes: { summary: "", points: [], sources: [] },
+      howItWorks: { summary: "", points: [], sources: [] },
+      whatYouCanBuild: { points: [], missingDocumentationNote: null },
+      limitations: { points: [], missingDocumentationNote: null },
+      unverifiedOrMissing: [],
+      allSources: [],
+    },
+    benchmarks: [],
+    alternatives: [],
+    installation: [],
+    analyzedAt: new Date().toISOString(),
+  };
+}
+
+function detectFormatAndBackends(
+  meta: HfModelApiResponse,
+  report: ModelXRayReport,
+  computeMode: AdvisorComputeMode
+): { format: string; backends: InferenceBackendId[] } {
+  const tags = new Set((meta.tags ?? []).map((t) => t.toLowerCase()));
+  const lib = (meta.library_name ?? "").toLowerCase();
+  const repoLower = meta.id.toLowerCase();
+  const workload = report.hardware.workloadFamily;
+
+  const hasGguf =
+    tags.has("gguf") ||
+    report.taxonomy.quantizationFormat === "GGUF" ||
+    repoLower.includes("gguf");
+  const hasMlx =
+    tags.has("mlx") || lib === "mlx" || repoLower.startsWith("mlx-community/");
+  const hasSafetensors =
+    Boolean(meta.safetensors?.total) ||
+    tags.has("safetensors") ||
+    lib === "transformers" ||
+    lib === "sentence-transformers" ||
+    lib === "diffusers";
+
+  const backends: InferenceBackendId[] = [];
+  let format = "Standard Weights";
+
+  if (hasGguf) {
+    format = "GGUF (Quantized)";
+    if (workload === "llm" || workload === "embedding") {
+      backends.push("llama.cpp", "ollama");
+    }
+  } else if (hasMlx) {
+    format = "MLX (Apple Silicon)";
+    if (computeMode === "apple-silicon") {
+      backends.push("mlx");
+    }
+  } else if (hasSafetensors) {
+    format = report.hardware.nativePrecision
+      ? `Safetensors (${report.hardware.nativePrecision})`
+      : "Safetensors";
+
+    if (workload === "audio") {
+      if (repoLower.includes("whisper") || tags.has("whisper")) {
+        backends.push("faster-whisper");
+      }
+      backends.push("transformers");
+    } else if (workload === "embedding") {
+      backends.push("sentence-transformers", "transformers");
+    } else if (workload === "diffusion") {
+      backends.push("transformers");
+    } else if (workload === "llm") {
+      if (computeMode === "dedicated-gpu" || computeMode === "cloud-gpu") {
+        backends.push("vllm", "transformers");
+      } else {
+        backends.push("transformers");
+      }
+    }
+  }
+
+  return { format, backends };
+}
+
+/**
+ * Pure, deterministic recommendation engine over Hugging Face model candidates.
+ */
+export function evaluateAdvisorCandidates(
+  candidates: readonly HfModelApiResponse[],
+  req: AdvisorRequest
+): AdvisorResponse {
+  const taskCfg = TASK_CONFIGS[req.task];
+  const parsedNotes = parseNaturalLanguageNotes(req.useCase, req.notes);
+  const effectiveDeployment: AdvisorDeploymentMode =
+    parsedNotes.forceOffline && req.deploymentMode === "hosted-api"
+      ? "local-offline"
+      : req.deploymentMode;
+
+  const hardwareSpec = mapComputeToHardwareSpec(req);
+  const appliedConstraints: string[] = [
+    `Task: ${taskCfg.label} (${taskCfg.pipelineTag})`,
+    `Deployment: ${
+      effectiveDeployment === "local-offline"
+        ? "Local / Offline"
+        : effectiveDeployment === "private-cloud"
+          ? "Private Cloud"
+          : "Hosted API"
+    }`,
+    `Compute: ${req.computeMode} (${
+      req.computeMode === "dedicated-gpu" || req.computeMode === "cloud-gpu"
+        ? `${req.vramGb ?? 8} GB VRAM / ${req.ramGb} GB RAM`
+        : `${req.ramGb} GB RAM`
+    })`,
+    `Data sensitivity: ${req.dataSensitivity}`,
+    ...parsedNotes.notesDetected,
+  ];
+
+  // Hard privacy rule: confidential data cannot be sent to unvetted public hosted APIs
+  if (
+    req.dataSensitivity === "confidential" &&
+    effectiveDeployment === "hosted-api"
+  ) {
+    return {
+      recommendations: [],
+      appliedConstraints,
+      emptyReason:
+        "Confidential data should not be sent to public hosted inference APIs. Switch deployment to Local / Offline or Private Cloud to view verified self-hosted models.",
+    };
+  }
+
+  const seen = new Set<string>();
+  const scored: Array<AdvisorRecommendation & { readonly rawScore: number }> = [];
+
+  for (const meta of candidates) {
+    const key = meta.id.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    if (meta.private || meta.disabled) continue;
+    if (LEGACY_OR_JUNK_REGEX.test(meta.id)) continue;
+
+    const tags = new Set((meta.tags ?? []).map((t) => t.toLowerCase().trim()));
+    let isAdapter = false;
+    for (const bad of ADAPTER_TAGS) {
+      if (tags.has(bad)) {
+        isAdapter = true;
+        break;
+      }
+    }
+    if (isAdapter) continue;
+
+    // 1. Strict Task Match
+    const candTag = (meta.pipeline_tag ?? "").trim().toLowerCase();
+    if (!candTag || candTag === "unknown") continue;
+    if (req.task === "embeddings") {
+      if (candTag !== "feature-extraction" && candTag !== "sentence-similarity") {
+        continue;
+      }
+    } else if (candTag !== taskCfg.pipelineTag) {
+      continue;
+    }
+
+    // Quality floor so unvalidated uploads are excluded
+    const likes = meta.likes ?? 0;
+    const downloads = meta.downloads ?? 0;
+    if (likes < 25 && downloads < 15_000) continue;
+
+    const report = buildEvalReport(meta);
+
+    // 2. Strict Modality / Workload Family Match
+    if (report.hardware.workloadFamily !== taskCfg.workloadFamily) continue;
+
+    // 3. Verified parameter count required
+    if (
+      report.hardware.parameterBillions === null ||
+      report.hardware.parameterBillions <= 0.08
+    ) {
+      continue;
+    }
+
+    // For chat/coding, reject raw base pretrained models
+    if (
+      (req.task === "chat" || req.task === "coding") &&
+      report.taxonomy.tuningStatus === "base"
+    ) {
+      continue;
+    }
+
+    // For coding, require coding specialization or coder identifier
+    if (req.task === "coding") {
+      const isCoder =
+        report.taxonomy.specializations.includes("Code Generation & Debugging") ||
+        /coder|code|starcoder|codellama|deepseek-coder/i.test(meta.id);
+      if (!isCoder) continue;
+    }
+
+    // 4. Deployment & Privacy Gate
+    if (effectiveDeployment === "hosted-api" && !report.hostedInference.available) {
+      continue;
+    }
+
+    // Reject restricted licences if user explicitly requested commercial use
+    if (
+      parsedNotes.requireCommercialLicense &&
+      report.license.status === "restricted"
+    ) {
+      continue;
+    }
+
+    // 5. Backend & Format Compatibility Gate
+    const { format, backends } = detectFormatAndBackends(
+      meta,
+      report,
+      req.computeMode
+    );
+    if (effectiveDeployment !== "hosted-api" && backends.length === 0) {
+      continue;
+    }
+
+    // 6. Hardware Memory Fit Gate (for local/private-cloud deployments)
+    let requiredMemoryGb: number | null = null;
+    let usableMemoryGb: number | null = null;
+    let hardwareSummary = "Runs remotely via Hosted Inference API";
+    let evalLevel = "smooth";
+    let estTokPerSec: number | null = null;
+
+    if (effectiveDeployment !== "hosted-api") {
+      const hwEval = evaluateCustomHardware(report, hardwareSpec);
+      if (
+        hwEval.level === "heavy" ||
+        hwEval.level === "unknown" ||
+        hwEval.verdictBadge === "Partial GPU Offload" ||
+        hwEval.requiredMemoryGb === null ||
+        hwEval.requiredMemoryGb > hwEval.usableMemoryGb
+      ) {
+        continue;
+      }
+      requiredMemoryGb = hwEval.requiredMemoryGb;
+      usableMemoryGb = hwEval.usableMemoryGb;
+      evalLevel = hwEval.level;
+      estTokPerSec = hwEval.estimatedTokPerSec;
+      hardwareSummary = `Needs ~${hwEval.requiredMemoryGb} GB of your ${hwEval.usableMemoryGb} GB usable ${hwEval.memoryKindLabel.toLowerCase()}${
+        estTokPerSec ? ` (est. ${estTokPerSec} tok/s)` : ""
+      }`;
+    }
+
+    // --- Deterministic Ranking Score ---
+    let score = 0;
+
+    if (TRUSTED_ORGS.has(report.author.toLowerCase())) score += 16;
+    if (report.license.status === "allowed") score += 12;
+    else if (report.license.status === "restricted") score -= 12;
+
+    if (!report.gated) score += 6;
+    else score -= 8;
+
+    if (requiredMemoryGb !== null && usableMemoryGb !== null) {
+      const ratio = requiredMemoryGb / usableMemoryGb;
+      if (req.priority === "speed" || parsedNotes.preferSmallFast) {
+        if (ratio <= 0.45) score += 24;
+        else if (ratio <= 0.7) score += 14;
+        else score += 4;
+      } else if (req.priority === "quality") {
+        if (ratio >= 0.45 && ratio <= 0.85) score += 24;
+        else if (ratio >= 0.25) score += 14;
+        else score += 6;
+      } else {
+        // balanced / low-cost
+        if (ratio >= 0.25 && ratio <= 0.78) score += 22;
+        else if (ratio < 0.25) score += 14;
+        else score += 10;
+      }
+    }
+
+    if (evalLevel === "instant") score += 14;
+    else if (evalLevel === "smooth") score += 10;
+
+    score += Math.min(12, Math.log10(likes + 1) * 3.2);
+    score += Math.min(10, Math.log10(downloads + 1) * 1.5);
+
+    // Build honest, separate Privacy Assessment (zero fabricated security scores)
+    const unknownOrUnverified: string[] = [
+      "Training dataset audit and data-retention guarantees are not verified via Hub metadata.",
+    ];
+    if (report.license.status === "unknown") {
+      unknownOrUnverified.push("Licence terms were not declared in Hugging Face metadata.");
+    }
+    if (!meta.cardData?.["model-index"]) {
+      unknownOrUnverified.push("No structured benchmark table in model card metadata.");
+    }
+
+    const privacy: AdvisorPrivacyAssessment = {
+      licenseAndProvenance: `${report.license.displayName} (${report.license.badgeText}) · Published by ${report.author}`,
+      localOfflineAvailability: report.gated
+        ? "Runnable locally/offline after one-time gated repository approval & weight download."
+        : "Public weights can be downloaded once and executed 100% offline with zero outbound telemetry.",
+      hostedProviderPolicy: report.hostedInference.available
+        ? `Hosted API available via ${report.hostedInference.providers.map((p) => p.provider).join(", ") || "Hugging Face Inference"} — prompts are sent to third-party servers under provider terms.`
+        : "No public hosted inference provider active; intended for self-hosted / local execution.",
+      runtimeSecurityNotes: [
+        format.includes("Safetensors")
+          ? "Uses safetensors format (avoids arbitrary code execution risks of raw pickle files)."
+          : "Verify SHA checksums and pin a specific repository commit before production deployment.",
+        req.dataSensitivity === "confidential"
+          ? "Run inside an isolated network/container with outbound egress disabled for confidential data."
+          : "Review publisher model card and licence notice before redistributing.",
+      ],
+      unknownOrUnverified,
+    };
+
+    const limitations: string[] = [];
+    if (report.gated) {
+      limitations.push("Gated repository: requires accepting publisher terms on Hugging Face.");
+    }
+    if (report.license.status === "conditional") {
+      limitations.push("Conditional licence: check commercial/redistribution terms before launch.");
+    }
+    if (report.license.status === "restricted") {
+      limitations.push("Restricted / non-commercial licence.");
+    }
+    if (limitations.length === 0) {
+      limitations.push("Validate accuracy and latency on your own domain prompts before production.");
+    }
+
+    const whySelected = `${report.hardware.parameterDisplay} ${taskCfg.label.toLowerCase()} by ${report.author} — verified ${format} format for ${
+      effectiveDeployment === "hosted-api"
+        ? "Hosted Inference API"
+        : backends.join(" / ")
+    }, ${report.license.displayName} licence.`;
+
+    scored.push({
+      repoId: report.repoId,
+      modelName: report.modelName,
+      author: report.author,
+      hubUrl: report.hubUrl,
+      filesUrl: `${report.hubUrl}/tree/main`,
+      parameterDisplay: report.hardware.parameterDisplay,
+      taskLabel: report.taxonomy.taskLabel,
+      whySelected,
+      hardwareSummary,
+      requiredMemoryGb,
+      usableMemoryGb,
+      deploymentMethod:
+        effectiveDeployment === "local-offline"
+          ? "Local / Offline"
+          : effectiveDeployment === "private-cloud"
+            ? "Private Cloud Self-Hosted"
+            : "Hosted Inference API",
+      modelFormat: format,
+      compatibleBackends: backends,
+      licenseDisplayName: report.license.displayName,
+      licenseBadge: report.license.badgeText,
+      licenseStatus: report.license.status,
+      privacy,
+      limitations,
+      downloads30d: downloads,
+      likes,
+      score: Math.round(score * 10) / 10,
+      rawScore: score,
+    });
+  }
+
+  scored.sort((a, b) => b.rawScore - a.rawScore);
+
+  const picked: AdvisorRecommendation[] = [];
+  const authorCounts = new Map<string, number>();
+
+  for (const item of scored) {
+    const count = authorCounts.get(item.author.toLowerCase()) ?? 0;
+    if (count >= 2 && scored.length > 3) continue;
+    authorCounts.set(item.author.toLowerCase(), count + 1);
+    const { rawScore: _unused, ...clean } = item;
+    picked.push(clean);
+    if (picked.length >= 3) break;
+  }
+
+  return {
+    recommendations: picked,
+    appliedConstraints,
+    emptyReason:
+      picked.length === 0
+        ? "No verified compatible models matched your exact task, hardware memory, and privacy constraints. Try increasing available memory, adjusting compute mode, or relaxing deployment constraints."
+        : null,
+  };
+}
+
+/**
+ * Queries Hugging Face Hub API using existing cached `fetchHfModelList` and runs
+ * deterministic filtering and ranking.
+ */
+export async function runModelAdvisor(
+  req: AdvisorRequest
+): Promise<AdvisorResponse> {
+  const taskCfg = TASK_CONFIGS[req.task];
+  const preferGguf =
+    req.computeMode === "cpu-only" &&
+    (req.task === "chat" || req.task === "coding");
+  const preferMlx = req.computeMode === "apple-silicon";
+
+  const extraSearch = preferGguf
+    ? "gguf"
+    : preferMlx
+      ? "mlx"
+      : taskCfg.searchHint;
+
+  const [likedPool, trendingPool, targetedPool] = await Promise.all([
+    fetchHfModelList({
+      sort: "likes",
+      pipelineTag: taskCfg.pipelineTag,
+      limit: 40,
+    }),
+    fetchHfModelList({
+      sort: "trendingScore",
+      pipelineTag: taskCfg.pipelineTag,
+      limit: 30,
+    }),
+    extraSearch
+      ? fetchHfModelList({
+          sort: "downloads",
+          pipelineTag: taskCfg.pipelineTag,
+          search: extraSearch,
+          limit: 35,
+        })
+      : fetchHfModelList({
+          sort: "downloads",
+          pipelineTag: taskCfg.pipelineTag,
+          limit: 30,
+        }),
+  ]);
+
+  return evaluateAdvisorCandidates(
+    [...targetedPool, ...likedPool, ...trendingPool],
+    req
+  );
+}

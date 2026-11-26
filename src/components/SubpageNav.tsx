@@ -18,6 +18,12 @@ export function SubpageNav() {
 
       <div className="flex items-center gap-2 sm:gap-3">
         <Link
+          href="/advisor"
+          className="rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
+        >
+          Advisor
+        </Link>
+        <Link
           href="/models"
           className="rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
         >
