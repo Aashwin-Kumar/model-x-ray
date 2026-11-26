@@ -1,0 +1,128 @@
+@import "tailwindcss";
+
+@theme inline {
+  --font-sans: var(--font-poppins), ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-display: var(--font-anton), Impact, Haettenschweiler, "Arial Narrow Bold", sans-serif;
+  --font-mono: var(--font-source-code-pro), ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --font-body-alt: var(--font-poppins), ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-canvas: #0d100f;
+  --bg-card: #151a17;
+  --bg-surface: #1b211d;
+  --bg-elevated: #202722;
+  --border-subtle: #303831;
+  --border-hover: #465248;
+  --text-primary: #f2f4ef;
+  --text-secondary: #a5aea6;
+  --text-muted: #788279;
+  --accent: #b7f52a;
+  --accent-hover: #c5fb45;
+  --accent-ink: #0d100f;
+  --accent-soft: rgba(183, 245, 42, 0.1);
+  --accent-border: rgba(183, 245, 42, 0.48);
+  --accent-text: #b7f52a;
+  --badge-negative-bg: #232a25;
+  --badge-negative-text: #f2f4ef;
+  --code-bg: #090b0a;
+  --code-border: #283029;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --bg-canvas: #f4f5f2;
+  --bg-card: #ffffff;
+  --bg-surface: #eceee9;
+  --bg-elevated: #ffffff;
+  --border-subtle: #d5dad2;
+  --border-hover: #9ca59e;
+  --text-primary: #111512;
+  --text-secondary: #535c54;
+  --text-muted: #727c73;
+  --accent: #b7f52a;
+  --accent-hover: #a7e41d;
+  --accent-ink: #0d100f;
+  --accent-soft: rgba(183, 245, 42, 0.2);
+  --accent-border: #76ad09;
+  --accent-text: #3c6000;
+  --badge-negative-bg: #1b211d;
+  --badge-negative-text: #f2f4ef;
+  --code-bg: #151a17;
+  --code-border: #303831;
+}
+
+body {
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  line-height: 1.55;
+  transition: background-color 150ms ease, color 150ms ease;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.font-tech {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes mxr-breathe {
+  0%, 100% {
+    opacity: 0.4;
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.06);
+  }
+}
+
+@keyframes mxr-shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+@keyframes mxr-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.mxr-breathe {
+  animation: mxr-breathe 2.2s ease-in-out infinite;
+}
+
+.mxr-shimmer {
+  background: linear-gradient(
+    90deg,
+    var(--bg-surface) 0%,
+    var(--bg-elevated) 50%,
+    var(--bg-surface) 100%
+  );
+  background-size: 200% 100%;
+  animation: mxr-shimmer 2.2s ease-in-out infinite;
+}
+
+.mxr-fade-in {
+  animation: mxr-fade-in 220ms ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mxr-breathe,
+  .mxr-shimmer,
+  .mxr-fade-in {
+    animation: none;
+  }
+}

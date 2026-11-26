@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 160" fill="none" role="img" aria-label="MODELXRAY">
+  <rect width="640" height="160" fill="#F5F5F5" />
+  <g
+    transform="translate(56, 48)"
+    stroke="#0B0B0B"
+    stroke-width="7.5"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  >
+    <!-- M -->
+    <path d="M 4 60 V 6 L 26 38 L 48 6 V 60" />
+    <!-- O -->
+    <circle cx="96" cy="33" r="27" />
+    <!-- D -->
+    <path d="M 145 6 H 164 A 27 27 0 0 1 164 60 H 145 Z" />
+    <!-- E -->
+    <path d="M 244 6 H 212 V 60 H 244 M 212 33 H 238" />
+    <!-- L -->
+    <path d="M 266 6 V 60 H 298" />
+    <!-- X -->
+    <path d="M 318 6 L 356 60 M 356 6 L 318 60" />
+    <!-- R -->
+    <path d="M 378 60 V 6 H 398 A 14.5 14.5 0 0 1 398 35 H 378 M 396 35 L 416 60" />
+    <!-- A (INOVA-inspired crossbar-less chevron) -->
+    <path d="M 432 60 L 454 6 L 476 60" />
+    <!-- Y -->
+    <path d="M 488 6 L 508 35 L 528 6 M 508 35 V 60" />
+  </g>
+</svg>

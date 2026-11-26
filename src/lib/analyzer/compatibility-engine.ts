@@ -1,0 +1,1153 @@
+import {
+  findDevicePreset,
+  type InferenceBackendId,
+  type RealDevicePreset,
+} from "./hardware-catalog";
+import { classifyWorkloadFamily } from "./hardware-engine";
+import type {
+  CompatibilityOutcome,
+  DataBasis,
+  HardwareTierId,
+  HfConfigJson,
+  HfModelApiResponse,
+  QuantizationVariant,
+  VerifiedModelMetadata,
+  WorkloadFamily,
+} from "./types";
+import {
+  BYTES_PER_GIB,
+  BYTES_PER_MIB,
+  formatGBDecimal,
+  formatGiB,
+  gibToBytes,
+} from "./units";
+
+export interface HardwareCheckInput {
+  readonly platformId: HardwareTierId;
+  readonly devicePresetId: string;
+  readonly installedMemoryGiB: number;
+  /** Optional user-measured currently available RAM/VRAM in GiB (never conflated with installed). */
+  readonly measuredAvailableGiB?: number | null;
+  /** Dedicated GPU PC only: installed System RAM in GiB for CPU offloading evaluation. */
+  readonly pcSystemRamGiB?: number | null;
+  /** Multi-GPU count (1 for single GPU / CPU / Apple Silicon). */
+  readonly gpuCount?: number;
+  /** Target inference context length in tokens (e.g. 4096, 8192, 16384, 32768). */
+  readonly contextTokens?: number;
+  /** Target inference batch size (default 1). */
+  readonly batchSize?: number;
+  /** Selected inference backend (defaults to device's primary backend). */
+  readonly backend?: InferenceBackendId;
+  /** Selected quantization variant ID (defaults to first official checkpoint or best fitting). */
+  readonly variantId?: string;
+}
+
+export interface MemoryBreakdownItem {
+  readonly label: string;
+  readonly bytes: number | null;
+  readonly basis: DataBasis;
+  readonly detail: string;
+}
+
+export interface MemoryCalculationResult {
+  readonly checkpointStorageBytes: number | null;
+  readonly checkpointStorageBasis: DataBasis;
+  readonly weightMemoryBytes: number | null;
+  readonly weightMemoryBasis: DataBasis;
+  readonly kvCacheBytes: number | null;
+  readonly kvCacheBasis: DataBasis;
+  readonly kvCacheFormulaNote: string;
+  readonly computeBufferBytes: number;
+  readonly runtimeOverheadBytes: number;
+  readonly totalInferenceBytes: number | null;
+  readonly totalInferenceBasis: DataBasis;
+  readonly gpuResidentBytes: number | null;
+  readonly cpuResidentBytes: number | null;
+  readonly items: readonly MemoryBreakdownItem[];
+}
+
+export interface OperationalCapabilities {
+  readonly canDownload: boolean;
+  readonly canLoad: boolean;
+  readonly canRunInference: boolean;
+  readonly canRunAtRequestedContext: boolean;
+}
+
+export interface BenchmarkPerformanceResult {
+  readonly available: boolean;
+  readonly displayText: string;
+  readonly provenance: string | null;
+}
+
+export interface CompatibilityReport {
+  readonly outcome: CompatibilityOutcome;
+  readonly outcomeLabel: string;
+  readonly headline: string;
+  readonly explanation: string;
+  readonly deviceName: string;
+  readonly platformId: HardwareTierId;
+  readonly backend: InferenceBackendId;
+  readonly backendSupported: boolean;
+  readonly backendNote: string | null;
+  readonly selectedVariant: QuantizationVariant | null;
+  readonly contextTokensUsed: number;
+  readonly maxSafeContextTokens: number | null;
+  readonly batchSizeUsed: number;
+  /** Memory pool accounting (explicitly separated, in exact bytes). */
+  readonly memoryKindLabel: "System RAM" | "Unified Memory" | "GPU VRAM";
+  readonly installedMemoryBytes: number;
+  readonly measuredAvailableBytes: number | null;
+  readonly memoryBudgetBytes: number;
+  readonly memoryBudgetSource: "user-measured" | "conservative-estimate";
+  readonly memoryBudgetNote: string;
+  readonly headroomBytes: number | null;
+  readonly memory: MemoryCalculationResult;
+  readonly capabilities: OperationalCapabilities;
+  readonly performance: BenchmarkPerformanceResult;
+  readonly assumptions: readonly string[];
+  readonly missingInformation: readonly string[];
+}
+
+const AUXILIARY_WEIGHT_REGEX =
+  /(?:^|\/)(mtp|medusa|eagle|draft|speculative|projector_only)[^/]*\.safetensors$/i;
+
+function sumPrimaryCheckpointWeights(metadata: HfModelApiResponse): {
+  primaryBytes: number | null;
+  primaryShardCount: number;
+  auxiliaryBytes: number;
+  ggufFiles: readonly { filename: string; bytes: number }[];
+} {
+  const siblings = metadata.siblings ?? [];
+  if (siblings.length === 0) {
+    return {
+      primaryBytes: null,
+      primaryShardCount: 0,
+      auxiliaryBytes: 0,
+      ggufFiles: [],
+    };
+  }
+
+  let safetensorsPrimary = 0;
+  let safetensorsShards = 0;
+  let auxiliaryBytes = 0;
+  let binPrimary = 0;
+  let binShards = 0;
+  const ggufFiles: Array<{ filename: string; bytes: number }> = [];
+
+  for (const file of siblings) {
+    if (typeof file.size !== "number" || file.size <= 0) continue;
+    const lower = file.rfilename.toLowerCase();
+
+    if (lower.endsWith(".gguf")) {
+      ggufFiles.push({ filename: file.rfilename, bytes: file.size });
+      continue;
+    }
+
+    if (lower.endsWith(".safetensors")) {
+      // Avoid double-counting consolidated copies alongside sharded safetensors
+      if (lower.includes("consolidated")) continue;
+      if (AUXILIARY_WEIGHT_REGEX.test(lower)) {
+        auxiliaryBytes += file.size;
+      } else {
+        safetensorsPrimary += file.size;
+        safetensorsShards += 1;
+      }
+      continue;
+    }
+
+    if (lower.endsWith(".bin") && lower.includes("pytorch_model")) {
+      binPrimary += file.size;
+      binShards += 1;
+    }
+  }
+
+  if (safetensorsPrimary > 0) {
+    return {
+      primaryBytes: safetensorsPrimary,
+      primaryShardCount: safetensorsShards,
+      auxiliaryBytes,
+      ggufFiles,
+    };
+  }
+
+  if (binPrimary > 0) {
+    return {
+      primaryBytes: binPrimary,
+      primaryShardCount: binShards,
+      auxiliaryBytes,
+      ggufFiles,
+    };
+  }
+
+  return {
+    primaryBytes: null,
+    primaryShardCount: 0,
+    auxiliaryBytes: 0,
+    ggufFiles,
+  };
+}
+
+function describeNativeWeightFormat(
+  repoId: string,
+  metadata: HfModelApiResponse,
+  config: HfConfigJson | null
+): {
+  formatLabel: string | null;
+  isPreQuantized: boolean;
+  isNvfp4: boolean;
+  isFp8: boolean;
+  isGgufRepo: boolean;
+} {
+  const qCfg = config?.quantization_config;
+  const dtypes = metadata.safetensors?.parameters ?? null;
+  const dtypeKeys = dtypes ? Object.keys(dtypes) : [];
+
+  if (qCfg?.quant_algo || qCfg?.quant_method) {
+    const algo = (qCfg.quant_algo ?? qCfg.quant_method ?? "").toUpperCase();
+    const isNvfp4 = algo.includes("NVFP4") || algo.includes("FP4");
+    const isFp8 =
+      algo.includes("FP8") ||
+      dtypeKeys.some((k) => k.toUpperCase().startsWith("F8"));
+    const extraDtypes: string[] = [];
+    if (isNvfp4) extraDtypes.push("NVFP4");
+    if (isFp8 && !extraDtypes.includes("FP8")) extraDtypes.push("FP8 / MXFP8");
+    if (dtypeKeys.includes("BF16")) extraDtypes.push("BF16");
+
+    const label =
+      extraDtypes.length > 1
+        ? `Mixed ${extraDtypes.join(" + ")} (${qCfg.quant_method ?? algo})`
+        : `${algo}${qCfg.bits ? ` (${qCfg.bits}-bit)` : ""}`;
+
+    return {
+      formatLabel: label,
+      isPreQuantized: true,
+      isNvfp4,
+      isFp8,
+      isGgufRepo: false,
+    };
+  }
+
+  if (/gguf/i.test(repoId) || (metadata.tags ?? []).some((t) => t.toLowerCase() === "gguf")) {
+    return {
+      formatLabel: "GGUF",
+      isPreQuantized: true,
+      isNvfp4: false,
+      isFp8: false,
+      isGgufRepo: true,
+    };
+  }
+
+  if (dtypeKeys.length > 0) {
+    const hasF8 = dtypeKeys.some((k) => k.toUpperCase().startsWith("F8"));
+    const hasU8OrI4 = dtypeKeys.some((k) => /^(U8|I8|I4)$/i.test(k));
+    if (hasF8 && hasU8OrI4) {
+      return {
+        formatLabel: `Mixed (${dtypeKeys.join(" + ")})`,
+        isPreQuantized: true,
+        isNvfp4: false,
+        isFp8: true,
+        isGgufRepo: false,
+      };
+    }
+    if (hasF8 && !dtypeKeys.includes("BF16")) {
+      return {
+        formatLabel: "FP8",
+        isPreQuantized: true,
+        isNvfp4: false,
+        isFp8: true,
+        isGgufRepo: false,
+      };
+    }
+    if (dtypeKeys.includes("BF16")) {
+      return {
+        formatLabel: "BF16 (16-bit)",
+        isPreQuantized: false,
+        isNvfp4: false,
+        isFp8: false,
+        isGgufRepo: false,
+      };
+    }
+    if (dtypeKeys.includes("F16")) {
+      return {
+        formatLabel: "FP16 (16-bit)",
+        isPreQuantized: false,
+        isNvfp4: false,
+        isFp8: false,
+        isGgufRepo: false,
+      };
+    }
+    if (dtypeKeys.includes("F32")) {
+      return {
+        formatLabel: "FP32 (32-bit)",
+        isPreQuantized: false,
+        isNvfp4: false,
+        isFp8: false,
+        isGgufRepo: false,
+      };
+    }
+  }
+
+  return {
+    formatLabel: null,
+    isPreQuantized: false,
+    isNvfp4: false,
+    isFp8: false,
+    isGgufRepo: false,
+  };
+}
+
+/**
+ * Extracts verified, provenance-tracked architectural and checkpoint metadata from
+ * authoritative Hugging Face Hub API + config.json + blob sizes. Never invents missing fields.
+ */
+export function extractVerifiedModelMetadata(
+  repoId: string,
+  metadata: HfModelApiResponse,
+  config: HfConfigJson | null
+): VerifiedModelMetadata {
+  const sources: string[] = ["Official Hugging Face Model API"];
+  const missingFields: string[] = [];
+
+  if (config) sources.push("Official config.json");
+  else missingFields.push("config.json not published in repository");
+
+  if (metadata.safetensors?.total) sources.push("Official safetensors tensor index");
+  if ((metadata.siblings?.length ?? 0) > 0) sources.push("Actual weight file blobs");
+
+  const { primaryBytes, primaryShardCount, auxiliaryBytes, ggufFiles } =
+    sumPrimaryCheckpointWeights(metadata);
+
+  const totalParameters =
+    typeof metadata.safetensors?.total === "number" &&
+    metadata.safetensors.total > 0
+      ? metadata.safetensors.total
+      : null;
+
+  if (totalParameters === null && primaryBytes === null && ggufFiles.length === 0) {
+    missingFields.push("Total parameter count and weight file sizes are unavailable");
+  }
+
+  const txt = config?.text_config;
+  const numLayers = config?.num_hidden_layers ?? txt?.num_hidden_layers ?? null;
+  const hiddenSize = config?.hidden_size ?? txt?.hidden_size ?? null;
+  const numAttentionHeads =
+    config?.num_attention_heads ?? txt?.num_attention_heads ?? null;
+  const numKeyValueHeads =
+    config?.num_key_value_heads ??
+    txt?.num_key_value_heads ??
+    numAttentionHeads;
+  const headDim =
+    config?.head_dim ??
+    txt?.head_dim ??
+    (hiddenSize && numAttentionHeads
+      ? Math.floor(hiddenSize / numAttentionHeads)
+      : null);
+
+  const slidingWindowSize =
+    config?.sliding_window_size ??
+    config?.sliding_window ??
+    txt?.sliding_window_size ??
+    txt?.sliding_window ??
+    null;
+
+  const localLayerIds = config?.local_layer_ids ?? txt?.local_layer_ids ?? null;
+  const localLayerCount = localLayerIds ? localLayerIds.length : null;
+
+  const loopCfg = config?.loop_config ?? txt?.loop_config ?? null;
+  const loopPasses = loopCfg?.num_passes ?? null;
+  const loopCoreLayers =
+    loopCfg?.core_start !== undefined && loopCfg?.core_end !== undefined
+      ? Math.max(0, loopCfg.core_end - loopCfg.core_start)
+      : null;
+
+  const totalExperts =
+    config?.n_routed_experts ??
+    config?.num_local_experts ??
+    config?.num_experts ??
+    txt?.n_routed_experts ??
+    txt?.num_local_experts ??
+    txt?.num_experts ??
+    null;
+  const activeExperts =
+    config?.num_experts_per_tok ?? txt?.num_experts_per_tok ?? null;
+
+  const maxContextTokens =
+    txt?.model_max_length ??
+    txt?.max_position_embeddings ??
+    config?.max_position_embeddings ??
+    config?.model_max_length ??
+    config?.seq_length ??
+    config?.max_seq_len ??
+    config?.n_positions ??
+    null;
+
+  const architectureName =
+    config?.architectures?.[0] ?? metadata.config?.architectures?.[0] ?? null;
+
+  const workloadFamily = classifyWorkloadFamily(metadata, config);
+
+  let architectureClass: VerifiedModelMetadata["architectureClass"] = "Unknown";
+  if (totalExperts && totalExperts > 1) {
+    architectureClass = "MoE";
+  } else if (workloadFamily === "embedding" || workloadFamily === "classifier") {
+    architectureClass = "Encoder";
+  } else if (config?.max_source_positions && config?.max_target_positions) {
+    architectureClass = "Encoder-Decoder";
+  } else if (architectureName || numLayers) {
+    architectureClass = "Dense";
+  }
+
+  let activeParameters: number | null = null;
+  if (totalParameters !== null) {
+    if (totalExperts && activeExperts && totalExperts > 1 && activeExperts < totalExperts) {
+      const ratio = 0.12 + 0.88 * (activeExperts / totalExperts);
+      activeParameters = Math.round(totalParameters * ratio);
+    } else if (architectureClass !== "Unknown") {
+      activeParameters = totalParameters;
+    }
+  }
+
+  const nativeInfo = describeNativeWeightFormat(repoId, metadata, config);
+  const variants: QuantizationVariant[] = [];
+
+  // 1. Official GGUF files (listed individually, never summed together!)
+  if (ggufFiles.length > 0) {
+    const sortedGguf = [...ggufFiles].sort((a, b) => a.bytes - b.bytes);
+    for (const file of sortedGguf.slice(0, 6)) {
+      const quantMatch = file.filename.match(/(Q[2-8]_[A-Z0-9_]+|F16|BF16|IQ[1-4]_[A-Z0-9_]+)/i);
+      const quantLabel = quantMatch?.[1]?.toUpperCase() ?? "GGUF";
+      const overheadBytes = Math.round(file.bytes * 0.03);
+      variants.push({
+        id: `gguf-${file.filename}`,
+        label: `Official ${quantLabel} (${file.filename})`,
+        precisionFormat: quantLabel,
+        provenance: "official-checkpoint",
+        provenanceLabel: "Official checkpoint in repository",
+        checkpointBytes: file.bytes,
+        weightMemoryBytes: file.bytes + overheadBytes,
+        quantizationOverheadBytes: overheadBytes,
+        supportedBackends: ["llama.cpp", "ollama"],
+        requiresNvfp4OrDequant: false,
+        note: `Measured ${formatGiB(file.bytes)} GGUF file (${formatGBDecimal(file.bytes)}).`,
+      });
+    }
+  }
+
+  // 2. Official Safetensors / PyTorch Checkpoint (exact measured bytes!)
+  if (primaryBytes !== null) {
+    // Packed safetensors weights require ~4% alignment/scale metadata overhead when loaded into GPU/RAM tensors
+    const quantOverhead = nativeInfo.isPreQuantized
+      ? Math.round(primaryBytes * 0.05)
+      : Math.round(primaryBytes * 0.03);
+
+    const backends: InferenceBackendId[] = nativeInfo.isNvfp4
+      ? ["vllm", "sglang", "tensorrt-llm", "transformers"]
+      : workloadFamily === "embedding"
+        ? ["sentence-transformers", "transformers"]
+        : workloadFamily === "audio"
+          ? ["faster-whisper", "transformers"]
+          : ["vllm", "sglang", "transformers", "mlx"];
+
+    variants.push({
+      id: "official-primary",
+      label: `Official ${nativeInfo.formatLabel ?? "Published Checkpoint"}`,
+      precisionFormat: nativeInfo.formatLabel ?? "Native",
+      provenance: "official-checkpoint",
+      provenanceLabel: "Official checkpoint in repository",
+      checkpointBytes: primaryBytes,
+      weightMemoryBytes: primaryBytes + quantOverhead,
+      quantizationOverheadBytes: quantOverhead,
+      supportedBackends: backends,
+      requiresNvfp4OrDequant: nativeInfo.isNvfp4,
+      note: `Measured ${formatGiB(primaryBytes)} (${formatGBDecimal(primaryBytes)}) across ${primaryShardCount} shard${primaryShardCount === 1 ? "" : "s"}${
+        auxiliaryBytes > 0
+          ? ` (+ ${formatGiB(auxiliaryBytes)} optional auxiliary head)`
+          : ""
+      }.`,
+    });
+  }
+
+  // 3. Theoretical Quantization Estimates (ONLY for uncompressed LLMs where conversion is standard,
+  //    explicitly labeled as NOT officially published in this repository!)
+  if (
+    workloadFamily === "llm" &&
+    !nativeInfo.isPreQuantized &&
+    totalParameters !== null &&
+    totalParameters >= 500_000_000
+  ) {
+    // Q8_0: 1.0 byte/param + ~6.25% block scale metadata = 1.0625 B/param
+    const q8Raw = Math.round(totalParameters * 1.0);
+    const q8Meta = Math.round(totalParameters * 0.0625);
+    variants.push({
+      id: "theoretical-q8",
+      label: "8-bit Quantized (Q8_0 / FP8)",
+      precisionFormat: "8-bit",
+      provenance: "theoretical-estimate",
+      provenanceLabel: "Theoretical estimate (not published in this repo)",
+      checkpointBytes: null,
+      weightMemoryBytes: q8Raw + q8Meta,
+      quantizationOverheadBytes: q8Meta,
+      supportedBackends: ["llama.cpp", "ollama", "mlx", "vllm", "sglang"],
+      requiresNvfp4OrDequant: false,
+      note: "Estimated 8-bit conversion (1.0 B/param + ~6.25% scale metadata). Requires a third-party or converted checkpoint.",
+    });
+
+    // Q4_K_M: 0.5 byte/param + ~12.5% super-block scale/min metadata = 0.5625 B/param
+    const q4Raw = Math.round(totalParameters * 0.5);
+    const q4Meta = Math.round(totalParameters * 0.0625);
+    variants.push({
+      id: "theoretical-q4",
+      label: "4-bit Quantized (Q4_K_M / AWQ)",
+      precisionFormat: "4-bit",
+      provenance: "theoretical-estimate",
+      provenanceLabel: "Theoretical estimate (not published in this repo)",
+      checkpointBytes: null,
+      weightMemoryBytes: q4Raw + q4Meta,
+      quantizationOverheadBytes: q4Meta,
+      supportedBackends: ["llama.cpp", "ollama", "mlx", "vllm"],
+      requiresNvfp4OrDequant: false,
+      note: "Estimated 4-bit conversion (0.5 B/param + ~12.5% quantization scales/metadata). Requires a third-party or converted checkpoint.",
+    });
+  }
+
+  const confidence: VerifiedModelMetadata["confidence"] =
+    config && (primaryBytes !== null || ggufFiles.length > 0)
+      ? "high"
+      : totalParameters !== null || primaryBytes !== null
+        ? "medium"
+        : "low";
+
+  const [publisherPart, modelPart] = repoId.includes("/")
+    ? [repoId.split("/")[0]!, repoId.split("/")[1]!]
+    : [metadata.author ?? "huggingface", repoId];
+
+  return {
+    repoId,
+    publisher: metadata.author ?? publisherPart,
+    modelName: modelPart,
+    revision: metadata.sha ?? null,
+    verifiedAt: new Date().toISOString(),
+    confidence,
+    sources,
+    totalParameters,
+    activeParameters,
+    architectureClass,
+    architectureName,
+    isMultimodal: Boolean(config?.vision_config),
+    numLayers,
+    hiddenSize,
+    numAttentionHeads,
+    numKeyValueHeads,
+    headDim,
+    slidingWindowSize,
+    localLayerCount,
+    loopPasses,
+    loopCoreLayers,
+    totalExperts,
+    activeExperts,
+    maxContextTokens,
+    nativeWeightFormat: nativeInfo.formatLabel,
+    nativeDtypeBreakdown: metadata.safetensors?.parameters ?? null,
+    primaryWeightBytes: primaryBytes,
+    primaryShardCount,
+    auxiliaryWeightBytes: auxiliaryBytes,
+    totalCheckpointBytes:
+      primaryBytes !== null ? primaryBytes + auxiliaryBytes : null,
+    variants,
+    missingFields,
+  };
+}
+
+/**
+ * Architecture-aware KV-cache byte calculation (FP16 K+V = 2 * 2 bytes per element).
+ * Handles:
+ * - Standard MHA / GQA transformers
+ * - Hybrid Sliding-Window Attention (local layers capped at slidingWindowSize, global layers full context)
+ * - Looped Transformers (accounts for repeated pass states across core looped layers)
+ * - Non-autoregressive encoders / ASR / diffusion (0 bytes)
+ * - Missing config geometry -> returns null (`basis: "unknown"`) rather than fabricating a percentage!
+ */
+export function calculateExactKvCacheBytes(
+  meta: VerifiedModelMetadata,
+  workloadFamily: WorkloadFamily,
+  contextTokens: number,
+  batchSize: number = 1
+): { bytes: number | null; basis: DataBasis; note: string } {
+  if (workloadFamily !== "llm") {
+    return {
+      bytes: 0,
+      basis: "sourced",
+      note: "Non-autoregressive workload does not maintain a decoder KV cache.",
+    };
+  }
+
+  if (
+    meta.numLayers === null ||
+    meta.numKeyValueHeads === null ||
+    meta.headDim === null
+  ) {
+    return {
+      bytes: null,
+      basis: "unknown",
+      note: "KV cache cannot be calculated accurately because layer count, KV heads, or head dimension is missing from config.json.",
+    };
+  }
+
+  const bytesPerTokenPerLayer = 2 * meta.numKeyValueHeads * meta.headDim * 2; // K+V in FP16
+  const effectiveCtx = Math.max(1, contextTokens);
+  const safeBatch = Math.max(1, batchSize);
+
+  // Hybrid sliding-window + global attention (e.g., Inkling-2-Mini, Gemma 2/3, Mistral SWA)
+  if (meta.slidingWindowSize !== null && meta.slidingWindowSize > 0) {
+    const localLayers =
+      meta.localLayerCount !== null
+        ? Math.min(meta.numLayers, meta.localLayerCount)
+        : meta.numLayers;
+    const globalLayers = Math.max(0, meta.numLayers - localLayers);
+
+    const localCtx = Math.min(effectiveCtx, meta.slidingWindowSize);
+    const baseBytes =
+      (localLayers * localCtx + globalLayers * effectiveCtx) *
+      bytesPerTokenPerLayer *
+      safeBatch;
+
+    // Looped transformer: core layers execute multiple passes per token
+    const passMultiplier =
+      meta.loopPasses && meta.loopPasses > 1 ? meta.loopPasses : 1;
+    const loopedBytes =
+      passMultiplier > 1 && meta.loopCoreLayers
+        ? Math.round(
+            baseBytes *
+              (1 +
+                ((passMultiplier - 1) * meta.loopCoreLayers) /
+                  Math.max(1, meta.numLayers))
+          )
+        : baseBytes;
+
+    return {
+      bytes: loopedBytes,
+      basis: "estimated",
+      note: `Hybrid sliding-window attention (${localLayers} local layers capped at ${meta.slidingWindowSize.toLocaleString()} tokens, ${globalLayers} global layers at ${effectiveCtx.toLocaleString()} tokens${
+        passMultiplier > 1 ? `, ${passMultiplier}× looped core passes` : ""
+      }; FP16 KV, batch ${safeBatch}).`,
+    };
+  }
+
+  // Standard Transformer / GQA
+  const bytes =
+    meta.numLayers * bytesPerTokenPerLayer * effectiveCtx * safeBatch;
+  return {
+    bytes,
+    basis: "sourced",
+    note: `Calculated from config.json: ${meta.numLayers} layers × ${meta.numKeyValueHeads} KV heads × ${meta.headDim} head_dim × 2 (K/V) × 2B (FP16) × ${effectiveCtx.toLocaleString()} tokens (batch ${safeBatch}).`,
+  };
+}
+
+/**
+ * Computes conservative available memory budget in bytes while keeping Installed RAM/VRAM
+ * and User-Measured Available RAM/VRAM strictly separate.
+ */
+function resolveMemoryBudget(
+  preset: RealDevicePreset,
+  input: HardwareCheckInput
+): {
+  installedBytes: number;
+  measuredAvailableBytes: number | null;
+  budgetBytes: number;
+  source: "user-measured" | "conservative-estimate";
+  note: string;
+} {
+  const gpuCount =
+    preset.supportsMultiGpu && input.gpuCount && input.gpuCount > 1
+      ? input.gpuCount
+      : 1;
+  const totalInstalledGiB = input.installedMemoryGiB * gpuCount;
+  const installedBytes = gibToBytes(totalInstalledGiB);
+
+  if (
+    typeof input.measuredAvailableGiB === "number" &&
+    Number.isFinite(input.measuredAvailableGiB) &&
+    input.measuredAvailableGiB > 0
+  ) {
+    const capped = Math.min(totalInstalledGiB, input.measuredAvailableGiB);
+    const measuredBytes = gibToBytes(capped);
+    return {
+      installedBytes,
+      measuredAvailableBytes: measuredBytes,
+      budgetBytes: measuredBytes,
+      source: "user-measured",
+      note: `Using your measured available ${preset.memoryKind} (${formatGiB(measuredBytes)} of ${formatGiB(installedBytes)} installed).`,
+    };
+  }
+
+  // Conservative estimate when OS/free memory cannot be measured from browser
+  let reserveGiB: number;
+  if (input.platformId === "standard-pc") {
+    reserveGiB = totalInstalledGiB <= 8 ? 3.5 : totalInstalledGiB <= 16 ? 4.5 : 6.0;
+  } else if (input.platformId === "apple-silicon") {
+    // macOS Metal default wired limit (~75% on <=24 GiB, ~82% on 36+ GiB)
+    reserveGiB =
+      totalInstalledGiB <= 24
+        ? Math.max(2.5, totalInstalledGiB * 0.25)
+        : Math.min(12, totalInstalledGiB * 0.18);
+  } else if (input.platformId === "gaming-gpu") {
+    reserveGiB = (totalInstalledGiB <= 6 ? 0.8 : 1.0) * gpuCount;
+  } else {
+    reserveGiB = 1.2 * gpuCount;
+  }
+
+  const budgetBytes = Math.max(
+    gibToBytes(1),
+    installedBytes - gibToBytes(reserveGiB)
+  );
+
+  return {
+    installedBytes,
+    measuredAvailableBytes: null,
+    budgetBytes,
+    source: "conservative-estimate",
+    note: `Conservative estimate reserving ~${reserveGiB.toFixed(1)} GiB for OS/driver overhead from ${formatGiB(installedBytes)} installed. Enter your actual available ${preset.memoryKind} for an exact check.`,
+  };
+}
+
+/**
+ * Full, transparent, byte-exact compatibility engine producing 3 clear outcomes
+ * (`compatible`, `limited`, `not-recommended`, or `insufficient-metadata`) with zero fabricated tok/s.
+ */
+export function evaluateHardwareCompatibility(
+  meta: VerifiedModelMetadata,
+  workloadFamily: WorkloadFamily,
+  input: HardwareCheckInput,
+  gated: boolean = false
+): CompatibilityReport {
+  const preset: RealDevicePreset = findDevicePreset(input.devicePresetId) ?? {
+    id: input.devicePresetId,
+    platformId: input.platformId,
+    name: "Custom Hardware",
+    detail: "User-specified memory",
+    architecture: "unknown",
+    defaultMemoryGiB: input.installedMemoryGiB,
+    memoryOptionsGiB: [input.installedMemoryGiB],
+    memoryKind:
+      input.platformId === "standard-pc"
+        ? "System RAM"
+        : input.platformId === "apple-silicon"
+          ? "Unified Memory"
+          : "GPU VRAM",
+    supportsNativeFp8: false,
+    supportsNativeNvfp4: false,
+    defaultBackend: input.backend ?? "llama.cpp",
+    supportedBackends: [input.backend ?? "llama.cpp"],
+    supportsMultiGpu: input.platformId !== "standard-pc" && input.platformId !== "apple-silicon",
+  };
+
+  const backend: InferenceBackendId = input.backend ?? preset.defaultBackend;
+  const gpuCount =
+    preset.supportsMultiGpu && input.gpuCount && input.gpuCount > 1
+      ? input.gpuCount
+      : 1;
+  const contextTokens = Math.max(512, input.contextTokens ?? 4096);
+  const batchSize = Math.max(1, input.batchSize ?? 1);
+
+  const budget = resolveMemoryBudget(preset, input);
+  const assumptions: string[] = [budget.note];
+  const missingInformation: string[] = [...meta.missingFields];
+
+  // Select variant: honor explicit user/test choice when valid; otherwise pick the smartest
+  // backend-compatible format that fits the user's memory budget (falling back to smallest).
+  const explicitVariant = input.variantId
+    ? meta.variants.find((v) => v.id === input.variantId)
+    : undefined;
+
+  let selectedVariant: QuantizationVariant | null = explicitVariant ?? null;
+  if (!selectedVariant && meta.variants.length > 0) {
+    const preKv = calculateExactKvCacheBytes(
+      meta,
+      workloadFamily,
+      contextTokens,
+      batchSize
+    );
+    const estOverheadWithoutWeights =
+      (preKv.bytes ?? 0) +
+      (workloadFamily === "diffusion"
+        ? gibToBytes(2.2)
+        : meta.hiddenSize
+          ? Math.max(256 * BYTES_PER_MIB, Math.round(meta.hiddenSize * 80 * 1024 * batchSize))
+          : 512 * BYTES_PER_MIB) +
+      (meta.isMultimodal ? 512 * BYTES_PER_MIB : 0) +
+      (input.platformId === "standard-pc"
+        ? 384 * BYTES_PER_MIB
+        : input.platformId === "apple-silicon"
+          ? 512 * BYTES_PER_MIB
+          : Math.round(640 * BYTES_PER_MIB * gpuCount));
+
+    const backendMatched = meta.variants.filter((v) =>
+      v.supportedBackends.includes(backend)
+    );
+    const pool = backendMatched.length > 0 ? backendMatched : meta.variants;
+    const knownPool = pool.filter((v) => v.weightMemoryBytes !== null);
+
+    if (knownPool.length > 0) {
+      const fitting = knownPool.filter(
+        (v) =>
+          (v.weightMemoryBytes ?? 0) + estOverheadWithoutWeights <=
+          budget.budgetBytes
+      );
+      if (fitting.length > 0) {
+        // Highest fidelity that still fits cleanly (prefer official checkpoints first, then larger bit-width)
+        fitting.sort((a, b) => {
+          const aOff = a.provenance === "official-checkpoint" ? 1 : 0;
+          const bOff = b.provenance === "official-checkpoint" ? 1 : 0;
+          if (aOff !== bOff) return bOff - aOff;
+          return (b.weightMemoryBytes ?? 0) - (a.weightMemoryBytes ?? 0);
+        });
+        selectedVariant = fitting[0] ?? null;
+      } else {
+        // None fit in VRAM/RAM alone -> choose the lightest variant for offload or minimum shortage
+        knownPool.sort(
+          (a, b) => (a.weightMemoryBytes ?? 0) - (b.weightMemoryBytes ?? 0)
+        );
+        selectedVariant = knownPool[0] ?? null;
+      }
+    } else {
+      selectedVariant = pool[0] ?? null;
+    }
+  }
+
+  const performance: BenchmarkPerformanceResult = {
+    available: false,
+    displayText: "Performance estimate unavailable for this configuration.",
+    provenance: null,
+  };
+
+  // Insufficient metadata guard — NEVER fabricate a false compatibility verdict!
+  if (!selectedVariant || selectedVariant.weightMemoryBytes === null) {
+    return {
+      outcome: "insufficient-metadata",
+      outcomeLabel: "Insufficient Metadata",
+      headline: "Cannot verify compatibility — weight size unavailable",
+      explanation:
+        "This repository does not publish verifiable weight file sizes or parameter counts. We do not guess compatibility without primary model metadata.",
+      deviceName:
+        gpuCount > 1 ? `${gpuCount}× ${preset.name}` : preset.name,
+      platformId: input.platformId,
+      backend,
+      backendSupported: true,
+      backendNote: null,
+      selectedVariant: null,
+      contextTokensUsed: contextTokens,
+      maxSafeContextTokens: null,
+      batchSizeUsed: batchSize,
+      memoryKindLabel: preset.memoryKind,
+      installedMemoryBytes: budget.installedBytes,
+      measuredAvailableBytes: budget.measuredAvailableBytes,
+      memoryBudgetBytes: budget.budgetBytes,
+      memoryBudgetSource: budget.source,
+      memoryBudgetNote: budget.note,
+      headroomBytes: null,
+      memory: {
+        checkpointStorageBytes: meta.primaryWeightBytes,
+        checkpointStorageBasis:
+          meta.primaryWeightBytes !== null ? "measured" : "unknown",
+        weightMemoryBytes: null,
+        weightMemoryBasis: "unknown",
+        kvCacheBytes: null,
+        kvCacheBasis: "unknown",
+        kvCacheFormulaNote: "Insufficient metadata.",
+        computeBufferBytes: 0,
+        runtimeOverheadBytes: 0,
+        totalInferenceBytes: null,
+        totalInferenceBasis: "unknown",
+        gpuResidentBytes: null,
+        cpuResidentBytes: null,
+        items: [],
+      },
+      capabilities: {
+        canDownload: !gated,
+        canLoad: false,
+        canRunInference: false,
+        canRunAtRequestedContext: false,
+      },
+      performance,
+      assumptions,
+      missingInformation,
+    };
+  }
+
+  // Backend & Architecture format compatibility check
+  let backendSupported = selectedVariant.supportedBackends.includes(backend);
+  let backendNote: string | null = null;
+  let requiresSoftwareDequant = false;
+
+  if (selectedVariant.requiresNvfp4OrDequant) {
+    if (backend === "llama.cpp" || backend === "mlx") {
+      backendSupported = false;
+      backendNote = `The official ${selectedVariant.precisionFormat} checkpoint is not natively supported by ${backend} without converting to a GGUF/MLX checkpoint.`;
+    } else if (!preset.supportsNativeNvfp4) {
+      requiresSoftwareDequant = true;
+      backendNote = `${preset.name} does not have native Blackwell NVFP4 tensor cores; ${backend} requires software dequantization or an alternative quantized release.`;
+    }
+  } else if (!backendSupported) {
+    backendNote = `${backend} does not directly support the selected "${selectedVariant.label}" format.`;
+  }
+
+  // Exact byte components
+  const weightBytes = selectedVariant.weightMemoryBytes;
+  const kv = calculateExactKvCacheBytes(
+    meta,
+    workloadFamily,
+    contextTokens,
+    batchSize
+  );
+  if (kv.bytes === null) {
+    missingInformation.push(kv.note);
+  }
+
+  // Compute / activation scratchpad buffers (scales with hidden size + vision encoder if multimodal)
+  const baseComputeBytes =
+    workloadFamily === "diffusion"
+      ? gibToBytes(2.2)
+      : meta.hiddenSize
+        ? Math.max(256 * BYTES_PER_MIB, Math.round(meta.hiddenSize * 80 * 1024 * batchSize))
+        : 512 * BYTES_PER_MIB;
+  const visionBufferBytes = meta.isMultimodal ? 512 * BYTES_PER_MIB : 0;
+  const computeBufferBytes = baseComputeBytes + visionBufferBytes;
+
+  // Inference runtime framework context overhead (CUDA/Metal/CPU runtime per device)
+  const runtimeOverheadBytes =
+    input.platformId === "standard-pc"
+      ? 384 * BYTES_PER_MIB
+      : input.platformId === "apple-silicon"
+        ? 512 * BYTES_PER_MIB
+        : Math.round(640 * BYTES_PER_MIB * gpuCount);
+
+  const kvBytesForSum = kv.bytes ?? 0;
+  const totalInferenceBytes =
+    weightBytes + kvBytesForSum + computeBufferBytes + runtimeOverheadBytes;
+
+  const items: MemoryBreakdownItem[] = [
+    {
+      label: "Model weights",
+      bytes: weightBytes,
+      basis:
+        selectedVariant.provenance === "official-checkpoint"
+          ? "sourced"
+          : "estimated",
+      detail: `${selectedVariant.note} Includes ${formatGiB(selectedVariant.quantizationOverheadBytes)} alignment/quantization metadata overhead.`,
+    },
+    {
+      label: `KV cache (${contextTokens.toLocaleString()} tokens, batch ${batchSize})`,
+      bytes: kv.bytes,
+      basis: kv.basis,
+      detail: kv.note,
+    },
+    {
+      label: meta.isMultimodal
+        ? "Compute & vision activation buffers"
+        : "Compute & activation buffers",
+      bytes: computeBufferBytes,
+      basis: "estimated",
+      detail: meta.isMultimodal
+        ? "Intermediate layer activations plus multimodal image encoder scratchpad."
+        : "Intermediate layer activations and attention scratchpad.",
+    },
+    {
+      label: `${backend} runtime overhead`,
+      bytes: runtimeOverheadBytes,
+      basis: "estimated",
+      detail: `Framework context and temporary allocations${gpuCount > 1 ? ` across ${gpuCount} GPUs` : ""}.`,
+    },
+  ];
+
+  // Calculate max safe context tokens that fit in budget
+  let maxSafeContextTokens: number | null = null;
+  if (workloadFamily === "llm" && kv.bytes !== null && kv.bytes > 0) {
+    const remainingForKv =
+      budget.budgetBytes - weightBytes - computeBufferBytes - runtimeOverheadBytes;
+    if (remainingForKv > 0) {
+      const bytesPerToken = kv.bytes / contextTokens;
+      const estimatedMax = Math.floor(remainingForKv / bytesPerToken);
+      const cap = meta.maxContextTokens ?? 131_072;
+      maxSafeContextTokens = Math.min(cap, Math.max(0, estimatedMax));
+    } else {
+      maxSafeContextTokens = 0;
+    }
+  }
+
+  // Evaluate fit: Primary memory vs Reduced Context vs CPU Offloading (no double counting!)
+  const fitsPrimaryAtRequestedCtx = totalInferenceBytes <= budget.budgetBytes;
+  const minCtxKv = calculateExactKvCacheBytes(meta, workloadFamily, 1024, 1);
+  const minTotalBytes =
+    weightBytes + (minCtxKv.bytes ?? 0) + computeBufferBytes + runtimeOverheadBytes;
+  const fitsOnlyWithReducedContext =
+    !fitsPrimaryAtRequestedCtx &&
+    workloadFamily === "llm" &&
+    minTotalBytes <= budget.budgetBytes;
+
+  // Dedicated GPU PC CPU-offloading check (avoiding double-counting weights!)
+  let canCpuOffload = false;
+  let gpuResidentBytes: number | null =
+    input.platformId === "gaming-gpu" || input.platformId === "workstation-cloud"
+      ? Math.min(totalInferenceBytes, budget.budgetBytes)
+      : null;
+  let cpuResidentBytes: number | null =
+    input.platformId === "standard-pc" ? totalInferenceBytes : null;
+
+  if (
+    !fitsPrimaryAtRequestedCtx &&
+    !fitsOnlyWithReducedContext &&
+    input.platformId === "gaming-gpu" &&
+    typeof input.pcSystemRamGiB === "number" &&
+    input.pcSystemRamGiB > 0 &&
+    (backend === "llama.cpp" || backend === "ollama" || backend === "transformers")
+  ) {
+    const sysReserve =
+      input.pcSystemRamGiB <= 8 ? 3.5 : input.pcSystemRamGiB <= 16 ? 4.5 : 6.0;
+    const usableSystemRamBytes = Math.max(
+      0,
+      gibToBytes(input.pcSystemRamGiB) - gibToBytes(sysReserve)
+    );
+    // Split totalInferenceBytes into GPU-resident + CPU-resident with ZERO double-counting:
+    // gpuPart + cpuPart === totalInferenceBytes
+    const gpuPart = Math.max(0, budget.budgetBytes - 256 * BYTES_PER_MIB);
+    const cpuPart = Math.max(0, totalInferenceBytes - gpuPart);
+    if (gpuPart >= gibToBytes(2) && cpuPart <= usableSystemRamBytes) {
+      canCpuOffload = true;
+      gpuResidentBytes = gpuPart;
+      cpuResidentBytes = cpuPart;
+    }
+  }
+
+  // Determine 3-Outcome Verdict + 4 Operational Capability Flags
+  let outcome: CompatibilityOutcome;
+  let outcomeLabel: string;
+  let headline: string;
+  let explanation: string;
+
+  const canDownload = true; // Public or authenticated download always possible
+  const canLoad = fitsPrimaryAtRequestedCtx || fitsOnlyWithReducedContext || canCpuOffload;
+  const canRunInference = backendSupported && canLoad;
+  const canRunAtRequestedContext =
+    backendSupported && (fitsPrimaryAtRequestedCtx || canCpuOffload);
+
+  if (!canLoad) {
+    outcome = "not-recommended";
+    outcomeLabel = "Not Recommended";
+    const shortage = totalInferenceBytes - budget.budgetBytes;
+    headline = `Exceeds available ${preset.memoryKind} by ${formatGiB(shortage)}`;
+    explanation = `Estimated inference memory (${formatGiB(totalInferenceBytes)}) exceeds your ${formatGiB(budget.budgetBytes)} ${preset.memoryKind.toLowerCase()} budget.${
+      !backendSupported && backendNote ? ` In addition, ${backendNote}` : ""
+    }${
+      selectedVariant.provenance === "official-checkpoint"
+        ? " Consider a smaller model, a converted quantized checkpoint, or a larger GPU."
+        : ""
+    }`;
+  } else if (!backendSupported) {
+    outcome = "not-recommended";
+    outcomeLabel = "Not Recommended";
+    headline = `Selected backend (${backend}) does not support this format`;
+    explanation =
+      backendNote ??
+      `Switch to a supported inference backend (${selectedVariant.supportedBackends.join(", ")}) or use a converted checkpoint.`;
+  } else if (fitsPrimaryAtRequestedCtx && !requiresSoftwareDequant) {
+    outcome = "compatible";
+    outcomeLabel = "Compatible";
+    headline = `Compatible with ${gpuCount > 1 ? `${gpuCount}× ` : ""}${preset.name}`;
+    explanation = `Estimated inference memory (${formatGiB(totalInferenceBytes)}) fits within your ${formatGiB(budget.budgetBytes)} ${preset.memoryKind.toLowerCase()} budget with ${formatGiB(budget.budgetBytes - totalInferenceBytes)} remaining.`;
+  } else if (fitsPrimaryAtRequestedCtx && requiresSoftwareDequant) {
+    outcome = "limited";
+    outcomeLabel = "Limited Performance";
+    headline = `Fits in memory, but ${preset.name} lacks native NVFP4 hardware`;
+    explanation = `${backendNote ?? ""} Estimated memory (${formatGiB(totalInferenceBytes)}) fits within ${formatGiB(budget.budgetBytes)}, but running without native FP4 tensor cores reduces throughput.`;
+  } else if (fitsOnlyWithReducedContext) {
+    outcome = "limited";
+    outcomeLabel = "Limited Performance";
+    headline = `Fits only with reduced context length`;
+    explanation = `At ${contextTokens.toLocaleString()} tokens, total memory (${formatGiB(totalInferenceBytes)}) exceeds your ${formatGiB(budget.budgetBytes)} budget. Reducing context to ~${(maxSafeContextTokens ?? 1024).toLocaleString()} tokens allows it to fit.`;
+  } else if (canCpuOffload && gpuResidentBytes !== null && cpuResidentBytes !== null) {
+    outcome = "limited";
+    outcomeLabel = "Limited Performance";
+    headline = `Requires CPU + GPU offloading`;
+    explanation = `Total inference memory (${formatGiB(totalInferenceBytes)}) exceeds ${formatGiB(budget.budgetBytes)} GPU VRAM. Splitting ~${formatGiB(gpuResidentBytes)} on GPU and ~${formatGiB(cpuResidentBytes)} in System RAM allows execution at reduced speed.`;
+  } else {
+    outcome = "not-recommended";
+    outcomeLabel = "Not Recommended";
+    const shortage = totalInferenceBytes - budget.budgetBytes;
+    headline = `Exceeds available ${preset.memoryKind} by ${formatGiB(shortage)}`;
+    explanation = `Estimated inference memory (${formatGiB(totalInferenceBytes)}) exceeds your ${formatGiB(budget.budgetBytes)} ${preset.memoryKind.toLowerCase()} budget.${
+      selectedVariant.provenance === "official-checkpoint"
+        ? " Consider a smaller model, a converted quantized checkpoint, or a larger GPU."
+        : ""
+    }`;
+  }
+
+  if (selectedVariant.provenance === "theoretical-estimate") {
+    assumptions.push(
+      `The selected ${selectedVariant.precisionFormat} option is a theoretical conversion estimate — it is not officially published in this repository.`
+    );
+  }
+  if (input.platformId === "apple-silicon") {
+    assumptions.push(
+      "Apple Silicon uses a single Unified Memory pool shared by CPU and GPU (never counted as two separate pools)."
+    );
+  }
+  if (gated) {
+    assumptions.push(
+      "Repository is gated on Hugging Face; downloading requires accepting publisher terms and authenticating."
+    );
+  }
+
+  return {
+    outcome,
+    outcomeLabel,
+    headline,
+    explanation,
+    deviceName: gpuCount > 1 ? `${gpuCount}× ${preset.name}` : preset.name,
+    platformId: input.platformId,
+    backend,
+    backendSupported,
+    backendNote,
+    selectedVariant,
+    contextTokensUsed: contextTokens,
+    maxSafeContextTokens,
+    batchSizeUsed: batchSize,
+    memoryKindLabel: preset.memoryKind,
+    installedMemoryBytes: budget.installedBytes,
+    measuredAvailableBytes: budget.measuredAvailableBytes,
+    memoryBudgetBytes: budget.budgetBytes,
+    memoryBudgetSource: budget.source,
+    memoryBudgetNote: budget.note,
+    headroomBytes: budget.budgetBytes - totalInferenceBytes,
+    memory: {
+      checkpointStorageBytes: selectedVariant.checkpointBytes ?? meta.primaryWeightBytes,
+      checkpointStorageBasis:
+        (selectedVariant.checkpointBytes ?? meta.primaryWeightBytes) !== null
+          ? "measured"
+          : "unknown",
+      weightMemoryBytes: weightBytes,
+      weightMemoryBasis:
+        selectedVariant.provenance === "official-checkpoint"
+          ? "sourced"
+          : "estimated",
+      kvCacheBytes: kv.bytes,
+      kvCacheBasis: kv.basis,
+      kvCacheFormulaNote: kv.note,
+      computeBufferBytes,
+      runtimeOverheadBytes,
+      totalInferenceBytes,
+      totalInferenceBasis: kv.bytes === null ? "estimated" : "estimated",
+      gpuResidentBytes,
+      cpuResidentBytes,
+      items,
+    },
+    capabilities: {
+      canDownload,
+      canLoad,
+      canRunInference,
+      canRunAtRequestedContext,
+    },
+    performance,
+    assumptions,
+    missingInformation,
+  };
+}
