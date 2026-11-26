@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import type { HardwareCheckInput } from "@/lib/analyzer/compatibility-engine";
 import type { ModelUnderstanding, ModelXRayReport } from "@/lib/analyzer/types";
 import {
@@ -485,7 +486,13 @@ export function ModelXRayApp() {
           <ModelXRayLogo className="h-[22px] w-auto sm:h-[26px]" />
         </button>
 
-        <div className="flex shrink-0 items-center gap-2.5">
+        <div className="flex shrink-0 items-center gap-2 sm:gap-2.5">
+          <Link
+            href="/advisor"
+            className="inline-flex h-8 items-center rounded-lg border-2 border-[var(--accent-border)] bg-[var(--accent-soft)] px-3 text-xs font-bold text-[var(--accent-text)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--accent-ink)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)] focus:ring-offset-2 focus:ring-offset-[var(--bg-canvas)]"
+          >
+            Advisor
+          </Link>
           <ThemeToggle />
         </div>
       </nav>
