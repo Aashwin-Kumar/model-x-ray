@@ -7,16 +7,19 @@ import {
   BarChart3,
   Check,
   ChevronDown,
-  Clock,
-  Cloud,
   Copy,
   RefreshCw,
   Scale,
   Sparkles,
   Terminal,
   WifiOff,
-  X,
 } from "lucide-react";
+import {
+  EthernetPortIcon,
+  MicrochipCircuitIcon,
+  NetworkCardIcon,
+  RamModuleIcon,
+} from "./HardwareIcons";
 import {
   formatReadableMetric,
   groupBenchmarksByDataset,
@@ -109,6 +112,29 @@ function formatReadableWords(words: number): string {
   if (words >= 1_000_000) return `~${(words / 1_000_000).toFixed(1)}M words`;
   if (words >= 1_000) return `~${Math.round(words / 1_000).toLocaleString()}k words`;
   return `~${words.toLocaleString()} words`;
+}
+
+function parseBoundedScorePercent(
+  rawScore: string,
+  rawMetric: string
+): number | null {
+  const lowerMetric = rawMetric.toLowerCase();
+  if (
+    /\b(wer|cer|perplexity|ppl|loss|latency|ms|sec|elo|bpb|bits)\b/.test(
+      lowerMetric
+    )
+  ) {
+    return null;
+  }
+  const cleaned = rawScore.replace(/%/g, "").trim();
+  const num = Number.parseFloat(cleaned);
+  if (!Number.isFinite(num) || num < 0) return null;
+  if (rawScore.includes("%") && num <= 100) return num;
+  if (num > 0 && num <= 1 && /\b(acc|f1|pass|em|exact|score|ndcg|map)\b/.test(lowerMetric)) {
+    return Math.round(num * 1000) / 10;
+  }
+  if (num > 1 && num <= 100) return num;
+  return null;
 }
 
 export function ReportDashboard({
@@ -316,8 +342,8 @@ export function ReportDashboard({
   return (
     <div className="space-y-8">
       {/* 1. Model Identity, Compact Licence Card & Measured Hub Signals */}
-      <header className="space-y-6 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-6 sm:p-8">
-        <div className="flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
+      <header className="overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)]">
+        <div className="flex flex-col gap-5 p-6 sm:p-8 lg:flex-row lg:items-end lg:justify-between">
           <div className="min-w-0 flex-1 space-y-2.5">
             <div className="flex flex-wrap items-center gap-2 text-sm text-[var(--text-secondary)]">
               {report.authorAvatarUrl && (
@@ -410,9 +436,9 @@ export function ReportDashboard({
               )}
 
               {report.hostedInference.available && (
-                <span className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-xs font-semibold text-[var(--text-primary)]">
-                  <Cloud className="h-3.5 w-3.5 text-[var(--accent-text)]" aria-hidden="true" />
-                  Hosted API live
+                <span className="inline-flex items-center gap-1.5 rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-xs font-semibold text-[var(--text-primary)]">
+                  <EthernetPortIcon className="h-3.5 w-3.5 text-[var(--accent-text)]" />
+                  <span>Hosted API live</span>
                 </span>
               )}
             </div>
@@ -449,61 +475,61 @@ export function ReportDashboard({
           </div>
         </div>
 
-        {/* Top Measured Strip + Compact Licence Mini-Card */}
-        <dl className="grid grid-cols-2 gap-3 border-t border-[var(--border-subtle)] pt-5 lg:grid-cols-4">
-          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5">
-            <dt className="font-tech text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+        {/* Top Measured Strip + Compact Licence Mini-Card (Collapsed 1px Grid) */}
+        <dl className="grid grid-cols-2 gap-px border-t border-[var(--border-subtle)] bg-[var(--border-subtle)] lg:grid-cols-4">
+          <div className="bg-[var(--bg-surface)] p-4 sm:px-6">
+            <dt className="font-tech text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]">
               Downloads (30d)
             </dt>
-            <dd className="font-tech mt-1 text-xl font-bold text-[var(--text-primary)]">
+            <dd className="font-tech mt-1 text-xl font-semibold text-[var(--text-primary)]">
               {formatCompact(report.downloads)}
             </dd>
             {report.downloadsAllTime !== null && (
-              <dd className="font-tech text-xs font-medium text-[var(--text-secondary)]">
+              <dd className="font-tech mt-0.5 text-xs text-[var(--text-muted)]">
                 {formatCompact(report.downloadsAllTime)} all-time
               </dd>
             )}
           </div>
 
-          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5">
-            <dt className="font-tech text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
-              Likes
+          <div className="bg-[var(--bg-surface)] p-4 sm:px-6">
+            <dt className="font-tech text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]">
+              Community Likes
             </dt>
-            <dd className="font-tech mt-1 text-xl font-bold text-[var(--text-primary)]">
+            <dd className="font-tech mt-1 text-xl font-semibold text-[var(--text-primary)]">
               {formatCompact(report.likes)}
             </dd>
             {report.trendingScore !== null && report.trendingScore > 0 && (
-              <dd className="font-tech text-xs font-medium text-[var(--text-secondary)]">
-                Trending {Math.round(report.trendingScore)}
+              <dd className="font-tech mt-0.5 text-xs text-[var(--text-muted)]">
+                Trending · {Math.round(report.trendingScore)}
               </dd>
             )}
           </div>
 
-          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5">
-            <dt className="font-tech text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
-              Timeline
+          <div className="bg-[var(--bg-surface)] p-4 sm:px-6">
+            <dt className="font-tech text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]">
+              Repository Timeline
             </dt>
-            <dd className="font-tech mt-1 text-sm font-semibold text-[var(--text-primary)]">
+            <dd className="font-tech mt-1 text-sm font-medium text-[var(--text-primary)]">
               {createdLabel ? `Released ${createdLabel}` : "Date unlisted"}
             </dd>
             {updatedLabel && (
-              <dd className="font-tech text-xs font-medium text-[var(--text-secondary)]">
-                Updated {updatedLabel}
+              <dd className="font-tech mt-0.5 text-xs text-[var(--text-muted)]">
+                Updated · {updatedLabel}
               </dd>
             )}
           </div>
 
-          {/* Compact Licence Card Above */}
-          <div className="col-span-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 lg:col-span-1">
+          {/* Compact Licence Cell */}
+          <div className="bg-[var(--bg-surface)] p-4 sm:px-6">
             <div className="flex items-center justify-between gap-2">
-              <dt className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                Licence
+              <dt className="font-tech text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]">
+                Licence Posture
               </dt>
-              <Scale className="h-3.5 w-3.5 text-[var(--text-secondary)]" aria-hidden="true" />
+              <Scale className="h-3.5 w-3.5 text-[var(--text-muted)]" aria-hidden="true" />
             </div>
             <dd className="mt-1.5 flex flex-wrap items-center gap-2">
               <span
-                className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-bold ${licenseBadge.pill}`}
+                className={`font-tech inline-flex items-center gap-1.5 rounded-xs border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider ${licenseBadge.pill}`}
               >
                 <span
                   aria-hidden="true"
@@ -512,11 +538,11 @@ export function ReportDashboard({
                 {report.license.badgeText}
               </span>
             </dd>
-            <dd className="mt-1.5 break-words text-xs font-semibold leading-snug text-[var(--text-primary)]">
-              {report.license.displayName}
-            </dd>
-            <dd className="text-[11px] font-medium text-[var(--text-secondary)]">
-              {licenseBadge.shortNote}
+            <dd className="mt-1.5 break-words text-xs font-medium leading-snug text-[var(--text-primary)]">
+              {report.license.displayName} ·{" "}
+              <span className="text-[var(--text-muted)]">
+                {licenseBadge.shortNote}
+              </span>
             </dd>
           </div>
         </dl>
@@ -542,21 +568,25 @@ export function ReportDashboard({
           onClick={() => setIsAiExpanded((prev) => !prev)}
           aria-expanded={isAiExpanded}
           aria-controls="ai-analysis-panel"
-          className="group flex w-full items-center justify-between gap-4 rounded-lg border-2 border-[var(--border-subtle)] bg-[var(--bg-card)] px-5 py-4 text-left shadow-[4px_4px_0_0_var(--border-subtle)] transition-all hover:border-[var(--border-hover)] hover:bg-[var(--bg-surface)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)] focus:ring-offset-2 focus:ring-offset-[var(--bg-canvas)] sm:px-6"
+          className="group flex w-full items-center justify-between gap-4 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] px-5 py-4 text-left transition-colors hover:border-[var(--border-hover)] hover:bg-[var(--bg-surface)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)] sm:px-6"
         >
           <div>
+            <p className="font-tech text-[10px] font-medium uppercase tracking-[0.12em] text-[var(--accent-text)]">
+              Grounded Synthesis
+            </p>
             <h3
               id="ai-analysis-heading"
-              className="text-xl font-extrabold uppercase tracking-tight text-[var(--text-primary)] sm:text-2xl"
+              className="mt-1 text-lg font-semibold tracking-tight text-[var(--text-primary)] sm:text-xl"
             >
-              AI Analysis
+              Model Capabilities &amp; Practical Fit
             </h3>
-            <p className="mt-0.5 text-xs font-medium text-[var(--text-secondary)] sm:text-sm">
-              Plain-English overview, ideal use cases, and key highlights
+            <p className="mt-0.5 text-xs text-[var(--text-secondary)] sm:text-sm">
+              Plain-English overview, ideal use cases, and primary-source
+              highlights
             </p>
           </div>
 
-          <span className="inline-flex shrink-0 items-center gap-2 rounded-md border-2 border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-bold uppercase tracking-wider text-[var(--text-primary)] transition-colors group-hover:border-[var(--accent-border)] group-hover:text-[var(--accent-text)]">
+          <span className="font-tech inline-flex shrink-0 items-center gap-2 rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors group-hover:border-[var(--accent-border)] group-hover:text-[var(--accent-text)]">
             <span>{isAiExpanded ? "Hide" : "Explore"}</span>
             <ChevronDown
               className={`h-4 w-4 transition-transform duration-200 ${
@@ -730,15 +760,13 @@ export function ReportDashboard({
       {/* 4. Benchmark Results */}
       {report.benchmarks.length > 0 ? (
         <section aria-label="Benchmark results">
-          <article className="rounded-lg border-2 border-[var(--border-subtle)] bg-[var(--bg-card)] p-6 shadow-[4px_4px_0_0_var(--border-subtle)] sm:p-7">
+          <article className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] p-6 sm:p-7">
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex items-center gap-2">
-                <span className="inline-flex items-center gap-1.5 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-[0.1em] text-[var(--accent-text)]">
-                  <BarChart3 className="h-3.5 w-3.5" aria-hidden="true" />
-                  Benchmark Results
-                </span>
-              </div>
-              <span className="font-tech text-xs font-medium text-[var(--text-muted)]">
+              <p className="font-tech inline-flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-[0.12em] text-[var(--accent-text)]">
+                <BarChart3 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Benchmark Telemetry</span>
+              </p>
+              <span className="font-tech text-xs text-[var(--text-muted)]">
                 Source:{" "}
                 {Array.from(new Set(report.benchmarks.map((b) => b.source))).join(
                   " · "
@@ -746,53 +774,87 @@ export function ReportDashboard({
               </span>
             </div>
 
-            <h3 className="mt-3 text-xl font-extrabold tracking-tight text-[var(--text-primary)] sm:text-2xl">
-              How this model performed
+            <h3 className="mt-2 text-xl font-semibold tracking-tight text-[var(--text-primary)] sm:text-2xl">
+              Published evaluation scores
             </h3>
             <p className="mt-1 text-sm text-[var(--text-secondary)]">
-              Evaluation scores reported by the model publisher. Each benchmark
-              measures a different task, so compare scores only within the same
-              benchmark.
+              Verified evaluation metrics reported in primary model metadata.
+              Bounded accuracy/pass metrics render on a 0–100 calibrated scale.
             </p>
 
-            <div className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-2">
-              {groupBenchmarksByDataset(report.benchmarks).map((group) => (
-                <div
-                  key={group.rawBenchmark}
-                  className="flex flex-col justify-between rounded-lg border-2 border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 sm:p-5"
-                >
-                  <div>
-                    {group.suite && (
-                      <span className="font-tech mb-1.5 inline-block rounded border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
-                        {group.suite}
-                      </span>
-                    )}
-                    <h4 className="break-words text-base font-bold leading-snug text-[var(--text-primary)]">
-                      {group.displayName}
-                    </h4>
-                  </div>
-
-                  <dl className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-                    {group.entries.map((entry) => {
-                      const metricInfo = formatReadableMetric(entry.metric);
-                      return (
-                        <div
-                          key={`${entry.benchmark}-${entry.metric}`}
-                          className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-2.5"
-                        >
-                          <dt className="text-[11px] font-semibold leading-tight text-[var(--text-secondary)]">
-                            {metricInfo.label}
-                          </dt>
-                          <dd className="font-tech mt-1 text-xl font-bold tracking-tight text-[var(--accent-text)]">
-                            {entry.score}
-                          </dd>
+            {(() => {
+              const benchmarkGroups = groupBenchmarksByDataset(
+                report.benchmarks
+              );
+              const isOddCount = benchmarkGroups.length % 2 === 1;
+              return (
+                <div className="mt-5 grid grid-cols-1 gap-px overflow-hidden rounded-sm border border-[var(--border-subtle)] bg-[var(--border-subtle)] md:grid-cols-2">
+                  {benchmarkGroups.map((group, idx) => {
+                    const spanFullOnDesktop =
+                      isOddCount && idx === benchmarkGroups.length - 1;
+                    return (
+                      <div
+                        key={group.rawBenchmark}
+                        className={`${
+                          spanFullOnDesktop ? "md:col-span-2" : ""
+                        } flex flex-col justify-between bg-[var(--bg-card)] p-5`}
+                      >
+                        <div>
+                          {group.suite && (
+                            <p className="font-tech mb-1 text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]">
+                              {group.suite}
+                            </p>
+                          )}
+                          <h4 className="break-words text-sm font-semibold leading-snug text-[var(--text-primary)] sm:text-base">
+                            {group.displayName}
+                          </h4>
                         </div>
-                      );
-                    })}
-                  </dl>
+
+                        <dl className="mt-4 space-y-3 border-t border-[var(--border-subtle)] pt-3.5">
+                          {group.entries.map((entry) => {
+                            const metricInfo = formatReadableMetric(
+                              entry.metric
+                            );
+                            const barPct = parseBoundedScorePercent(
+                              entry.score,
+                              entry.metric
+                            );
+                            return (
+                              <div
+                                key={`${entry.benchmark}-${entry.metric}`}
+                                className="space-y-1.5"
+                              >
+                                <div className="flex items-baseline justify-between gap-3 text-xs">
+                                  <dt className="text-[var(--text-secondary)]">
+                                    {metricInfo.label}
+                                  </dt>
+                                  <dd className="font-tech shrink-0 text-sm font-semibold text-[var(--accent-text)]">
+                                    {entry.score}
+                                  </dd>
+                                </div>
+                                {barPct !== null && (
+                                  <div
+                                    aria-hidden="true"
+                                    className="h-2 w-full overflow-hidden rounded-xs border border-[var(--border-subtle)] bg-[var(--bg-canvas)]"
+                                  >
+                                    <div
+                                      className="h-full bg-[var(--accent)]/85 transition-all duration-300"
+                                      style={{
+                                        width: `${Math.max(3, Math.min(100, barPct))}%`,
+                                      }}
+                                    />
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </dl>
+                      </div>
+                    );
+                  })}
                 </div>
-              ))}
-            </div>
+              );
+            })()}
 
             {/* Expandable Technical Dataset Identifiers & Metadata */}
             <details className="mt-5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3">
@@ -859,7 +921,15 @@ export function ReportDashboard({
             )}
           </div>
 
-          <div className="grid grid-cols-1 gap-5 md:grid-cols-3">
+          <div
+            className={`grid grid-cols-1 gap-5 ${
+              report.alternatives.length === 1
+                ? "md:grid-cols-1"
+                : report.alternatives.length === 2
+                  ? "md:grid-cols-2"
+                  : "md:grid-cols-3"
+            }`}
+          >
             {report.alternatives.map((alt) => {
               const budgetGiB = compatibility
                 ? bytesToGiB(compatibility.memoryBudgetBytes, 1)
@@ -1006,7 +1076,10 @@ export function ReportDashboard({
 
           <dl className="mt-5 grid grid-cols-1 gap-4 border-t border-[var(--border-subtle)] pt-5 text-sm sm:grid-cols-2 lg:grid-cols-3">
             <div>
-              <dt className="font-tech text-xs font-medium text-[var(--text-muted)]">Architecture</dt>
+              <dt className="font-tech inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-muted)]">
+                <MicrochipCircuitIcon className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
+                <span>Architecture</span>
+              </dt>
               <dd className="font-tech mt-1 text-sm font-semibold text-[var(--text-primary)]">
                 {report.taxonomy.architecture ?? "Not specified"}
               </dd>
@@ -1027,8 +1100,9 @@ export function ReportDashboard({
             </div>
             {report.hardware.workloadFamily === "llm" && (
               <div>
-                <dt className="font-tech text-xs font-medium text-[var(--text-muted)]">
-                  4K Context KV-Cache Est.
+                <dt className="font-tech inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-muted)]">
+                  <RamModuleIcon className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
+                  <span>4K Context KV-Cache Est.</span>
                 </dt>
                 <dd className="font-tech mt-1 text-sm font-semibold text-[var(--text-primary)]">
                   {report.hardware.memory
@@ -1038,14 +1112,17 @@ export function ReportDashboard({
               </div>
             )}
             <div>
-              <dt className="font-tech text-xs font-medium text-[var(--text-muted)]">Pipeline & Library</dt>
+              <dt className="font-tech text-xs font-medium text-[var(--text-muted)]">Pipeline &amp; Library</dt>
               <dd className="font-tech mt-1 text-sm font-semibold text-[var(--text-primary)]">
                 {report.taxonomy.pipelineTag}
                 {report.libraryName ? ` · ${report.libraryName}` : ""}
               </dd>
             </div>
             <div>
-              <dt className="font-tech text-xs font-medium text-[var(--text-muted)]">Hosted Providers</dt>
+              <dt className="font-tech inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-muted)]">
+                <NetworkCardIcon className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
+                <span>Hosted Providers</span>
+              </dt>
               <dd className="font-tech mt-1 text-sm font-semibold text-[var(--text-primary)]">
                 {report.hostedInference.providers.length > 0
                   ? report.hostedInference.providers

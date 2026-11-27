@@ -1,18 +1,31 @@
 "use client";
 
-import { Fragment, useState, type FormEvent } from "react";
+import { Fragment, useState, type FormEvent, type ReactNode } from "react";
 import Link from "next/link";
-import { ArrowUpRight, ChevronDown } from "lucide-react";
+import { ArrowUpRight, ChevronDown, ScanLine } from "lucide-react";
 import type {
   AdvisorComputeMode,
   AdvisorDataSensitivity,
   AdvisorDeploymentMode,
   AdvisorPriority,
-  AdvisorRecommendation,
   AdvisorResponse,
   AdvisorTaskId,
 } from "@/lib/advisor/advisor-engine";
+import { findDevicePreset } from "@/lib/analyzer/hardware-catalog";
 import { getModelPagePath } from "@/lib/seo/site-config";
+import {
+  AppleSiliconChipIcon,
+  CpuProcessorIcon,
+  EthernetPortIcon,
+  GraphicsCardIcon,
+  type HardwareIconProps,
+  MicrochipCircuitIcon,
+  PcCaseIcon,
+  RamModuleIcon,
+  ServerRackIcon,
+} from "./HardwareIcons";
+import { detectLocalHardwareInBrowser } from "./XRayHardwareSchematics";
+import { XRayMemoryBar } from "./XRayMemoryBar";
 
 const TASKS: ReadonlyArray<{
   readonly id: AdvisorTaskId;
@@ -29,20 +42,22 @@ const TASKS: ReadonlyArray<{
 const COMPUTE_MODES: ReadonlyArray<{
   readonly id: AdvisorComputeMode;
   readonly label: string;
+  readonly Icon: (props: HardwareIconProps) => ReactNode;
 }> = [
-  { id: "cpu-only", label: "CPU Only" },
-  { id: "apple-silicon", label: "Apple Silicon" },
-  { id: "dedicated-gpu", label: "Dedicated GPU" },
-  { id: "cloud-gpu", label: "Cloud GPU" },
+  { id: "cpu-only", label: "CPU Only", Icon: CpuProcessorIcon },
+  { id: "apple-silicon", label: "Apple Silicon", Icon: AppleSiliconChipIcon },
+  { id: "dedicated-gpu", label: "Dedicated GPU", Icon: GraphicsCardIcon },
+  { id: "cloud-gpu", label: "Cloud GPU", Icon: ServerRackIcon },
 ];
 
 const DEPLOYMENT_MODES: ReadonlyArray<{
   readonly id: AdvisorDeploymentMode;
   readonly label: string;
+  readonly Icon: (props: HardwareIconProps) => ReactNode;
 }> = [
-  { id: "local-offline", label: "Local / Offline" },
-  { id: "private-cloud", label: "Private Cloud" },
-  { id: "hosted-api", label: "Hosted API" },
+  { id: "local-offline", label: "Local / Offline", Icon: PcCaseIcon },
+  { id: "private-cloud", label: "Private Cloud", Icon: ServerRackIcon },
+  { id: "hosted-api", label: "Hosted API", Icon: EthernetPortIcon },
 ];
 
 const SENSITIVITY_OPTIONS: ReadonlyArray<{
@@ -76,20 +91,6 @@ function formatCompactCount(value: number): string {
   }).format(value);
 }
 
-function getMemoryPercent(rec: AdvisorRecommendation): number | null {
-  if (
-    rec.requiredMemoryGb === null ||
-    rec.usableMemoryGb === null ||
-    rec.usableMemoryGb <= 0
-  ) {
-    return null;
-  }
-  return Math.max(
-    6,
-    Math.min(100, Math.round((rec.requiredMemoryGb / rec.usableMemoryGb) * 100))
-  );
-}
-
 export function AdvisorClient() {
   const [task, setTask] = useState<AdvisorTaskId>("chat");
   const [useCase, setUseCase] = useState("");
@@ -109,9 +110,46 @@ export function AdvisorClient() {
   const [expandedPrivacyRepo, setExpandedPrivacyRepo] = useState<string | null>(
     null
   );
+  const [gpuHintNote, setGpuHintNote] = useState<string | null>(null);
 
   const needsVram =
     computeMode === "dedicated-gpu" || computeMode === "cloud-gpu";
+
+  const handleScanAdvisorGpu = () => {
+    const hint = detectLocalHardwareInBrowser();
+    if (!hint) {
+      setGpuHintNote("Browser masked GPU hardware strings — choose manually.");
+      return;
+    }
+    const preset = findDevicePreset(hint.suggestedPresetId);
+    if (hint.platformId === "apple-silicon") {
+      setComputeMode("apple-silicon");
+      if (hint.approximateRamGb && [8, 12, 16, 24, 32, 64, 128, 256].includes(hint.approximateRamGb)) {
+        setRamGb(hint.approximateRamGb);
+      } else if (preset) {
+        setRamGb(preset.defaultMemoryGiB);
+      }
+    } else if (hint.platformId === "workstation-cloud") {
+      setComputeMode("cloud-gpu");
+      if (preset && [4, 6, 8, 12, 16, 24, 48, 80].includes(preset.defaultMemoryGiB)) {
+        setVramGb(preset.defaultMemoryGiB);
+      }
+    } else if (hint.platformId === "gaming-gpu") {
+      setComputeMode("dedicated-gpu");
+      if (preset && [4, 6, 8, 12, 16, 24, 48, 80].includes(preset.defaultMemoryGiB)) {
+        setVramGb(preset.defaultMemoryGiB);
+      }
+      if (hint.approximateRamGb && [8, 12, 16, 24, 32, 64, 128, 256].includes(hint.approximateRamGb)) {
+        setRamGb(hint.approximateRamGb);
+      }
+    } else {
+      setComputeMode("cpu-only");
+      if (hint.approximateRamGb && [8, 12, 16, 24, 32, 64, 128, 256].includes(hint.approximateRamGb)) {
+        setRamGb(hint.approximateRamGb);
+      }
+    }
+    setGpuHintNote(`Detected ${hint.rendererSummary} · verify exact memory dropdowns.`);
+  };
 
   const runQuery = async () => {
     setIsLoading(true);
@@ -165,14 +203,14 @@ export function AdvisorClient() {
 
   return (
     <div className="space-y-10">
-      {/* Neo-Brutalist Specification Sheet Form */}
+      {/* Precision 1px Hairline Specification Sheet Form */}
       <form
         onSubmit={handleSubmit}
-        className="border-2 border-[var(--border-subtle)] bg-[var(--bg-card)] shadow-[5px_5px_0_0_var(--border-subtle)]"
+        className="overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)]"
       >
         {/* Top Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5 py-3 sm:px-6">
-          <span className="font-tech text-xs font-bold uppercase tracking-[0.1em] text-[var(--text-primary)]">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5 py-3 sm:px-6">
+          <span className="font-tech text-[11px] font-medium uppercase tracking-[0.12em] text-[var(--text-primary)]">
             System &amp; Workload Specification
           </span>
           <span className="font-tech text-[11px] text-[var(--text-muted)]">
@@ -180,43 +218,49 @@ export function AdvisorClient() {
           </span>
         </div>
 
-        <div className="divide-y-2 divide-[var(--border-subtle)]">
+        <div className="divide-y divide-[var(--border-subtle)]">
           {/* Row 1: Task */}
           <div className="p-5 sm:p-6">
-            <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex flex-col gap-3.5 lg:flex-row lg:items-center lg:justify-between">
               <div className="lg:w-48 lg:shrink-0">
-                <p className="font-tech text-[11px] font-bold uppercase tracking-[0.08em] text-[var(--accent-text)]">
-                  01 / Workload
+                <p className="font-tech text-[10px] font-medium uppercase tracking-[0.12em] text-[var(--accent-text)]">
+                  01 · Workload
                 </p>
-                <p className="mt-0.5 text-sm font-bold text-[var(--text-primary)]">
+                <p className="mt-1 text-sm font-semibold text-[var(--text-primary)]">
                   Intended AI task
                 </p>
               </div>
 
-              <div className="grid flex-1 grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
-                {TASKS.map((t) => {
+              <div className="grid flex-1 grid-cols-2 gap-px overflow-hidden rounded-sm border border-[var(--border-subtle)] bg-[var(--border-subtle)] sm:grid-cols-6 lg:grid-cols-5">
+                {TASKS.map((t, idx) => {
                   const active = task === t.id;
+                  const taskSpan =
+                    idx === 4
+                      ? "col-span-2 sm:col-span-3 lg:col-span-1"
+                      : idx === 3
+                        ? "col-span-1 sm:col-span-3 lg:col-span-1"
+                        : "col-span-1 sm:col-span-2 lg:col-span-1";
                   return (
                     <button
                       key={t.id}
                       type="button"
                       onClick={() => setTask(t.id)}
-                      className={`flex flex-col justify-between border-2 px-3 py-2.5 text-left transition-colors focus:outline-none focus:ring-2 focus:ring-[var(--accent)] ${
+                      className={`${taskSpan} flex flex-col justify-between px-3.5 py-3 text-left transition-colors focus:z-10 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-[var(--accent)] ${
                         active
-                          ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-ink)]"
-                          : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--border-hover)]"
+                          ? "bg-[var(--bg-surface)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-border)]"
+                          : "bg-[var(--bg-card)] text-[var(--text-primary)] hover:bg-[var(--bg-surface)]"
                       }`}
                     >
                       <span
-                        className={`font-tech text-[10px] font-bold uppercase tracking-wider ${
+                        className={`font-tech text-[10px] font-medium uppercase tracking-wider ${
                           active
-                            ? "text-[var(--accent-ink)]/75"
+                            ? "text-[var(--accent-text)]"
                             : "text-[var(--text-muted)]"
                         }`}
                       >
                         {t.tag}
                       </span>
-                      <span className="mt-1 text-xs font-extrabold leading-tight">
+                      <span className="mt-1.5 text-xs font-semibold leading-tight">
                         {t.label}
                       </span>
                     </button>
@@ -227,45 +271,69 @@ export function AdvisorClient() {
           </div>
 
           {/* Row 2: Compute & Memory */}
-          <div className="grid grid-cols-1 divide-y-2 divide-[var(--border-subtle)] lg:grid-cols-12 lg:divide-x-2 lg:divide-y-0">
+          <div className="grid grid-cols-1 divide-y divide-[var(--border-subtle)] lg:grid-cols-12 lg:divide-x lg:divide-y-0">
             <div className="p-5 sm:p-6 lg:col-span-7">
-              <p className="font-tech text-[11px] font-bold uppercase tracking-[0.08em] text-[var(--accent-text)]">
-                02 / Hardware Target
-              </p>
-              <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="font-tech text-[10px] font-medium uppercase tracking-[0.12em] text-[var(--accent-text)]">
+                  02 · Hardware Target
+                </p>
+                <button
+                  type="button"
+                  onClick={handleScanAdvisorGpu}
+                  className="font-tech inline-flex items-center gap-1.5 text-[11px] text-[var(--accent-text)] hover:underline"
+                >
+                  <ScanLine className="h-3 w-3" aria-hidden="true" />
+                  <span>Scan browser GPU</span>
+                </button>
+              </div>
+              <div className="mt-3 grid grid-cols-2 gap-px overflow-hidden rounded-sm border border-[var(--border-subtle)] bg-[var(--border-subtle)] sm:grid-cols-4">
                 {COMPUTE_MODES.map((c) => {
                   const active = computeMode === c.id;
+                  const ComputeIcon = c.Icon;
                   return (
                     <button
                       key={c.id}
                       type="button"
                       onClick={() => setComputeMode(c.id)}
-                      className={`border-2 px-3 py-2 text-xs font-bold transition-colors focus:outline-none focus:ring-2 focus:ring-[var(--accent)] ${
+                      className={`group flex flex-col items-start justify-between gap-2 px-3 py-3 text-left text-xs font-semibold transition-colors focus:z-10 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-[var(--accent)] ${
                         active
-                          ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-ink)]"
-                          : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-hover)] hover:text-[var(--text-primary)]"
+                          ? "bg-[var(--bg-surface)] text-[var(--accent-text)] ring-1 ring-inset ring-[var(--accent-border)]"
+                          : "bg-[var(--bg-card)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
                       }`}
                     >
-                      {c.label}
+                      <ComputeIcon
+                        className={`h-6 w-6 transition-colors ${
+                          active
+                            ? "text-[var(--accent-text)]"
+                            : "text-[var(--text-muted)] group-hover:text-[var(--text-primary)]"
+                        }`}
+                      />
+                      <span>{c.label}</span>
                     </button>
                   );
                 })}
               </div>
+              {gpuHintNote && (
+                <p className="font-tech mt-2 text-[11px] text-[var(--text-muted)]">
+                  {gpuHintNote}
+                </p>
+              )}
             </div>
 
-            <div className="grid grid-cols-2 gap-3 p-5 sm:p-6 lg:col-span-5">
+            <div className="grid grid-cols-2 gap-3 p-5 sm:p-6 lg:col-span-5 lg:items-center">
               <div>
                 <label
                   htmlFor="advisor-ram"
-                  className="font-tech block text-[11px] font-bold uppercase tracking-[0.08em] text-[var(--text-secondary)]"
+                  className="font-tech inline-flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]"
                 >
-                  System RAM
+                  <RamModuleIcon className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
+                  <span>System RAM</span>
                 </label>
                 <select
                   id="advisor-ram"
                   value={ramGb}
                   onChange={(e) => setRamGb(Number(e.target.value))}
-                  className="font-tech mt-2 w-full border-2 border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-sm font-bold text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                  className="font-tech mt-2 w-full rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-sm font-medium text-[var(--text-primary)] focus:border-[var(--accent-border)] focus:outline-none"
                 >
                   {[8, 12, 16, 24, 32, 64, 128, 256].map((n) => (
                     <option key={n} value={n}>
@@ -278,16 +346,17 @@ export function AdvisorClient() {
               <div className={needsVram ? "" : "opacity-45"}>
                 <label
                   htmlFor="advisor-vram"
-                  className="font-tech block text-[11px] font-bold uppercase tracking-[0.08em] text-[var(--text-secondary)]"
+                  className="font-tech inline-flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]"
                 >
-                  GPU VRAM
+                  <GraphicsCardIcon className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
+                  <span>GPU VRAM</span>
                 </label>
                 <select
                   id="advisor-vram"
                   disabled={!needsVram}
                   value={vramGb}
                   onChange={(e) => setVramGb(Number(e.target.value))}
-                  className="font-tech mt-2 w-full border-2 border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-sm font-bold text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none disabled:cursor-not-allowed"
+                  className="font-tech mt-2 w-full rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-sm font-medium text-[var(--text-primary)] focus:border-[var(--accent-border)] focus:outline-none disabled:cursor-not-allowed"
                 >
                   {needsVram ? (
                     [4, 6, 8, 12, 16, 24, 48, 80].map((n) => (
@@ -296,7 +365,7 @@ export function AdvisorClient() {
                       </option>
                     ))
                   ) : (
-                    <option value={vramGb}>N/A (No dGPU)</option>
+                    <option value={vramGb}>N/A (Unified / CPU)</option>
                   )}
                 </select>
               </div>
@@ -304,26 +373,28 @@ export function AdvisorClient() {
           </div>
 
           {/* Row 3: Deployment, Sensitivity, Priority */}
-          <div className="grid grid-cols-1 divide-y-2 divide-[var(--border-subtle)] md:grid-cols-3 md:divide-x-2 md:divide-y-0">
+          <div className="grid grid-cols-1 divide-y divide-[var(--border-subtle)] md:grid-cols-3 md:divide-x md:divide-y-0">
             <div className="p-5 sm:p-6">
-              <p className="font-tech text-[11px] font-bold uppercase tracking-[0.08em] text-[var(--accent-text)]">
-                03 / Deployment
+              <p className="font-tech text-[10px] font-medium uppercase tracking-[0.12em] text-[var(--accent-text)]">
+                03 · Deployment
               </p>
               <div className="mt-2.5 flex flex-wrap gap-1.5">
                 {DEPLOYMENT_MODES.map((d) => {
                   const active = deploymentMode === d.id;
+                  const DeployIcon = d.Icon;
                   return (
                     <button
                       key={d.id}
                       type="button"
                       onClick={() => setDeploymentMode(d.id)}
-                      className={`border-2 px-2.5 py-1.5 text-xs font-bold transition-colors ${
+                      className={`inline-flex items-center gap-1.5 rounded-sm border px-2.5 py-1.5 text-xs font-medium transition-colors ${
                         active
-                          ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-ink)]"
+                          ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
                           : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-hover)] hover:text-[var(--text-primary)]"
                       }`}
                     >
-                      {d.label}
+                      <DeployIcon className="h-3.5 w-3.5 shrink-0" />
+                      <span>{d.label}</span>
                     </button>
                   );
                 })}
@@ -331,8 +402,8 @@ export function AdvisorClient() {
             </div>
 
             <div className="p-5 sm:p-6">
-              <p className="font-tech text-[11px] font-bold uppercase tracking-[0.08em] text-[var(--accent-text)]">
-                04 / Data Sensitivity
+              <p className="font-tech text-[10px] font-medium uppercase tracking-[0.12em] text-[var(--accent-text)]">
+                04 · Data Sensitivity
               </p>
               <div className="mt-2.5 flex flex-wrap gap-1.5">
                 {SENSITIVITY_OPTIONS.map((s) => {
@@ -342,9 +413,9 @@ export function AdvisorClient() {
                       key={s.id}
                       type="button"
                       onClick={() => setDataSensitivity(s.id)}
-                      className={`border-2 px-2.5 py-1.5 text-xs font-bold transition-colors ${
+                      className={`rounded-sm border px-2.5 py-1.5 text-xs font-medium transition-colors ${
                         active
-                          ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-ink)]"
+                          ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
                           : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-hover)] hover:text-[var(--text-primary)]"
                       }`}
                     >
@@ -356,8 +427,8 @@ export function AdvisorClient() {
             </div>
 
             <div className="p-5 sm:p-6">
-              <p className="font-tech text-[11px] font-bold uppercase tracking-[0.08em] text-[var(--accent-text)]">
-                05 / Optimization
+              <p className="font-tech text-[10px] font-medium uppercase tracking-[0.12em] text-[var(--accent-text)]">
+                05 · Optimization
               </p>
               <div className="mt-2.5 flex flex-wrap gap-1.5">
                 {PRIORITY_OPTIONS.map((p) => {
@@ -367,9 +438,9 @@ export function AdvisorClient() {
                       key={p.id}
                       type="button"
                       onClick={() => setPriority(p.id)}
-                      className={`border-2 px-2.5 py-1.5 text-xs font-bold transition-colors ${
+                      className={`rounded-sm border px-2.5 py-1.5 text-xs font-medium transition-colors ${
                         active
-                          ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-ink)]"
+                          ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
                           : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-hover)] hover:text-[var(--text-primary)]"
                       }`}
                     >
@@ -386,7 +457,7 @@ export function AdvisorClient() {
             <div className="lg:col-span-4">
               <label
                 htmlFor="advisor-usecase"
-                className="font-tech block text-[11px] font-bold uppercase tracking-[0.08em] text-[var(--text-secondary)]"
+                className="font-tech block text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]"
               >
                 What are you building? (optional)
               </label>
@@ -396,14 +467,14 @@ export function AdvisorClient() {
                 value={useCase}
                 onChange={(e) => setUseCase(e.target.value)}
                 placeholder="e.g. Internal codebase Q&A tool"
-                className="mt-1.5 w-full border-2 border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                className="mt-1.5 w-full rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-border)] focus:outline-none"
               />
             </div>
 
             <div className="lg:col-span-5">
               <label
                 htmlFor="advisor-notes"
-                className="font-tech block text-[11px] font-bold uppercase tracking-[0.08em] text-[var(--text-secondary)]"
+                className="font-tech block text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]"
               >
                 Extra rules (optional)
               </label>
@@ -413,7 +484,7 @@ export function AdvisorClient() {
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
                 placeholder="e.g. commercial Apache/MIT licence, air-gapped, low latency"
-                className="mt-1.5 w-full border-2 border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                className="mt-1.5 w-full rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-border)] focus:outline-none"
               />
             </div>
 
@@ -421,7 +492,7 @@ export function AdvisorClient() {
               <button
                 type="submit"
                 disabled={isLoading}
-                className="w-full border-2 border-[var(--accent)] bg-[var(--accent)] px-5 py-2.5 text-xs font-extrabold uppercase tracking-[0.08em] text-[var(--accent-ink)] shadow-[3px_3px_0_0_var(--border-subtle)] transition-all hover:bg-[var(--accent-hover)] active:translate-y-[1px] focus:outline-none focus:ring-2 focus:ring-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-55"
+                className="font-tech w-full rounded-sm bg-[var(--accent)] px-5 py-2.5 text-xs font-semibold uppercase tracking-[0.08em] text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-55"
               >
                 {isLoading ? "Evaluating Hub…" : "Run Match →"}
               </button>
@@ -434,15 +505,15 @@ export function AdvisorClient() {
       {error && (
         <div
           role="alert"
-          className="flex flex-col items-start justify-between gap-3 border-2 border-[#f5b72a] bg-[var(--bg-card)] p-5 shadow-[4px_4px_0_0_var(--border-subtle)] sm:flex-row sm:items-center"
+          className="flex flex-col items-start justify-between gap-3 rounded-md border border-[#f5b72a]/60 bg-[var(--bg-card)] p-5 sm:flex-row sm:items-center"
         >
-          <p className="text-sm font-semibold text-[var(--text-primary)]">
+          <p className="text-sm font-medium text-[var(--text-primary)]">
             {error}
           </p>
           <button
             type="button"
             onClick={() => void runQuery()}
-            className="shrink-0 border-2 border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-1.5 text-xs font-bold uppercase tracking-wider text-[var(--text-primary)] hover:border-[var(--border-hover)]"
+            className="font-tech shrink-0 rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-1.5 text-xs font-medium uppercase tracking-wider text-[var(--text-primary)] hover:border-[var(--border-hover)]"
           >
             Retry
           </button>
@@ -453,21 +524,14 @@ export function AdvisorClient() {
       {result && (
         <section aria-label="Advisor recommendations" className="space-y-8">
           {/* Applied Rules Ledger */}
-          <div className="flex flex-wrap items-center justify-between gap-3 border-y-2 border-[var(--border-subtle)] py-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-tech text-[11px] font-bold uppercase tracking-[0.08em] text-[var(--accent-text)]">
-                Active Filters:
+          <div className="flex flex-wrap items-center justify-between gap-3 border-y border-[var(--border-subtle)] py-3">
+            <div className="font-tech flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs text-[var(--text-secondary)]">
+              <span className="text-[10px] font-medium uppercase tracking-[0.12em] text-[var(--accent-text)]">
+                Active Constraints:
               </span>
-              {result.appliedConstraints.map((c) => (
-                <span
-                  key={c}
-                  className="font-tech border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)]"
-                >
-                  {c}
-                </span>
-              ))}
+              <span>{result.appliedConstraints.join(" · ")}</span>
             </div>
-            <span className="font-tech text-xs font-bold text-[var(--text-primary)]">
+            <span className="font-tech shrink-0 text-xs font-semibold text-[var(--text-primary)]">
               {result.recommendations.length}{" "}
               {result.recommendations.length === 1
                 ? "verified match"
@@ -476,11 +540,11 @@ export function AdvisorClient() {
           </div>
 
           {!topPick ? (
-            <div className="border-2 border-[var(--border-subtle)] bg-[var(--bg-card)] p-6 shadow-[5px_5px_0_0_var(--border-subtle)] sm:p-8">
-              <p className="font-tech text-xs font-bold uppercase tracking-[0.1em] text-[#f5b72a]">
+            <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] p-6 sm:p-8">
+              <p className="font-tech text-[11px] font-medium uppercase tracking-[0.12em] text-[#f5b72a]">
                 Zero Qualified Candidates
               </p>
-              <h2 className="mt-2 text-xl font-extrabold tracking-tight text-[var(--text-primary)] sm:text-2xl">
+              <h2 className="mt-2 text-xl font-semibold tracking-tight text-[var(--text-primary)] sm:text-2xl">
                 No verified compatible models matched these constraints
               </h2>
               <p className="mt-2 max-w-2xl text-sm leading-relaxed text-[var(--text-secondary)]">
@@ -492,103 +556,146 @@ export function AdvisorClient() {
               {/* ZONE A: PRIMARY WINNER DOSSIER */}
               <article
                 aria-label="Best match recommendation"
-                className="border-2 border-[var(--accent-border)] bg-[var(--bg-card)] shadow-[6px_6px_0_0_var(--border-subtle)]"
+                className="overflow-hidden rounded-md border border-[var(--accent-border)] bg-[var(--bg-card)]"
               >
                 {/* Top Strip */}
-                <div className="flex flex-wrap items-center justify-between gap-3 border-b-2 border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5 py-3 sm:px-6">
-                  <div className="flex flex-wrap items-center gap-3">
-                    <span className="font-tech bg-[var(--accent)] px-2.5 py-1 text-xs font-extrabold uppercase tracking-[0.08em] text-[var(--accent-ink)]">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5 py-3 sm:px-6">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <span className="font-tech rounded-xs bg-[var(--accent)] px-2 py-0.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--accent-ink)]">
                       Best Match
                     </span>
-                    <span className="font-tech text-xs font-semibold text-[var(--text-secondary)]">
-                      {topPick.author} /{" "}
-                      <span className="text-[var(--text-primary)]">
+                    <span className="font-tech text-xs text-[var(--text-secondary)]">
+                      {topPick.author} ·{" "}
+                      <span className="font-medium text-[var(--text-primary)]">
                         {topPick.parameterDisplay}
                       </span>
-                    </span>
-                    <span className="font-tech hidden text-xs text-[var(--text-muted)] sm:inline">
-                      · {formatCompactCount(topPick.downloads30d)} 30d downloads
+                      <span className="hidden text-[var(--text-muted)] sm:inline">
+                        {" "}
+                        · {formatCompactCount(topPick.downloads30d)} 30d dl
+                      </span>
                     </span>
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex shrink-0 items-center gap-2">
                     <Link
                       href={getModelPagePath(topPick.repoId)}
-                      className="inline-flex items-center gap-1.5 border-2 border-[var(--accent)] bg-[var(--accent)] px-3.5 py-1.5 text-xs font-extrabold uppercase tracking-wider text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)]"
+                      className="font-tech inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-sm bg-[var(--accent)] px-3.5 py-1.5 text-xs font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)]"
                     >
                       <span>Open X-Ray</span>
-                      <ArrowUpRight className="h-3.5 w-3.5 stroke-[2.5]" aria-hidden="true" />
+                      <ArrowUpRight className="h-3.5 w-3.5 shrink-0 stroke-[2.25]" aria-hidden="true" />
                     </Link>
                     <a
                       href={topPick.hubUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 border-2 border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-1.5 text-xs font-bold uppercase tracking-wider text-[var(--text-primary)] transition-colors hover:border-[var(--border-hover)]"
+                      className="font-tech inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-hover)]"
                     >
                       <span>HF Card</span>
-                      <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+                      <ArrowUpRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                     </a>
                   </div>
                 </div>
 
-                {/* Main Identity & Decision Rationale */}
-                <div className="p-5 sm:p-6">
-                  <h2 className="break-words [overflow-wrap:anywhere] text-2xl font-extrabold tracking-tight text-[var(--text-primary)] sm:text-4xl">
-                    {topPick.modelName}
-                  </h2>
-                  <p className="mt-2 max-w-3xl text-sm leading-relaxed text-[var(--text-secondary)] sm:text-[15px]">
-                    {topPick.whySelected}
-                  </p>
+                {/* Main Identity, Rationale & Full-RAM X-Ray Ruler */}
+                <div className="space-y-5 p-5 sm:p-6">
+                  <div>
+                    <h2 className="break-words [overflow-wrap:anywhere] text-2xl font-semibold tracking-tight text-[var(--text-primary)] sm:text-4xl">
+                      {topPick.modelName}
+                    </h2>
+                    <p className="mt-2 max-w-3xl text-sm leading-relaxed text-[var(--text-secondary)] sm:text-[15px]">
+                      {topPick.whySelected}
+                    </p>
+                  </div>
+
+                  {topPick.requiredMemoryGb !== null &&
+                    topPick.usableMemoryGb !== null &&
+                    topPick.totalSystemMemoryGb !== null && (
+                      <div className="rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)]/65 p-4">
+                        <div className="mb-2.5 flex flex-wrap items-baseline justify-between gap-2 text-xs">
+                          <span className="font-tech text-[10px] font-medium uppercase tracking-[0.12em] text-[var(--text-muted)]">
+                            Memory Allocation Map
+                          </span>
+                          <span className="font-tech text-xs text-[var(--text-secondary)]">
+                            <span className="font-medium text-[var(--text-primary)]">
+                              ~{topPick.requiredMemoryGb} GB
+                            </span>{" "}
+                            of {topPick.usableMemoryGb} GB usable
+                            {topPick.estTokPerSec
+                              ? ` · est. ${topPick.estTokPerSec} tok/s`
+                              : ""}
+                            {topPick.safeContextTokens
+                              ? ` · ~${Math.round(topPick.safeContextTokens / 1000)}k max ctx`
+                              : ""}
+                          </span>
+                        </div>
+                        <XRayMemoryBar
+                          installedTotal={topPick.totalSystemMemoryGb}
+                          osReserved={Math.max(
+                            0,
+                            Math.round(
+                              (topPick.totalSystemMemoryGb -
+                                topPick.usableMemoryGb) *
+                                10
+                            ) / 10
+                          )}
+                          weights={
+                            topPick.weightsMemoryGb ??
+                            Math.max(0.1, topPick.requiredMemoryGb * 0.85)
+                          }
+                          kvCache={
+                            topPick.kvAndOverheadGb ??
+                            Math.max(0.1, topPick.requiredMemoryGb * 0.15)
+                          }
+                          unit="GB"
+                          osLabel={
+                            computeMode === "apple-silicon"
+                              ? "macOS & apps"
+                              : "OS/driver reserve"
+                          }
+                          kvLabel="KV & runtime"
+                        />
+                      </div>
+                    )}
                 </div>
 
-                {/* 4-Cell Architectural Spec Grid (No nested boxes) */}
-                <dl className="grid grid-cols-1 divide-y-2 divide-[var(--border-subtle)] border-y-2 border-[var(--border-subtle)] sm:grid-cols-2 sm:divide-y-0 lg:grid-cols-4 lg:divide-x-2">
-                  {/* Cell 1: Memory */}
-                  <div className="p-4 sm:border-b-2 sm:border-r-2 sm:border-[var(--border-subtle)] sm:p-5 lg:border-b-0 lg:border-r-0">
-                    <dt className="font-tech text-[10px] font-bold uppercase tracking-[0.1em] text-[var(--text-muted)]">
-                      Memory Footprint
+                {/* 4-Cell Architectural Spec Grid (Collapsed 1px Hairline) */}
+                <dl className="grid grid-cols-1 gap-px border-y border-[var(--border-subtle)] bg-[var(--border-subtle)] sm:grid-cols-2 lg:grid-cols-4">
+                  {/* Cell 1: Memory & Speed */}
+                  <div className="bg-[var(--bg-card)] p-4 sm:p-5">
+                    <dt className="font-tech inline-flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]">
+                      <RamModuleIcon className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
+                      <span>Memory &amp; Throughput</span>
                     </dt>
                     {topPick.requiredMemoryGb !== null &&
                     topPick.usableMemoryGb !== null ? (
-                      <dd className="mt-1.5 space-y-2">
-                        <div className="flex items-baseline justify-between gap-2">
-                          <span className="font-tech text-lg font-extrabold text-[var(--text-primary)]">
-                            ~{topPick.requiredMemoryGb} GB
+                      <dd className="font-tech mt-1.5 space-y-1">
+                        <p className="text-sm font-semibold text-[var(--text-primary)]">
+                          ~{topPick.requiredMemoryGb} GB{" "}
+                          <span className="font-normal text-[var(--text-muted)]">
+                            / {topPick.usableMemoryGb} GB
                           </span>
-                          <span className="font-tech text-xs text-[var(--text-secondary)]">
-                            of {topPick.usableMemoryGb} GB budget
-                          </span>
-                        </div>
-                        <div
-                          aria-hidden="true"
-                          className="h-2 w-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)]"
-                        >
-                          <div
-                            className="h-full bg-[var(--accent)]"
-                            style={{
-                              width: `${getMemoryPercent(topPick) ?? 20}%`,
-                            }}
-                          />
-                        </div>
-                        {extractSpeedNote(topPick.hardwareSummary) && (
-                          <p className="font-tech text-[11px] text-[var(--accent-text)]">
-                            {extractSpeedNote(topPick.hardwareSummary)}
-                          </p>
-                        )}
+                        </p>
+                        <p className="text-xs text-[var(--accent-text)]">
+                          {topPick.estTokPerSec
+                            ? `est. ${topPick.estTokPerSec} tok/s`
+                            : extractSpeedNote(topPick.hardwareSummary) ??
+                              "Verified memory fit"}
+                        </p>
                       </dd>
                     ) : (
-                      <dd className="mt-1.5 text-sm font-bold text-[var(--text-primary)]">
-                        Remote Serverless Execution
+                      <dd className="font-tech mt-1.5 text-sm font-semibold text-[var(--text-primary)]">
+                        Remote Serverless API
                       </dd>
                     )}
                   </div>
 
                   {/* Cell 2: Format */}
-                  <div className="p-4 sm:border-b-2 sm:border-[var(--border-subtle)] sm:p-5 lg:border-b-0">
-                    <dt className="font-tech text-[10px] font-bold uppercase tracking-[0.1em] text-[var(--text-muted)]">
-                      Weight Format
+                  <div className="bg-[var(--bg-card)] p-4 sm:p-5">
+                    <dt className="font-tech inline-flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]">
+                      <MicrochipCircuitIcon className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
+                      <span>Weight Format</span>
                     </dt>
-                    <dd className="font-tech mt-1.5 text-sm font-bold text-[var(--text-primary)]">
+                    <dd className="font-tech mt-1.5 text-sm font-semibold text-[var(--text-primary)]">
                       {topPick.modelFormat}
                     </dd>
                     <dd className="mt-1 text-xs text-[var(--text-secondary)]">
@@ -597,13 +704,14 @@ export function AdvisorClient() {
                   </div>
 
                   {/* Cell 3: Runtime & Deployment */}
-                  <div className="p-4 sm:border-r-2 sm:border-[var(--border-subtle)] sm:p-5 lg:border-r-0">
-                    <dt className="font-tech text-[10px] font-bold uppercase tracking-[0.1em] text-[var(--text-muted)]">
-                      Runtime &amp; Deployment
+                  <div className="bg-[var(--bg-card)] p-4 sm:p-5">
+                    <dt className="font-tech inline-flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]">
+                      <ServerRackIcon className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
+                      <span>Runtime &amp; Deployment</span>
                     </dt>
-                    <dd className="font-tech mt-1.5 text-sm font-bold text-[var(--text-primary)]">
+                    <dd className="font-tech mt-1.5 text-sm font-semibold text-[var(--text-primary)]">
                       {topPick.compatibleBackends.length > 0
-                        ? topPick.compatibleBackends.join(", ")
+                        ? topPick.compatibleBackends.join(" · ")
                         : "Hosted API"}
                     </dd>
                     <dd className="mt-1 text-xs text-[var(--text-secondary)]">
@@ -612,33 +720,33 @@ export function AdvisorClient() {
                   </div>
 
                   {/* Cell 4: Licence */}
-                  <div className="p-4 sm:p-5">
-                    <dt className="font-tech text-[10px] font-bold uppercase tracking-[0.1em] text-[var(--text-muted)]">
+                  <div className="bg-[var(--bg-card)] p-4 sm:p-5">
+                    <dt className="font-tech text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]">
                       Licence Terms
                     </dt>
-                    <dd className="mt-1.5 text-sm font-bold text-[var(--text-primary)]">
+                    <dd className="mt-1.5 text-sm font-semibold text-[var(--text-primary)]">
                       {topPick.licenseDisplayName}
                     </dd>
-                    <dd className="font-tech mt-1 inline-block border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[var(--accent-text)]">
+                    <dd className="font-tech mt-1 inline-block rounded-xs border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 text-[10px] font-medium uppercase tracking-wider text-[var(--accent-text)]">
                       {topPick.licenseBadge}
                     </dd>
                   </div>
                 </dl>
 
                 {/* Compact Privacy, Guardrails & Limitations Split Ledger */}
-                <div className="grid grid-cols-1 divide-y-2 divide-[var(--border-subtle)] lg:grid-cols-2 lg:divide-x-2 lg:divide-y-0">
+                <div className="grid grid-cols-1 divide-y divide-[var(--border-subtle)] lg:grid-cols-2 lg:divide-x lg:divide-y-0">
                   <div className="space-y-2.5 p-5 sm:p-6">
-                    <p className="font-tech text-[10px] font-bold uppercase tracking-[0.1em] text-[var(--accent-text)]">
+                    <p className="font-tech text-[10px] font-medium uppercase tracking-[0.12em] text-[var(--accent-text)]">
                       Privacy &amp; Data Posture
                     </p>
                     <p className="text-xs leading-relaxed text-[var(--text-primary)]">
-                      <span className="font-bold">Offline execution: </span>
+                      <span className="font-semibold">Offline execution: </span>
                       <span className="text-[var(--text-secondary)]">
                         {topPick.privacy.localOfflineAvailability}
                       </span>
                     </p>
                     <p className="text-xs leading-relaxed text-[var(--text-primary)]">
-                      <span className="font-bold">Hosted policy: </span>
+                      <span className="font-semibold">Hosted policy: </span>
                       <span className="text-[var(--text-secondary)]">
                         {topPick.privacy.hostedProviderPolicy}
                       </span>
@@ -647,14 +755,14 @@ export function AdvisorClient() {
 
                   <div className="space-y-2.5 p-5 sm:p-6">
                     <div className="flex items-center justify-between gap-2">
-                      <p className="font-tech text-[10px] font-bold uppercase tracking-[0.1em] text-[var(--accent-text)]">
+                      <p className="font-tech text-[10px] font-medium uppercase tracking-[0.12em] text-[var(--accent-text)]">
                         Guardrails &amp; Limitations
                       </p>
                       <a
                         href={topPick.filesUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="font-tech text-[11px] font-semibold text-[var(--text-secondary)] underline underline-offset-2 hover:text-[var(--accent-text)]"
+                        className="font-tech text-[11px] text-[var(--text-secondary)] hover:text-[var(--accent-text)]"
                       >
                         Verify repo files ↗
                       </a>
@@ -670,7 +778,7 @@ export function AdvisorClient() {
                       ))}
                     </ul>
                     <p className="pt-1 text-[11px] leading-relaxed text-[var(--text-muted)]">
-                      <span className="font-semibold">Unverified: </span>
+                      <span className="font-medium">Unverified: </span>
                       {topPick.privacy.unknownOrUnverified.join(" ")}
                     </p>
                   </div>
@@ -681,43 +789,45 @@ export function AdvisorClient() {
               {alternatives.length > 0 && (
                 <div className="space-y-3">
                   <div className="flex flex-wrap items-baseline justify-between gap-2">
-                    <h3 className="font-tech text-sm font-extrabold uppercase tracking-[0.08em] text-[var(--text-primary)]">
+                    <h3 className="font-tech text-xs font-semibold uppercase tracking-[0.1em] text-[var(--text-primary)]">
                       Side-by-Side Comparison ({result.recommendations.length}{" "}
                       Models)
                     </h3>
                     <p className="text-xs text-[var(--text-muted)]">
-                      Compare memory, runtime format, licence, and privacy
-                      posture across all qualified options
+                      Compare memory footprint, runtime format, licence, and
+                      privacy posture
                     </p>
                   </div>
 
                   {/* Desktop Comparison Matrix Table */}
-                  <div className="hidden overflow-x-auto border-2 border-[var(--border-subtle)] bg-[var(--bg-card)] shadow-[5px_5px_0_0_var(--border-subtle)] lg:block">
+                  <div className="hidden overflow-x-auto rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] lg:block">
                     <table className="w-full border-collapse text-left text-xs">
                       <thead>
-                        <tr className="border-b-2 border-[var(--border-subtle)] bg-[var(--bg-surface)] font-tech text-[10px] uppercase tracking-[0.1em] text-[var(--text-muted)]">
-                          <th className="py-3 pl-5 pr-4 font-bold">Model</th>
-                          <th className="px-4 py-3 font-bold">Memory &amp; Speed</th>
-                          <th className="px-4 py-3 font-bold">
+                        <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] font-tech text-[10px] uppercase tracking-[0.1em] text-[var(--text-muted)]">
+                          <th className="py-3 pl-5 pr-4 font-medium">Model</th>
+                          <th className="px-4 py-3 font-medium">Memory &amp; Speed</th>
+                          <th className="px-4 py-3 font-medium">
                             Format &amp; Backend
                           </th>
-                          <th className="px-4 py-3 font-bold">
+                          <th className="px-4 py-3 font-medium">
                             Deployment &amp; Licence
                           </th>
-                          <th className="px-4 py-3 font-bold">
+                          <th className="px-4 py-3 font-medium">
                             Key Caveat / Details
                           </th>
-                          <th className="py-3 pl-4 pr-5 text-right font-bold">
+                          <th className="whitespace-nowrap py-3 pl-4 pr-5 text-right font-medium">
                             Inspect
                           </th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y-2 divide-[var(--border-subtle)]">
+                      <tbody className="divide-y divide-[var(--border-subtle)]">
                         {result.recommendations.map((rec, idx) => {
                           const isWinner = idx === 0;
                           const isExpanded = expandedPrivacyRepo === rec.repoId;
-                          const pct = getMemoryPercent(rec);
-                          const speed = extractSpeedNote(rec.hardwareSummary);
+                          const speed =
+                            rec.estTokPerSec !== null
+                              ? `est. ${rec.estTokPerSec} tok/s`
+                              : extractSpeedNote(rec.hardwareSummary);
 
                           return (
                             <Fragment key={rec.repoId}>
@@ -731,7 +841,7 @@ export function AdvisorClient() {
                                 <td className="py-4 pl-5 pr-4 align-top">
                                   <div className="flex items-center gap-2">
                                     <span
-                                      className={`font-tech px-1.5 py-0.5 text-[10px] font-extrabold uppercase ${
+                                      className={`font-tech rounded-xs px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
                                         isWinner
                                           ? "bg-[var(--accent)] text-[var(--accent-ink)]"
                                           : "border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
@@ -743,7 +853,7 @@ export function AdvisorClient() {
                                       {rec.author} · {rec.parameterDisplay}
                                     </span>
                                   </div>
-                                  <p className="mt-1.5 text-sm font-extrabold text-[var(--text-primary)]">
+                                  <p className="mt-1.5 text-sm font-semibold text-[var(--text-primary)]">
                                     {rec.modelName}
                                   </p>
                                 </td>
@@ -751,22 +861,35 @@ export function AdvisorClient() {
                                 <td className="px-4 py-4 align-top">
                                   {rec.requiredMemoryGb !== null &&
                                   rec.usableMemoryGb !== null ? (
-                                    <div className="w-36 space-y-1.5">
-                                      <p className="font-tech font-bold text-[var(--text-primary)]">
+                                    <div className="w-40 space-y-1.5">
+                                      <p className="font-tech font-medium text-[var(--text-primary)]">
                                         ~{rec.requiredMemoryGb} GB{" "}
                                         <span className="font-normal text-[var(--text-muted)]">
                                           / {rec.usableMemoryGb} GB
                                         </span>
                                       </p>
-                                      <div
-                                        aria-hidden="true"
-                                        className="h-1.5 w-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)]"
-                                      >
-                                        <div
-                                          className="h-full bg-[var(--accent)]"
-                                          style={{ width: `${pct ?? 20}%` }}
-                                        />
-                                      </div>
+                                      <XRayMemoryBar
+                                        installedTotal={
+                                          rec.totalSystemMemoryGb ??
+                                          rec.usableMemoryGb
+                                        }
+                                        osReserved={Math.max(
+                                          0,
+                                          (rec.totalSystemMemoryGb ??
+                                            rec.usableMemoryGb) -
+                                            rec.usableMemoryGb
+                                        )}
+                                        weights={
+                                          rec.weightsMemoryGb ??
+                                          rec.requiredMemoryGb * 0.85
+                                        }
+                                        kvCache={
+                                          rec.kvAndOverheadGb ??
+                                          rec.requiredMemoryGb * 0.15
+                                        }
+                                        unit="GB"
+                                        compact
+                                      />
                                       {speed && (
                                         <p className="font-tech text-[11px] text-[var(--accent-text)]">
                                           {speed}
@@ -828,21 +951,23 @@ export function AdvisorClient() {
                                   </button>
                                 </td>
 
-                                <td className="py-4 pl-4 pr-5 text-right align-top">
-                                  <div className="inline-flex items-center gap-1.5">
+                                <td className="whitespace-nowrap py-4 pl-4 pr-5 text-right align-top">
+                                  <div className="inline-flex items-center gap-1.5 whitespace-nowrap">
                                     <Link
                                       href={getModelPagePath(rec.repoId)}
-                                      className="border-2 border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 font-tech text-[11px] font-bold text-[var(--text-primary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent-text)]"
+                                      className="font-tech inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-border)] hover:text-[var(--accent-text)]"
                                     >
-                                      X-Ray ↗
+                                      <span>X-Ray</span>
+                                      <ArrowUpRight className="h-3 w-3 shrink-0" aria-hidden="true" />
                                     </Link>
                                     <a
                                       href={rec.hubUrl}
                                       target="_blank"
                                       rel="noopener noreferrer"
-                                      className="border border-[var(--border-subtle)] px-2 py-1 font-tech text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                      className="font-tech inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-sm border border-[var(--border-subtle)] px-2 py-1 text-[11px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-hover)] hover:text-[var(--text-primary)]"
                                     >
-                                      HF ↗
+                                      <span>HF</span>
+                                      <ArrowUpRight className="h-3 w-3 shrink-0" aria-hidden="true" />
                                     </a>
                                   </div>
                                 </td>
@@ -911,28 +1036,29 @@ export function AdvisorClient() {
                       return (
                         <article
                           key={rec.repoId}
-                          className="border-2 border-[var(--border-subtle)] bg-[var(--bg-card)] shadow-[4px_4px_0_0_var(--border-subtle)]"
+                          className="overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)]"
                         >
                           <div className="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3">
                             <div className="min-w-0">
                               <div className="flex items-center gap-2">
-                                <span className="font-tech border border-[var(--border-subtle)] bg-[var(--bg-card)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--text-secondary)]">
+                                <span className="font-tech rounded-xs border border-[var(--border-subtle)] bg-[var(--bg-card)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
                                   #{idx + 2} ALTERNATIVE
                                 </span>
                                 <span className="font-tech text-[11px] text-[var(--text-muted)]">
                                   {rec.author} · {rec.parameterDisplay}
                                 </span>
                               </div>
-                              <h4 className="mt-1 break-words [overflow-wrap:anywhere] text-base font-extrabold text-[var(--text-primary)]">
+                              <h4 className="mt-1 break-words [overflow-wrap:anywhere] text-base font-semibold text-[var(--text-primary)]">
                                 {rec.modelName}
                               </h4>
                             </div>
 
                             <Link
                               href={getModelPagePath(rec.repoId)}
-                              className="shrink-0 border-2 border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-1 font-tech text-[11px] font-bold text-[var(--accent-text)]"
+                              className="font-tech inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent-text)] transition-colors hover:border-[var(--accent-border)]"
                             >
-                              X-Ray ↗
+                              <span>X-Ray</span>
+                              <ArrowUpRight className="h-3 w-3 shrink-0" aria-hidden="true" />
                             </Link>
                           </div>
 

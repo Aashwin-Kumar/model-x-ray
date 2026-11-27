@@ -439,4 +439,66 @@ describe("compatibility-engine (15 required engineering scenarios)", () => {
     expect(res.selectedVariant?.id).toBe("theoretical-q4");
     expect(res.outcome).toBe("compatible");
   });
+
+  it("Bonus 4: Strix Halo Unified APU & Apple Silicon wired-limit unlock preserve exact pool accounting", () => {
+    const meta = extractVerifiedModelMetadata(
+      MISTRAL_7B_META.id,
+      MISTRAL_7B_META,
+      MISTRAL_7B_CONFIG
+    );
+
+    const strix = evaluateHardwareCompatibility(meta, "llm", {
+      platformId: "gaming-gpu",
+      devicePresetId: "apu-amd-strix-halo",
+      installedMemoryGiB: 64,
+      backend: "vllm",
+      variantId: "official-primary",
+      contextTokens: 16_384,
+    });
+    expect(strix.outcome).toBe("compatible");
+    expect(strix.memoryKindLabel).toBe("Unified Memory");
+    expect(strix.deviceBandwidthGBps).toBe(256);
+    expect(strix.osReservedBytes + strix.memoryBudgetBytes).toBe(
+      strix.installedMemoryBytes
+    );
+
+    // Unified APU must never double-count system RAM via CPU offload when exceeding pool
+    const strixTooSmall = evaluateHardwareCompatibility(meta, "llm", {
+      platformId: "gaming-gpu",
+      devicePresetId: "apu-amd-strix-halo",
+      installedMemoryGiB: 8,
+      pcSystemRamGiB: 64,
+      backend: "transformers",
+      variantId: "official-primary",
+      contextTokens: 4096,
+    });
+    expect(strixTooSmall.outcome).toBe("not-recommended");
+
+    const macDefault = evaluateHardwareCompatibility(meta, "llm", {
+      platformId: "apple-silicon",
+      devicePresetId: "apple-m-base",
+      installedMemoryGiB: 16,
+      backend: "mlx",
+      variantId: "official-primary",
+      contextTokens: 4096,
+    });
+    expect(macDefault.wiredLimitUnlocked).toBe(false);
+
+    const macUnlocked = evaluateHardwareCompatibility(meta, "llm", {
+      platformId: "apple-silicon",
+      devicePresetId: "apple-m-base",
+      installedMemoryGiB: 16,
+      backend: "mlx",
+      variantId: "official-primary",
+      contextTokens: 4096,
+      unlockWiredLimit: true,
+    });
+    expect(macUnlocked.wiredLimitUnlocked).toBe(true);
+    expect(macUnlocked.memoryBudgetBytes).toBeGreaterThan(
+      macDefault.memoryBudgetBytes
+    );
+    expect(macUnlocked.osReservedBytes + macUnlocked.memoryBudgetBytes).toBe(
+      macUnlocked.installedMemoryBytes
+    );
+  });
 });

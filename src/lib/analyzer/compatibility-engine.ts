@@ -40,6 +40,8 @@ export interface HardwareCheckInput {
   readonly backend?: InferenceBackendId;
   /** Selected quantization variant ID (defaults to first official checkpoint or best fitting). */
   readonly variantId?: string;
+  /** Power-user override for macOS Metal / Unified APU wired memory limit (~88-90% ceiling). */
+  readonly unlockWiredLimit?: boolean;
 }
 
 export interface MemoryBreakdownItem {
@@ -86,6 +88,8 @@ export interface CompatibilityReport {
   readonly explanation: string;
   readonly deviceName: string;
   readonly platformId: HardwareTierId;
+  readonly deviceBandwidthGBps: number | null;
+  readonly deviceFormFactorTag: string | null;
   readonly backend: InferenceBackendId;
   readonly backendSupported: boolean;
   readonly backendNote: string | null;
@@ -98,6 +102,8 @@ export interface CompatibilityReport {
   readonly installedMemoryBytes: number;
   readonly measuredAvailableBytes: number | null;
   readonly memoryBudgetBytes: number;
+  readonly osReservedBytes: number;
+  readonly wiredLimitUnlocked: boolean;
   readonly memoryBudgetSource: "user-measured" | "conservative-estimate";
   readonly memoryBudgetNote: string;
   readonly headroomBytes: number | null;
@@ -654,6 +660,8 @@ function resolveMemoryBudget(
   installedBytes: number;
   measuredAvailableBytes: number | null;
   budgetBytes: number;
+  osReservedBytes: number;
+  wiredLimitUnlocked: boolean;
   source: "user-measured" | "conservative-estimate";
   note: string;
 } {
@@ -675,17 +683,34 @@ function resolveMemoryBudget(
       installedBytes,
       measuredAvailableBytes: measuredBytes,
       budgetBytes: measuredBytes,
+      osReservedBytes: Math.max(0, installedBytes - measuredBytes),
+      wiredLimitUnlocked: false,
       source: "user-measured",
       note: `Using your measured available ${preset.memoryKind} (${formatGiB(measuredBytes)} of ${formatGiB(installedBytes)} installed).`,
     };
   }
 
+  const canUnlockUnified =
+    Boolean(input.unlockWiredLimit) &&
+    preset.id !== "apple-iphone-pro" &&
+    (input.platformId === "apple-silicon" ||
+      preset.memoryKind === "Unified Memory");
+
   // Conservative estimate when OS/free memory cannot be measured from browser
   let reserveGiB: number;
-  if (input.platformId === "standard-pc") {
+  if (preset.id === "apple-iphone-pro") {
+    // iOS Jetsam process memory limit caps background+foreground app footprint aggressively (~55%)
+    reserveGiB = Math.max(3.4, totalInstalledGiB * 0.44);
+  } else if (canUnlockUnified) {
+    // Raised wired limit (macOS sysctl iogpu.wired_limit_mb / Linux GTT UMA ~89-90% ceiling)
+    reserveGiB = Math.max(1.8, Math.min(6.0, totalInstalledGiB * 0.1));
+  } else if (input.platformId === "standard-pc") {
     reserveGiB = totalInstalledGiB <= 8 ? 3.5 : totalInstalledGiB <= 16 ? 4.5 : 6.0;
-  } else if (input.platformId === "apple-silicon") {
-    // macOS Metal default wired limit (~75% on <=24 GiB, ~82% on 36+ GiB)
+  } else if (
+    input.platformId === "apple-silicon" ||
+    preset.memoryKind === "Unified Memory"
+  ) {
+    // macOS Metal / Unified APU default wired limit (~75% on <=24 GiB, ~82% on 36+ GiB)
     reserveGiB =
       totalInstalledGiB <= 24
         ? Math.max(2.5, totalInstalledGiB * 0.25)
@@ -700,13 +725,18 @@ function resolveMemoryBudget(
     gibToBytes(1),
     installedBytes - gibToBytes(reserveGiB)
   );
+  const osReservedBytes = Math.max(0, installedBytes - budgetBytes);
 
   return {
     installedBytes,
     measuredAvailableBytes: null,
     budgetBytes,
+    osReservedBytes,
+    wiredLimitUnlocked: canUnlockUnified,
     source: "conservative-estimate",
-    note: `Conservative estimate reserving ~${reserveGiB.toFixed(1)} GiB for OS/driver overhead from ${formatGiB(installedBytes)} installed. Enter your actual available ${preset.memoryKind} for an exact check.`,
+    note: canUnlockUnified
+      ? `Raised unified wired-memory ceiling active: reserving ~${reserveGiB.toFixed(1)} GiB for core OS kernel from ${formatGiB(installedBytes)} installed.`
+      : `Conservative estimate reserving ~${reserveGiB.toFixed(1)} GiB for OS/driver overhead from ${formatGiB(installedBytes)} installed. Enter your actual available ${preset.memoryKind} for an exact check.`,
   };
 }
 
@@ -734,6 +764,7 @@ export function evaluateHardwareCompatibility(
         : input.platformId === "apple-silicon"
           ? "Unified Memory"
           : "GPU VRAM",
+    peakBandwidthGBps: null,
     supportsNativeFp8: false,
     supportsNativeNvfp4: false,
     defaultBackend: input.backend ?? "llama.cpp",
@@ -746,6 +777,10 @@ export function evaluateHardwareCompatibility(
     preset.supportsMultiGpu && input.gpuCount && input.gpuCount > 1
       ? input.gpuCount
       : 1;
+  const effectiveBandwidthGBps =
+    preset.peakBandwidthGBps !== null
+      ? Math.round(preset.peakBandwidthGBps * (gpuCount > 1 ? gpuCount * 0.85 : 1))
+      : null;
   const contextTokens = Math.max(512, input.contextTokens ?? 4096);
   const batchSize = Math.max(1, input.batchSize ?? 1);
 
@@ -831,6 +866,8 @@ export function evaluateHardwareCompatibility(
       deviceName:
         gpuCount > 1 ? `${gpuCount}× ${preset.name}` : preset.name,
       platformId: input.platformId,
+      deviceBandwidthGBps: effectiveBandwidthGBps,
+      deviceFormFactorTag: preset.formFactorTag ?? null,
       backend,
       backendSupported: true,
       backendNote: null,
@@ -842,6 +879,8 @@ export function evaluateHardwareCompatibility(
       installedMemoryBytes: budget.installedBytes,
       measuredAvailableBytes: budget.measuredAvailableBytes,
       memoryBudgetBytes: budget.budgetBytes,
+      osReservedBytes: budget.osReservedBytes,
+      wiredLimitUnlocked: budget.wiredLimitUnlocked,
       memoryBudgetSource: budget.source,
       memoryBudgetNote: budget.note,
       headroomBytes: null,
@@ -997,6 +1036,7 @@ export function evaluateHardwareCompatibility(
     !fitsPrimaryAtRequestedCtx &&
     !fitsOnlyWithReducedContext &&
     input.platformId === "gaming-gpu" &&
+    preset.memoryKind !== "Unified Memory" &&
     typeof input.pcSystemRamGiB === "number" &&
     input.pcSystemRamGiB > 0 &&
     (backend === "llama.cpp" || backend === "ollama" || backend === "transformers")
@@ -1104,6 +1144,8 @@ export function evaluateHardwareCompatibility(
     explanation,
     deviceName: gpuCount > 1 ? `${gpuCount}× ${preset.name}` : preset.name,
     platformId: input.platformId,
+    deviceBandwidthGBps: effectiveBandwidthGBps,
+    deviceFormFactorTag: preset.formFactorTag ?? null,
     backend,
     backendSupported,
     backendNote,
@@ -1115,6 +1157,8 @@ export function evaluateHardwareCompatibility(
     installedMemoryBytes: budget.installedBytes,
     measuredAvailableBytes: budget.measuredAvailableBytes,
     memoryBudgetBytes: budget.budgetBytes,
+    osReservedBytes: budget.osReservedBytes,
+    wiredLimitUnlocked: budget.wiredLimitUnlocked,
     memoryBudgetSource: budget.source,
     memoryBudgetNote: budget.note,
     headroomBytes: budget.budgetBytes - totalInferenceBytes,

@@ -150,21 +150,24 @@ export function DiscoverySection({ onSelectModel }: DiscoverySectionProps) {
         onClick={() => setIsExpanded((prev) => !prev)}
         aria-expanded={isExpanded}
         aria-controls="trending-models-panel"
-        className="group flex w-full items-center justify-between gap-4 rounded-lg border-2 border-[var(--border-subtle)] bg-[var(--bg-card)] px-5 py-4 text-left shadow-[4px_4px_0_0_var(--border-subtle)] transition-all hover:border-[var(--border-hover)] hover:bg-[var(--bg-surface)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)] focus:ring-offset-2 focus:ring-offset-[var(--bg-canvas)] sm:px-6"
+        className="group flex w-full items-center justify-between gap-4 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] px-5 py-4 text-left transition-colors hover:border-[var(--border-hover)] hover:bg-[var(--bg-surface)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)] sm:px-6"
       >
         <div>
+          <p className="font-tech text-[10px] font-medium uppercase tracking-[0.12em] text-[var(--accent-text)]">
+            Live Hub Telemetry
+          </p>
           <h2
             id="trending-models-heading"
-            className="text-xl font-extrabold uppercase tracking-tight text-[var(--text-primary)] sm:text-2xl"
+            className="mt-1 text-lg font-semibold tracking-tight text-[var(--text-primary)] sm:text-xl"
           >
-            Trending Models
+            Trending Open-Weight Models
           </h2>
-          <p className="mt-0.5 text-xs font-medium text-[var(--text-secondary)] sm:text-sm">
-            Explore what’s gaining momentum on Hugging Face right now
+          <p className="mt-0.5 text-xs text-[var(--text-secondary)] sm:text-sm">
+            Explore what is gaining momentum on Hugging Face right now
           </p>
         </div>
 
-        <span className="inline-flex shrink-0 items-center gap-2 rounded-md border-2 border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-bold uppercase tracking-wider text-[var(--text-primary)] transition-colors group-hover:border-[var(--accent-border)] group-hover:text-[var(--accent-text)]">
+        <span className="font-tech inline-flex shrink-0 items-center gap-2 rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors group-hover:border-[var(--accent-border)] group-hover:text-[var(--accent-text)]">
           <span>{isExpanded ? "Hide" : "Explore"}</span>
           <ChevronDown
             className={`h-4 w-4 transition-transform duration-200 ${
@@ -305,7 +308,7 @@ export function DiscoverySection({ onSelectModel }: DiscoverySectionProps) {
               key={item.repoId}
               type="button"
               onClick={() => onSelectModel(item.repoId)}
-              className="group flex w-[86vw] shrink-0 snap-start flex-col justify-between overflow-hidden rounded-lg border-2 border-[var(--border-subtle)] bg-[var(--bg-card)] text-left shadow-[4px_4px_0_0_var(--border-subtle)] transition-colors duration-150 hover:border-[var(--border-hover)] hover:bg-[var(--bg-surface)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)] focus:ring-offset-2 focus:ring-offset-[var(--bg-canvas)] sm:w-[356px]"
+              className="group flex w-[86vw] shrink-0 snap-start flex-col justify-between overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] text-left transition-colors duration-150 hover:border-[var(--border-hover)] hover:bg-[var(--bg-surface)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)] sm:w-[356px]"
             >
               {/* Zone 1: Top Trending Rank & Publisher Bar */}
               <div>

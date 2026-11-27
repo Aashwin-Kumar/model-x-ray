@@ -59,8 +59,8 @@ export default function AdvisorPage() {
       <SubpageNav />
 
       <main className="mx-auto max-w-6xl space-y-8 px-4 pb-24 pt-2 sm:px-6">
-        <header className="border-b-2 border-[var(--border-subtle)] pb-6">
-          <div className="flex flex-wrap items-center gap-2.5 text-xs">
+        <header className="border-b border-[var(--border-subtle)] pb-6">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
             <Link
               href="/"
               className="font-tech uppercase tracking-wider text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
@@ -68,7 +68,7 @@ export default function AdvisorPage() {
               Home
             </Link>
             <span aria-hidden="true" className="text-[var(--text-muted)]">
-              /
+              ·
             </span>
             <span className="font-tech uppercase tracking-wider text-[var(--accent-text)]">
               Advisor

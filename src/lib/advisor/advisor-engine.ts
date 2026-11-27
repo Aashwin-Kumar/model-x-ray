@@ -50,6 +50,11 @@ export interface AdvisorRecommendation {
   readonly hardwareSummary: string;
   readonly requiredMemoryGb: number | null;
   readonly usableMemoryGb: number | null;
+  readonly totalSystemMemoryGb: number | null;
+  readonly weightsMemoryGb: number | null;
+  readonly kvAndOverheadGb: number | null;
+  readonly estTokPerSec: number | null;
+  readonly safeContextTokens: number | null;
   readonly deploymentMethod: string;
   readonly modelFormat: string;
   readonly compatibleBackends: readonly InferenceBackendId[];
@@ -460,6 +465,10 @@ export function evaluateAdvisorCandidates(
     // 6. Hardware Memory Fit Gate (for local/private-cloud deployments)
     let requiredMemoryGb: number | null = null;
     let usableMemoryGb: number | null = null;
+    let totalSystemMemoryGb: number | null = null;
+    let weightsMemoryGb: number | null = null;
+    let kvAndOverheadGb: number | null = null;
+    let safeContextTokens: number | null = null;
     let hardwareSummary = "Runs remotely via Hosted Inference API";
     let evalLevel = "smooth";
     let estTokPerSec: number | null = null;
@@ -477,6 +486,23 @@ export function evaluateAdvisorCandidates(
       }
       requiredMemoryGb = hwEval.requiredMemoryGb;
       usableMemoryGb = hwEval.usableMemoryGb;
+      totalSystemMemoryGb = hwEval.totalPrimaryMemoryGb;
+      safeContextTokens = hwEval.safeContextTokens;
+      const overheadEst = report.hardware.memory
+        ? Math.min(
+            requiredMemoryGb * 0.45,
+            Math.round(
+              (report.hardware.memory.kvCache4kGb +
+                report.hardware.memory.runtimeOverheadGb) *
+                10
+            ) / 10
+          )
+        : Math.round(requiredMemoryGb * 0.14 * 10) / 10;
+      kvAndOverheadGb = Math.max(0.1, overheadEst);
+      weightsMemoryGb = Math.max(
+        0.1,
+        Math.round((requiredMemoryGb - kvAndOverheadGb) * 10) / 10
+      );
       evalLevel = hwEval.level;
       estTokPerSec = hwEval.estimatedTokPerSec;
       hardwareSummary = `Needs ~${hwEval.requiredMemoryGb} GB of your ${hwEval.usableMemoryGb} GB usable ${hwEval.memoryKindLabel.toLowerCase()}${
@@ -579,6 +605,11 @@ export function evaluateAdvisorCandidates(
       hardwareSummary,
       requiredMemoryGb,
       usableMemoryGb,
+      totalSystemMemoryGb,
+      weightsMemoryGb,
+      kvAndOverheadGb,
+      estTokPerSec,
+      safeContextTokens,
       deploymentMethod:
         effectiveDeployment === "local-offline"
           ? "Local / Offline"
