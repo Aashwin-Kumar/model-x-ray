@@ -805,9 +805,11 @@ export async function tryGroundedAiSynthesis(
   architectureFallbackPoints: readonly GroundedPoint[],
   architectureFallbackSummary: string
 ): Promise<ModelUnderstanding | null> {
-  const hfToken = process.env.HF_TOKEN ?? process.env.HUGGINGFACE_API_KEY;
-  const geminiKey = process.env.GEMINI_API_KEY;
-  const openaiKey = process.env.OPENAI_API_KEY;
+  const hfToken =
+    (process.env.HF_TOKEN ?? process.env.HUGGINGFACE_API_KEY)?.trim() ||
+    undefined;
+  const geminiKey = process.env.GEMINI_API_KEY?.trim() || undefined;
+  const openaiKey = process.env.OPENAI_API_KEY?.trim() || undefined;
   if (!hfToken && !geminiKey && !openaiKey) {
     return null;
   }
@@ -883,8 +885,8 @@ For "unverifiedOrMissing", never mention filenames like "config.json" or "README
     if (!rawJsonText && geminiKey) {
       generatedBy = "llm-grounded";
       for (const geminiModel of [
-        "gemini-3.1-flash-lite",
         "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
         "gemini-3.6-flash",
       ]) {
         const controller = new AbortController();

@@ -91,10 +91,13 @@ export default async function ModelDetailPage({ params }: ModelPageProps) {
   try {
     report = await analyzeModel(repoId, { includeAi: false });
   } catch (error: unknown) {
-    if (error instanceof AnalyzerError && error.statusCode === 404) {
+    if (
+      error instanceof AnalyzerError &&
+      (error.statusCode === 404 || error.statusCode === 400)
+    ) {
       notFound();
     }
-    notFound();
+    throw error;
   }
 
   const canonicalPath = getModelPagePath(report.repoId);

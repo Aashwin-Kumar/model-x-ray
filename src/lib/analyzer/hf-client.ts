@@ -28,7 +28,9 @@ const LIST_MEMORY_TTL_MS = 15 * 60 * 1000;
 const hfBundleCache = new SharedTtlCache<HfRawBundle>("hf-bundles", 120);
 const hfListCache = new SharedTtlCache<readonly HfModelApiResponse[]>("hf-lists", 60);
 const hfAvatarCache = new SharedTtlCache<string | null>("hf-avatars", 200);
+const invalidHfTokenCache = new SharedTtlCache<boolean>("hf-invalid-tokens", 10);
 const AVATAR_MEMORY_TTL_MS = 60 * 60 * 1000;
+const INVALID_TOKEN_TTL_MS = 15 * 60 * 1000;
 
 /**
  * Fetches the official organization or user avatar URL from Hugging Face Hub API.
@@ -110,21 +112,51 @@ type NextFetchOptions = RequestInit & {
   };
 };
 
-async function fetchWithTimeout(
+function getHfAuthToken(): string | null {
+  const raw = process.env.HF_TOKEN ?? process.env.HUGGINGFACE_API_KEY;
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return null;
+  if (invalidHfTokenCache.get(trimmed) === true) return null;
+  return trimmed;
+}
+
+function getRetryDelayMs(response: Response): number {
+  const retryAfter = response.headers.get("retry-after");
+  if (retryAfter) {
+    const parsedSeconds = Number(retryAfter);
+    if (Number.isFinite(parsedSeconds) && parsedSeconds > 0) {
+      return Math.min(Math.round(parsedSeconds * 1000), 1_500);
+    }
+  }
+  return 600;
+}
+
+async function sleep(ms: number): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function executeSingleFetch(
   url: string,
-  timeoutMs: number = DEFAULT_TIMEOUT_MS,
-  revalidateSeconds: number = MODEL_CACHE_REVALIDATE_SECONDS
+  timeoutMs: number,
+  revalidateSeconds: number,
+  bearerToken: string | null
 ): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
+    const headers: Record<string, string> = {
+      Accept: "application/json, text/plain;q=0.9, */*;q=0.8",
+      "User-Agent": "Model-X-Ray/1.0",
+    };
+    if (bearerToken && url.startsWith(HF_BASE_URL)) {
+      headers.Authorization = `Bearer ${bearerToken}`;
+    }
+
     const options: NextFetchOptions = {
       method: "GET",
-      headers: {
-        Accept: "application/json, text/plain;q=0.9, */*;q=0.8",
-        "User-Agent": "Model-X-Ray/1.0",
-      },
+      headers,
       signal: controller.signal,
       next: { revalidate: revalidateSeconds },
     };
@@ -147,6 +179,51 @@ async function fetchWithTimeout(
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function fetchWithTimeout(
+  url: string,
+  timeoutMs: number = DEFAULT_TIMEOUT_MS,
+  revalidateSeconds: number = MODEL_CACHE_REVALIDATE_SECONDS
+): Promise<Response> {
+  let activeToken = url.startsWith(HF_BASE_URL) ? getHfAuthToken() : null;
+  let response = await executeSingleFetch(
+    url,
+    timeoutMs,
+    revalidateSeconds,
+    activeToken
+  );
+
+  // If a configured HF_TOKEN is expired/invalid, cool it down and retry once anonymously so public models never fail with 401.
+  if (activeToken && response.status === 401) {
+    invalidHfTokenCache.set(activeToken, true, INVALID_TOKEN_TTL_MS);
+    activeToken = null;
+    response = await executeSingleFetch(
+      url,
+      timeoutMs,
+      revalidateSeconds,
+      null
+    );
+  }
+
+  // Retry once on transient Hugging Face 429 rate-limit or 5xx gateway responses when budget permits.
+  if (
+    timeoutMs >= 4_000 &&
+    (response.status === 429 ||
+      response.status === 502 ||
+      response.status === 503 ||
+      response.status === 504)
+  ) {
+    await sleep(getRetryDelayMs(response));
+    response = await executeSingleFetch(
+      url,
+      timeoutMs,
+      revalidateSeconds,
+      activeToken
+    );
+  }
+
+  return response;
 }
 
 export function extractHostedInference(
