@@ -8,6 +8,10 @@ export const maxDuration = 30;
 
 const advisorRequestSchema = z.object({
   task: z.enum(["chat", "coding", "speech", "embeddings", "image"]),
+  secondaryTasks: z
+    .array(z.enum(["chat", "coding", "speech", "embeddings", "image"]))
+    .max(1)
+    .optional(),
   useCase: z.string().max(240).optional(),
   notes: z.string().max(500).optional(),
   deploymentMode: z.enum(["local-offline", "private-cloud", "hosted-api"]),
@@ -73,7 +77,7 @@ export async function POST(request: Request): Promise<NextResponse> {
       {
         error: {
           message:
-            "Could not query Hugging Face Hub for model recommendations right now.",
+            "Could not load model recommendations right now.",
           suggestion: "Please try again in a few moments.",
         },
       },

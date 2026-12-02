@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ArrowRight,
   Check,
@@ -13,11 +13,12 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
-import type {
-  CompatibilityReport,
-  HardwareCheckInput,
-  KvCachePrecision,
-  ReserveMode,
+import {
+  resolveCompatibleBackends,
+  type CompatibilityReport,
+  type HardwareCheckInput,
+  type KvCachePrecision,
+  type ReserveMode,
 } from "@/lib/analyzer/compatibility-engine";
 import {
   findDevicePreset,
@@ -357,7 +358,11 @@ const BACKEND_PLAIN_GUIDE: Record<InferenceBackendId, { name: string; desc: stri
   },
   transformers: {
     name: "Transformers",
-    desc: "Standard Python library from Hugging Face for testing or research.",
+    desc: "Standard Python library for running safetensors, vision, and custom architectures.",
+  },
+  diffusers: {
+    name: "Diffusers",
+    desc: "Standard Python library for image and video diffusion pipelines.",
   },
   "faster-whisper": {
     name: "faster-whisper",
@@ -452,6 +457,23 @@ export function HardwareSelector({
   const [copiedStorageEnv, setCopiedStorageEnv] = useState<boolean>(false);
   const [showAllVariants, setShowAllVariants] = useState<boolean>(false);
   const sectionRef = useRef<HTMLElement | null>(null);
+
+  const resolvedBackends = useMemo(
+    () =>
+      activePreset
+        ? resolveCompatibleBackends(meta, workloadFamily, activePreset)
+        : null,
+    [meta, workloadFamily, activePreset]
+  );
+
+  // Keep selected backend strictly within the model × device compatible set
+  useEffect(() => {
+    if (!resolvedBackends || resolvedBackends.compatible.length === 0) return;
+    if (!resolvedBackends.compatible.includes(backend)) {
+      setBackend(resolvedBackends.defaultBackend);
+      setSelectedVariantId("");
+    }
+  }, [resolvedBackends, backend]);
 
   const scrollToSectionTop = () => {
     if (typeof window === "undefined") return;
@@ -568,7 +590,9 @@ export function HardwareSelector({
     if (first) {
       setPresetId(first.id);
       setInstalledGiB(first.defaultMemoryGiB);
-      setBackend(first.defaultBackend);
+      setBackend(
+        resolveCompatibleBackends(meta, workloadFamily, first).defaultBackend
+      );
       setUseCustomInstalled(false);
       setCustomInstalled("");
       setGpuCount(1);
@@ -603,7 +627,9 @@ export function HardwareSelector({
           ? hint.approximateRamGb
           : matchedPreset.defaultMemoryGiB;
       setInstalledGiB(nextMem);
-      setBackend(matchedPreset.defaultBackend);
+      setBackend(
+        resolveCompatibleBackends(meta, workloadFamily, matchedPreset).defaultBackend
+      );
       setUseCustomInstalled(false);
       setCustomInstalled("");
       setGpuCount(1);
@@ -633,7 +659,9 @@ export function HardwareSelector({
     if (laptopDefault) {
       setPresetId(laptopDefault.id);
       setInstalledGiB(laptopDefault.defaultMemoryGiB);
-      setBackend(laptopDefault.defaultBackend);
+      setBackend(
+        resolveCompatibleBackends(meta, workloadFamily, laptopDefault).defaultBackend
+      );
       setUseCustomInstalled(false);
       setCustomInstalled("");
       setGpuCount(1);
@@ -646,7 +674,9 @@ export function HardwareSelector({
     const found = platformPresets.find((p) => p.id === id);
     if (found) {
       setInstalledGiB(found.defaultMemoryGiB);
-      setBackend(found.defaultBackend);
+      setBackend(
+        resolveCompatibleBackends(meta, workloadFamily, found).defaultBackend
+      );
       setUseCustomInstalled(false);
       setCustomInstalled("");
       if (!found.supportsMultiGpu) setGpuCount(1);
@@ -1167,7 +1197,7 @@ export function HardwareSelector({
               </div>
             )}
 
-            {/* Inference Backend */}
+            {/* Inference Backend (filtered upfront to model × device compatible runtimes) */}
             <div className="space-y-2">
               <div className="flex items-center gap-1.5">
                 <label className="block text-sm font-semibold text-[var(--text-primary)]">
@@ -1176,44 +1206,72 @@ export function HardwareSelector({
                 <InfoTooltip label="Inference backend">
                   <div className="space-y-2">
                     <p>
-                      {pickedPlatform === "apple-silicon"
-                        ? "This is the software used to run AI models on your Mac. Choose the one you already use. Not sure? Here is a simple guide:"
-                        : "This is the software used to run AI models on your hardware. Choose the one you already use. Not sure? Here is a simple guide:"}
+                      Only runtimes compatible with both{" "}
+                      <span className="font-bold text-[var(--text-primary)]">
+                        {meta.modelName}
+                      </span>{" "}
+                      and your selected hardware are shown:
                     </p>
                     <ul className="space-y-1.5 text-[var(--text-secondary)]">
-                      {activePreset.supportedBackends.map((b) => {
-                        const info = BACKEND_PLAIN_GUIDE[b];
-                        return (
-                          <li key={b}>
-                            <span className="font-bold text-[var(--text-primary)]">
-                              {info.name}:
-                            </span>{" "}
-                            {info.desc}
-                          </li>
-                        );
-                      })}
+                      {(resolvedBackends?.compatible ?? activePreset.supportedBackends).map(
+                        (b) => {
+                          const info = BACKEND_PLAIN_GUIDE[b];
+                          return (
+                            <li key={b}>
+                              <span className="font-bold text-[var(--text-primary)]">
+                                {info.name}:
+                              </span>{" "}
+                              {info.desc}
+                            </li>
+                          );
+                        }
+                      )}
                     </ul>
+                    {resolvedBackends &&
+                      resolvedBackends.excludedDeviceBackends.length > 0 && (
+                        <p className="border-t border-[var(--border-subtle)] pt-2 text-[11px] text-[var(--text-muted)]">
+                          Hidden ({resolvedBackends.excludedDeviceBackends.map((e) => e.backend).join(", ")}): not supported by this model&apos;s architecture or weight format.
+                        </p>
+                      )}
                   </div>
                 </InfoTooltip>
               </div>
-              <div className="flex flex-wrap gap-1.5">
-                {activePreset.supportedBackends.map((b) => (
-                  <button
-                    key={b}
-                    type="button"
-                    onClick={() => {
-                      setBackend(b);
-                      setSelectedVariantId("");
-                    }}
-                    className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${backend === b
-                      ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
-                      : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-hover)] hover:text-[var(--text-primary)]"
-                      }`}
-                  >
-                    {b}
-                  </button>
-                ))}
-              </div>
+              {resolvedBackends?.noSupportedBackendOnDevice ? (
+                <p className="rounded-lg border border-[#f5b72a]/40 bg-[#f5b72a]/10 px-3 py-2 text-xs text-[#f5b72a]">
+                  {activePreset.name} does not support any runtime compatible with{" "}
+                  {meta.modelName} ({meta.nativeWeightFormat ?? "published format"}). Choose a desktop, Mac, or GPU preset.
+                </p>
+              ) : (
+                <>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(resolvedBackends?.compatible ?? activePreset.supportedBackends).map(
+                      (b) => (
+                        <button
+                          key={b}
+                          type="button"
+                          onClick={() => {
+                            setBackend(b);
+                            setSelectedVariantId("");
+                          }}
+                          className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${backend === b
+                            ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
+                            : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-hover)] hover:text-[var(--text-primary)]"
+                            }`}
+                        >
+                          {b}
+                        </button>
+                      )
+                    )}
+                  </div>
+                  {resolvedBackends &&
+                    resolvedBackends.excludedDeviceBackends.length > 0 && (
+                      <p className="text-[11px] text-[var(--text-muted)]">
+                        Showing only backends compatible with {meta.modelName}
+                        {meta.nativeWeightFormat ? ` (${meta.nativeWeightFormat})` : ""}.
+                      </p>
+                    )}
+                </>
+              )}
             </div>
 
             {/* Context Length (LLMs only) */}

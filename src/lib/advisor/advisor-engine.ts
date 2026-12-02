@@ -3,6 +3,7 @@ import type { InferenceBackendId } from "@/lib/analyzer/hardware-catalog";
 import { analyzeHardware } from "@/lib/analyzer/hardware-engine";
 import { extractHostedInference, fetchHfModelList } from "@/lib/analyzer/hf-client";
 import { analyzeLicense } from "@/lib/analyzer/license-engine";
+import { SharedTtlCache } from "@/lib/analyzer/server-cache";
 import { parseReadme } from "@/lib/analyzer/readme-parser";
 import { analyzeTaxonomy } from "@/lib/analyzer/taxonomy-engine";
 import type {
@@ -11,6 +12,7 @@ import type {
   ModelXRayReport,
   WorkloadFamily,
 } from "@/lib/analyzer/types";
+import { validateAdvisorSpec } from "./spec-validator";
 
 export type AdvisorTaskId = "chat" | "coding" | "speech" | "embeddings" | "image";
 export type AdvisorDeploymentMode = "local-offline" | "private-cloud" | "hosted-api";
@@ -20,6 +22,8 @@ export type AdvisorPriority = "balanced" | "speed" | "quality" | "low-cost";
 
 export interface AdvisorRequest {
   readonly task: AdvisorTaskId;
+  /** Optional compatible secondary task (currently only Chat + Coding hybrid). */
+  readonly secondaryTasks?: readonly AdvisorTaskId[];
   readonly useCase?: string;
   readonly notes?: string;
   readonly deploymentMode: AdvisorDeploymentMode;
@@ -28,6 +32,11 @@ export interface AdvisorRequest {
   readonly vramGb?: number | null;
   readonly dataSensitivity: AdvisorDataSensitivity;
   readonly priority: AdvisorPriority;
+}
+
+export interface AdvisorTaskSuitability {
+  readonly task: string;
+  readonly fit: "ideal" | "capable";
 }
 
 export interface AdvisorPrivacyAssessment {
@@ -46,6 +55,7 @@ export interface AdvisorRecommendation {
   readonly filesUrl: string;
   readonly parameterDisplay: string;
   readonly taskLabel: string;
+  readonly taskSuitability?: readonly AdvisorTaskSuitability[];
   readonly whySelected: string;
   readonly hardwareSummary: string;
   readonly requiredMemoryGb: number | null;
@@ -71,6 +81,7 @@ export interface AdvisorRecommendation {
 export interface AdvisorResponse {
   readonly recommendations: readonly AdvisorRecommendation[];
   readonly appliedConstraints: readonly string[];
+  readonly validationWarnings?: readonly string[];
   readonly emptyReason: string | null;
 }
 
@@ -210,7 +221,7 @@ function mapComputeToHardwareSpec(req: AdvisorRequest): UserHardwareSpec {
     case "cloud-gpu":
       return {
         platformId: "workstation-cloud",
-        primaryMemoryGb: Math.max(16, req.vramGb ?? 24),
+        primaryMemoryGb: req.vramGb ?? 24,
         gpuCount: 1,
       };
   }
@@ -318,8 +329,10 @@ function detectFormatAndBackends(
     } else if (workload === "llm") {
       if (computeMode === "dedicated-gpu" || computeMode === "cloud-gpu") {
         backends.push("vllm", "transformers");
+      } else if (computeMode === "apple-silicon") {
+        backends.push("mlx", "llama.cpp", "transformers");
       } else {
-        backends.push("transformers");
+        backends.push("llama.cpp", "ollama", "transformers");
       }
     }
   }
@@ -338,12 +351,31 @@ export function evaluateAdvisorCandidates(
   const parsedNotes = parseNaturalLanguageNotes(req.useCase, req.notes);
   const effectiveDeployment: AdvisorDeploymentMode =
     parsedNotes.forceOffline && req.deploymentMode === "hosted-api"
-      ? "local-offline"
+      ? req.computeMode === "cloud-gpu"
+        ? "private-cloud"
+        : "local-offline"
       : req.deploymentMode;
 
   const hardwareSpec = mapComputeToHardwareSpec(req);
+  const computeConstraintLabel =
+    effectiveDeployment === "hosted-api"
+      ? "Remote Serverless API (no local GPU required)"
+      : req.computeMode === "cloud-gpu"
+        ? `Cloud GPU (${req.vramGb ?? 24} GB VRAM)`
+        : req.computeMode === "dedicated-gpu"
+          ? `Dedicated GPU (${req.vramGb ?? 8} GB VRAM / ${req.ramGb} GB RAM)`
+          : req.computeMode === "apple-silicon"
+            ? `Apple Silicon (${req.ramGb} GB Unified)`
+            : `CPU Only (${req.ramGb} GB RAM)`;
+
+  const isChatAndCodingHybrid =
+    (req.task === "chat" && (req.secondaryTasks ?? []).includes("coding")) ||
+    (req.task === "coding" && (req.secondaryTasks ?? []).includes("chat"));
+
   const appliedConstraints: string[] = [
-    `Task: ${taskCfg.label} (${taskCfg.pipelineTag})`,
+    isChatAndCodingHybrid
+      ? "Task: Chat + Coding Hybrid (text-generation)"
+      : `Task: ${taskCfg.label} (${taskCfg.pipelineTag})`,
     `Deployment: ${
       effectiveDeployment === "local-offline"
         ? "Local / Offline"
@@ -351,25 +383,26 @@ export function evaluateAdvisorCandidates(
           ? "Private Cloud"
           : "Hosted API"
     }`,
-    `Compute: ${req.computeMode} (${
-      req.computeMode === "dedicated-gpu" || req.computeMode === "cloud-gpu"
-        ? `${req.vramGb ?? 8} GB VRAM / ${req.ramGb} GB RAM`
-        : `${req.ramGb} GB RAM`
-    })`,
+    `Compute: ${computeConstraintLabel}`,
     `Data sensitivity: ${req.dataSensitivity}`,
     ...parsedNotes.notesDetected,
   ];
 
-  // Hard privacy rule: confidential data cannot be sent to unvetted public hosted APIs
-  if (
-    req.dataSensitivity === "confidential" &&
-    effectiveDeployment === "hosted-api"
-  ) {
+  // Strict cross-field specification validation (blocks impossible / contradictory combos)
+  const validation = validateAdvisorSpec({
+    task: req.task,
+    computeMode: req.computeMode,
+    ramGb: req.ramGb,
+    vramGb: req.vramGb,
+    deploymentMode: effectiveDeployment,
+    dataSensitivity: req.dataSensitivity,
+  });
+  if (!validation.valid) {
     return {
       recommendations: [],
       appliedConstraints,
-      emptyReason:
-        "Confidential data should not be sent to public hosted inference APIs. Switch deployment to Local / Offline or Private Cloud to view verified self-hosted models.",
+      validationWarnings: validation.warnings,
+      emptyReason: validation.errors[0]!,
     };
   }
 
@@ -431,12 +464,13 @@ export function evaluateAdvisorCandidates(
       continue;
     }
 
-    // For coding, require coding specialization or coder identifier
-    if (req.task === "coding") {
-      const isCoder =
-        report.taxonomy.specializations.includes("Code Generation & Debugging") ||
-        /coder|code|starcoder|codellama|deepseek-coder/i.test(meta.id);
-      if (!isCoder) continue;
+    // Detect coding specialization (required for coding-only; scored & tagged for Chat+Coding hybrid)
+    const isCoder =
+      report.taxonomy.specializations.includes("Code Generation & Debugging") ||
+      /coder|code|starcoder|codellama|deepseek-coder/i.test(meta.id);
+
+    if (req.task === "coding" && !isChatAndCodingHybrid && !isCoder) {
+      continue;
     }
 
     // 4. Deployment & Privacy Gate
@@ -546,10 +580,10 @@ export function evaluateAdvisorCandidates(
 
     // Build honest, separate Privacy Assessment (zero fabricated security scores)
     const unknownOrUnverified: string[] = [
-      "Training dataset audit and data-retention guarantees are not verified via Hub metadata.",
+      "Training dataset audit and data-retention guarantees are not verified via public model metadata.",
     ];
     if (report.license.status === "unknown") {
-      unknownOrUnverified.push("Licence terms were not declared in Hugging Face metadata.");
+      unknownOrUnverified.push("License terms were not declared in the model metadata.");
     }
     if (!meta.cardData?.["model-index"]) {
       unknownOrUnverified.push("No structured benchmark table in model card metadata.");
@@ -593,6 +627,24 @@ export function evaluateAdvisorCandidates(
         ? `Selected as a proven ${report.hardware.parameterDisplay} ${taskCfg.label.toLowerCase()} from ${report.author} with active serverless API availability and ${report.license.badgeText.toLowerCase()} terms.`
         : `Selected for ${req.priority === "speed" ? "low-latency throughput" : req.priority === "quality" ? "maximum capability within budget" : "balanced capability and memory headroom"}: fits in ~${requiredMemoryGb} GB (${usableMemoryGb} GB budget) with verified ${backends.join(", ")} support.`;
 
+    const taskSuitability: readonly AdvisorTaskSuitability[] | undefined =
+      isChatAndCodingHybrid
+        ? isCoder
+          ? [
+              { task: "Coding & Debug", fit: "ideal" },
+              { task: "Chat & Assistant", fit: "capable" },
+            ]
+          : [
+              { task: "Chat & Assistant", fit: "ideal" },
+              { task: "Coding & Debug", fit: "capable" },
+            ]
+        : undefined;
+
+    if (isChatAndCodingHybrid && isCoder) {
+      // Coding-tuned instruct models handle both coding & general chat strongly
+      score += 6;
+    }
+
     scored.push({
       repoId: report.repoId,
       modelName: report.modelName,
@@ -601,6 +653,7 @@ export function evaluateAdvisorCandidates(
       filesUrl: `${report.hubUrl}/tree/main`,
       parameterDisplay: report.hardware.parameterDisplay,
       taskLabel: report.taxonomy.taskLabel,
+      taskSuitability,
       whySelected,
       hardwareSummary,
       requiredMemoryGb,
@@ -647,6 +700,7 @@ export function evaluateAdvisorCandidates(
   return {
     recommendations: picked,
     appliedConstraints,
+    validationWarnings: validation.warnings,
     emptyReason:
       picked.length === 0
         ? "No verified compatible models matched your exact task, hardware memory, and privacy constraints. Try increasing available memory, adjusting compute mode, or relaxing deployment constraints."
@@ -654,52 +708,89 @@ export function evaluateAdvisorCandidates(
   };
 }
 
+const ADVISOR_RESULT_CACHE = new SharedTtlCache<AdvisorResponse>(
+  "advisor-results",
+  200
+);
+const ADVISOR_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+
+function buildAdvisorCacheKey(req: AdvisorRequest): string {
+  return JSON.stringify([
+    req.task,
+    [...(req.secondaryTasks ?? [])].sort(),
+    req.deploymentMode,
+    req.computeMode,
+    req.ramGb,
+    req.vramGb ?? null,
+    req.dataSensitivity,
+    req.priority,
+    (req.useCase ?? "").trim().toLowerCase(),
+    (req.notes ?? "").trim().toLowerCase(),
+  ]);
+}
+
 /**
  * Queries Hugging Face Hub API using existing cached `fetchHfModelList` and runs
- * deterministic filtering and ranking.
+ * deterministic filtering and ranking, with process-wide TTL caching + in-flight
+ * request coalescing to minimize upstream API hits.
  */
 export async function runModelAdvisor(
   req: AdvisorRequest
 ): Promise<AdvisorResponse> {
-  const taskCfg = TASK_CONFIGS[req.task];
-  const preferGguf =
-    req.computeMode === "cpu-only" &&
-    (req.task === "chat" || req.task === "coding");
-  const preferMlx = req.computeMode === "apple-silicon";
+  // Short-circuit invalid specifications before issuing any upstream network requests.
+  const precheck = validateAdvisorSpec(req);
+  if (!precheck.valid) {
+    return evaluateAdvisorCandidates([], req);
+  }
 
-  const extraSearch = preferGguf
-    ? "gguf"
-    : preferMlx
-      ? "mlx"
-      : taskCfg.searchHint;
+  const cacheKey = buildAdvisorCacheKey(req);
+  return ADVISOR_RESULT_CACHE.getOrLoad(
+    cacheKey,
+    ADVISOR_CACHE_TTL_MS,
+    async () => {
+      const taskCfg = TASK_CONFIGS[req.task];
+      const isRemoteApi = req.deploymentMode === "hosted-api";
+      const preferGguf =
+        !isRemoteApi &&
+        req.computeMode === "cpu-only" &&
+        (req.task === "chat" || req.task === "coding");
+      const preferMlx = !isRemoteApi && req.computeMode === "apple-silicon";
 
-  const [likedPool, trendingPool, targetedPool] = await Promise.all([
-    fetchHfModelList({
-      sort: "likes",
-      pipelineTag: taskCfg.pipelineTag,
-      limit: 40,
-    }),
-    fetchHfModelList({
-      sort: "trendingScore",
-      pipelineTag: taskCfg.pipelineTag,
-      limit: 30,
-    }),
-    extraSearch
-      ? fetchHfModelList({
-          sort: "downloads",
+      const extraSearch = preferGguf
+        ? "gguf"
+        : preferMlx
+          ? "mlx"
+          : taskCfg.searchHint;
+
+      const [likedPool, trendingPool, targetedPool] = await Promise.all([
+        fetchHfModelList({
+          sort: "likes",
           pipelineTag: taskCfg.pipelineTag,
-          search: extraSearch,
-          limit: 35,
-        })
-      : fetchHfModelList({
-          sort: "downloads",
+          limit: 40,
+        }),
+        fetchHfModelList({
+          sort: "trendingScore",
           pipelineTag: taskCfg.pipelineTag,
           limit: 30,
         }),
-  ]);
+        extraSearch
+          ? fetchHfModelList({
+              sort: "downloads",
+              pipelineTag: taskCfg.pipelineTag,
+              search: extraSearch,
+              limit: 35,
+            })
+          : fetchHfModelList({
+              sort: "downloads",
+              pipelineTag: taskCfg.pipelineTag,
+              limit: 30,
+            }),
+      ]);
 
-  return evaluateAdvisorCandidates(
-    [...targetedPool, ...likedPool, ...trendingPool],
-    req
+      return evaluateAdvisorCandidates(
+        [...targetedPool, ...likedPool, ...trendingPool],
+        req
+      );
+    }
   );
 }

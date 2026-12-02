@@ -27,6 +27,7 @@ import {
   type AiUnderstandingStatus,
 } from "./ReportDashboard";
 import { SearchBar } from "./SearchBar";
+import { ShortlistDock } from "./ShortlistDock";
 import { ThemeToggle } from "./ThemeToggle";
 
 interface ErrorPayload {
@@ -646,6 +647,7 @@ export function ModelXRayApp() {
           )}
         </div>
       </main>
+      <ShortlistDock hardwareInput={hardwareInput} />
     </div>
   );
 }

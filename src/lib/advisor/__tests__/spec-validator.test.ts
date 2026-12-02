@@ -1,0 +1,488 @@
+import { describe, expect, it } from "vitest";
+import {
+  evaluateAdvisorCandidates,
+  type AdvisorComputeMode,
+  type AdvisorDataSensitivity,
+  type AdvisorDeploymentMode,
+  type AdvisorTaskId,
+} from "../advisor-engine";
+import {
+  APPLE_UNIFIED_RAM_OPTIONS,
+  CLOUD_GPU_VRAM_OPTIONS,
+  CPU_RAM_OPTIONS,
+  DEDICATED_GPU_VRAM_OPTIONS,
+  reconcileAdvisorState,
+  validateAdvisorSpec,
+} from "../spec-validator";
+import type { HfModelApiResponse } from "@/lib/analyzer/types";
+
+const ALL_TASKS: readonly AdvisorTaskId[] = [
+  "chat",
+  "coding",
+  "speech",
+  "embeddings",
+  "image",
+];
+
+const ALL_COMPUTE: readonly AdvisorComputeMode[] = [
+  "cpu-only",
+  "apple-silicon",
+  "dedicated-gpu",
+  "cloud-gpu",
+];
+
+const ALL_DEPLOYMENTS: readonly AdvisorDeploymentMode[] = [
+  "local-offline",
+  "private-cloud",
+  "hosted-api",
+];
+
+const ALL_SENSITIVITIES: readonly AdvisorDataSensitivity[] = [
+  "public",
+  "internal",
+  "confidential",
+];
+
+function defaultMemoryFor(computeMode: AdvisorComputeMode): {
+  ramGb: number;
+  vramGb: number | null;
+} {
+  switch (computeMode) {
+    case "cpu-only":
+      return { ramGb: 16, vramGb: null };
+    case "apple-silicon":
+      return { ramGb: 24, vramGb: null };
+    case "dedicated-gpu":
+      return { ramGb: 32, vramGb: 12 };
+    case "cloud-gpu":
+      return { ramGb: 64, vramGb: 24 };
+  }
+}
+
+describe("Advisor Compatibility Matrix (180-cell Cartesian audit)", () => {
+  it("validates every combination of task × compute × deployment × sensitivity deterministically", () => {
+    let validCount = 0;
+    let invalidCount = 0;
+
+    for (const task of ALL_TASKS) {
+      for (const computeMode of ALL_COMPUTE) {
+        for (const deploymentMode of ALL_DEPLOYMENTS) {
+          for (const dataSensitivity of ALL_SENSITIVITIES) {
+            const { ramGb, vramGb } = defaultMemoryFor(computeMode);
+            const result = validateAdvisorSpec({
+              task,
+              computeMode,
+              ramGb,
+              vramGb,
+              deploymentMode,
+              dataSensitivity,
+            });
+
+            const expectedInvalid =
+              (dataSensitivity === "confidential" &&
+                deploymentMode === "hosted-api") ||
+              (deploymentMode !== "hosted-api" &&
+                computeMode === "cloud-gpu" &&
+                deploymentMode === "local-offline") ||
+              (deploymentMode !== "hosted-api" &&
+                computeMode === "apple-silicon" &&
+                deploymentMode === "private-cloud") ||
+              (deploymentMode !== "hosted-api" &&
+                task === "image" &&
+                computeMode === "cpu-only");
+
+            expect(
+              result.valid,
+              `Mismatch for ${task} | ${computeMode} | ${deploymentMode} | ${dataSensitivity}`
+            ).toBe(!expectedInvalid);
+
+            if (expectedInvalid) {
+              expect(result.errors.length).toBeGreaterThan(0);
+              invalidCount++;
+            } else {
+              expect(result.errors).toHaveLength(0);
+              validCount++;
+            }
+          }
+        }
+      }
+    }
+
+    // 5 * 4 * 3 * 3 = 180 total combinations
+    expect(validCount + invalidCount).toBe(180);
+    expect(invalidCount).toBeGreaterThan(0);
+    expect(validCount).toBeGreaterThan(0);
+  });
+});
+
+describe("Hardware & Memory Realism Validation", () => {
+  it("rejects unrealistic Cloud GPU VRAM tiers (< 15 GB, e.g. 8 GB)", () => {
+    for (const badVram of [4, 6, 8, 12]) {
+      const res = validateAdvisorSpec({
+        task: "chat",
+        computeMode: "cloud-gpu",
+        ramGb: 16,
+        vramGb: badVram,
+        deploymentMode: "private-cloud",
+        dataSensitivity: "internal",
+      });
+      expect(res.valid).toBe(false);
+      expect(res.errors[0]).toMatch(/15 GB/i);
+    }
+
+    for (const opt of CLOUD_GPU_VRAM_OPTIONS) {
+      const res = validateAdvisorSpec({
+        task: "chat",
+        computeMode: "cloud-gpu",
+        ramGb: 16,
+        vramGb: opt.value,
+        deploymentMode: "private-cloud",
+        dataSensitivity: "internal",
+      });
+      expect(res.valid).toBe(true);
+    }
+  });
+
+  it("rejects datacenter-only VRAM (> 32 GB) on consumer Dedicated GPU", () => {
+    for (const badVram of [2, 48, 80, 141]) {
+      const res = validateAdvisorSpec({
+        task: "chat",
+        computeMode: "dedicated-gpu",
+        ramGb: 32,
+        vramGb: badVram,
+        deploymentMode: "local-offline",
+        dataSensitivity: "internal",
+      });
+      expect(res.valid).toBe(false);
+      expect(res.errors[0]).toMatch(/4 GB to 32 GB/i);
+    }
+
+    for (const opt of DEDICATED_GPU_VRAM_OPTIONS) {
+      const res = validateAdvisorSpec({
+        task: "chat",
+        computeMode: "dedicated-gpu",
+        ramGb: 32,
+        vramGb: opt.value,
+        deploymentMode: "local-offline",
+        dataSensitivity: "internal",
+      });
+      expect(res.valid).toBe(true);
+    }
+  });
+
+  it("warns when Dedicated GPU VRAM >= 16 GB is paired with < 16 GB System RAM", () => {
+    const res = validateAdvisorSpec({
+      task: "chat",
+      computeMode: "dedicated-gpu",
+      ramGb: 8,
+      vramGb: 24,
+      deploymentMode: "local-offline",
+      dataSensitivity: "internal",
+    });
+    expect(res.valid).toBe(true);
+    expect(res.warnings.some((w) => /System RAM.*smaller than GPU VRAM/i.test(w))).toBe(true);
+  });
+
+  it("warns when Image Generation is paired with < 8 GB Dedicated GPU VRAM", () => {
+    const res = validateAdvisorSpec({
+      task: "image",
+      computeMode: "dedicated-gpu",
+      ramGb: 16,
+      vramGb: 6,
+      deploymentMode: "local-offline",
+      dataSensitivity: "public",
+    });
+    expect(res.valid).toBe(true);
+    expect(res.warnings.some((w) => /Under 8 GB VRAM/i.test(w))).toBe(true);
+  });
+
+  it("offers accurate Apple Silicon unified memory tiers (no nonexistent 12 GB tier)", () => {
+    const values = APPLE_UNIFIED_RAM_OPTIONS.map((o) => o.value);
+    expect(values).not.toContain(12);
+    expect(values).toContain(18);
+    expect(values).toContain(36);
+    expect(values).toContain(48);
+    expect(CPU_RAM_OPTIONS.map((o) => o.value)).not.toContain(12);
+  });
+});
+
+describe("reconcileAdvisorState (UI conflict auto-resolution)", () => {
+  const baseState = {
+    task: "chat" as AdvisorTaskId,
+    computeMode: "cpu-only" as AdvisorComputeMode,
+    ramGb: 16,
+    vramGb: 8,
+    deploymentMode: "local-offline" as AdvisorDeploymentMode,
+    dataSensitivity: "internal" as AdvisorDataSensitivity,
+  };
+
+  it("auto-switches Local/Offline -> Private Cloud and snaps 8 GB -> 24 GB when selecting Cloud GPU", () => {
+    const next = reconcileAdvisorState(baseState, { computeMode: "cloud-gpu" });
+    expect(next.deploymentMode).toBe("private-cloud");
+    expect(next.vramGb).toBe(24);
+    expect(next.adjustmentNote).toMatch(/Private Cloud/i);
+    expect(next.adjustmentNote).toMatch(/24 GB/i);
+    expect(validateAdvisorSpec(next).valid).toBe(true);
+  });
+
+  it("auto-switches Cloud GPU -> Dedicated GPU when user selects Local / Offline", () => {
+    const cloudState = reconcileAdvisorState(baseState, {
+      computeMode: "cloud-gpu",
+    });
+    const next = reconcileAdvisorState(cloudState, {
+      deploymentMode: "local-offline",
+    });
+    expect(next.computeMode).toBe("dedicated-gpu");
+    expect(next.deploymentMode).toBe("local-offline");
+    expect(next.adjustmentNote).toMatch(/Dedicated GPU/i);
+    expect(validateAdvisorSpec(next).valid).toBe(true);
+  });
+
+  it("auto-switches Apple Silicon -> Cloud GPU when user selects Private Cloud", () => {
+    const macState = {
+      ...baseState,
+      computeMode: "apple-silicon" as AdvisorComputeMode,
+      ramGb: 24,
+    };
+    const next = reconcileAdvisorState(macState, {
+      deploymentMode: "private-cloud",
+    });
+    expect(next.computeMode).toBe("cloud-gpu");
+    expect(next.vramGb).toBeGreaterThanOrEqual(15);
+    expect(next.adjustmentNote).toMatch(/Cloud GPU/i);
+    expect(validateAdvisorSpec(next).valid).toBe(true);
+  });
+
+  it("auto-switches Hosted API -> Local/Offline or Private Cloud when Confidential is chosen", () => {
+    const hostedLocal = {
+      ...baseState,
+      deploymentMode: "hosted-api" as AdvisorDeploymentMode,
+    };
+    const nextLocal = reconcileAdvisorState(hostedLocal, {
+      dataSensitivity: "confidential",
+    });
+    expect(nextLocal.deploymentMode).toBe("local-offline");
+    expect(nextLocal.adjustmentNote).toMatch(/Confidential/i);
+    expect(validateAdvisorSpec(nextLocal).valid).toBe(true);
+
+    const hostedCloud = {
+      ...baseState,
+      computeMode: "cloud-gpu" as AdvisorComputeMode,
+      vramGb: 24,
+      deploymentMode: "hosted-api" as AdvisorDeploymentMode,
+    };
+    const nextCloud = reconcileAdvisorState(hostedCloud, {
+      dataSensitivity: "confidential",
+    });
+    expect(nextCloud.deploymentMode).toBe("private-cloud");
+    expect(validateAdvisorSpec(nextCloud).valid).toBe(true);
+  });
+
+  it("auto-switches CPU-only -> Dedicated GPU when selecting Image Generation locally", () => {
+    const next = reconcileAdvisorState(baseState, { task: "image" });
+    expect(next.computeMode).toBe("dedicated-gpu");
+    expect(next.vramGb).toBeGreaterThanOrEqual(8);
+    expect(next.adjustmentNote).toMatch(/Dedicated GPU/i);
+    expect(validateAdvisorSpec(next).valid).toBe(true);
+  });
+});
+
+describe("End-to-End Engine Edge Cases & Spec Verification", () => {
+  const realFixtures: HfModelApiResponse[] = [
+    {
+      id: "Qwen/Qwen2.5-7B-Instruct",
+      author: "Qwen",
+      pipeline_tag: "text-generation",
+      tags: ["conversational", "instruct", "safetensors"],
+      downloads: 2_500_000,
+      likes: 1800,
+      safetensors: { total: 7_600_000_000 },
+      cardData: { license: "apache-2.0" },
+      createdAt: "2025-01-10T00:00:00.000Z",
+    },
+    {
+      id: "meta-llama/Llama-3.2-3B-Instruct",
+      author: "meta-llama",
+      pipeline_tag: "text-generation",
+      tags: ["conversational", "instruct", "safetensors"],
+      downloads: 1_900_000,
+      likes: 1400,
+      safetensors: { total: 3_210_000_000 },
+      cardData: { license: "cc-by-nc-4.0" },
+      createdAt: "2024-11-01T00:00:00.000Z",
+    },
+    {
+      id: "mystery/Unverified-Model-X",
+      author: "mystery",
+      pipeline_tag: "text-generation",
+      tags: ["conversational"],
+      downloads: 500_000,
+      likes: 200,
+      // Intentionally missing safetensors parameter count
+      cardData: { license: "mit" },
+      createdAt: "2025-02-01T00:00:00.000Z",
+    },
+    {
+      id: "stabilityai/sdxl-turbo",
+      author: "stabilityai",
+      pipeline_tag: "text-to-image",
+      tags: ["diffusers", "safetensors"],
+      library_name: "diffusers",
+      inference: "warm",
+      downloads: 2_500_000,
+      likes: 2100,
+      safetensors: { total: 2_600_000_000 },
+      cardData: { license: "apache-2.0" },
+      createdAt: "2024-09-01T00:00:00.000Z",
+    },
+  ];
+
+  it("refuses Cloud GPU + Local/Offline at the engine level", () => {
+    const res = evaluateAdvisorCandidates(realFixtures, {
+      task: "chat",
+      computeMode: "cloud-gpu",
+      ramGb: 16,
+      vramGb: 24,
+      deploymentMode: "local-offline",
+      dataSensitivity: "internal",
+      priority: "balanced",
+    });
+    expect(res.recommendations).toHaveLength(0);
+    expect(res.emptyReason).toMatch(/Cloud GPUs/i);
+  });
+
+  it("refuses Cloud GPU + 8 GB VRAM without silently inflating to 16 GB", () => {
+    const res = evaluateAdvisorCandidates(realFixtures, {
+      task: "chat",
+      computeMode: "cloud-gpu",
+      ramGb: 16,
+      vramGb: 8,
+      deploymentMode: "private-cloud",
+      dataSensitivity: "internal",
+      priority: "balanced",
+    });
+    expect(res.recommendations).toHaveLength(0);
+    expect(res.emptyReason).toMatch(/15 GB/i);
+  });
+
+  it("refuses Image Generation + CPU Only locally, but permits it on Hosted API", () => {
+    const localImg = evaluateAdvisorCandidates(realFixtures, {
+      task: "image",
+      computeMode: "cpu-only",
+      ramGb: 32,
+      vramGb: null,
+      deploymentMode: "local-offline",
+      dataSensitivity: "public",
+      priority: "balanced",
+    });
+    expect(localImg.recommendations).toHaveLength(0);
+    expect(localImg.emptyReason).toMatch(/image diffusion/i);
+
+    const hostedImg = evaluateAdvisorCandidates(realFixtures, {
+      task: "image",
+      computeMode: "cpu-only",
+      ramGb: 16,
+      vramGb: null,
+      deploymentMode: "hosted-api",
+      dataSensitivity: "public",
+      priority: "balanced",
+    });
+    expect(hostedImg.recommendations.length).toBeGreaterThan(0);
+    expect(hostedImg.recommendations[0]?.repoId).toBe("stabilityai/sdxl-turbo");
+  });
+
+  it("resolves offline/air-gapped notes on Cloud GPU to Private Cloud instead of impossible Local/Offline", () => {
+    const res = evaluateAdvisorCandidates(realFixtures, {
+      task: "chat",
+      notes: "air-gapped HIPAA compliance",
+      computeMode: "cloud-gpu",
+      ramGb: 64,
+      vramGb: 24,
+      deploymentMode: "hosted-api",
+      dataSensitivity: "internal",
+      priority: "balanced",
+    });
+    expect(res.recommendations.length).toBeGreaterThan(0);
+    expect(res.recommendations[0]?.deploymentMethod).toBe(
+      "Private Cloud Self-Hosted"
+    );
+  });
+
+  it("excludes models with unverified/missing parameter counts and filters non-commercial licenses when required", () => {
+    const res = evaluateAdvisorCandidates(realFixtures, {
+      task: "chat",
+      notes: "commercial SaaS product",
+      computeMode: "apple-silicon",
+      ramGb: 16,
+      vramGb: null,
+      deploymentMode: "local-offline",
+      dataSensitivity: "internal",
+      priority: "balanced",
+    });
+
+    const ids = res.recommendations.map((r) => r.repoId);
+    expect(ids).toContain("Qwen/Qwen2.5-7B-Instruct");
+    expect(ids).not.toContain("mystery/Unverified-Model-X");
+    expect(ids).not.toContain("meta-llama/Llama-3.2-3B-Instruct");
+    expect(res.recommendations[0]?.compatibleBackends).toContain("mlx");
+  });
+
+  it("propagates soft validationWarnings (e.g. host RAM < GPU VRAM) alongside valid matches", () => {
+    const res = evaluateAdvisorCandidates(realFixtures, {
+      task: "chat",
+      computeMode: "dedicated-gpu",
+      ramGb: 8,
+      vramGb: 24,
+      deploymentMode: "local-offline",
+      dataSensitivity: "public",
+      priority: "balanced",
+    });
+    expect(res.recommendations.length).toBeGreaterThan(0);
+    expect(res.validationWarnings?.length).toBeGreaterThan(0);
+    expect(res.validationWarnings?.[0]).toMatch(/System RAM/i);
+  });
+
+  it("supports Chat + Coding hybrid mode with explicit Ideal vs Capable taskSuitability tags", () => {
+    const hybridFixtures: HfModelApiResponse[] = [
+      ...realFixtures,
+      {
+        id: "Qwen/Qwen2.5-Coder-7B-Instruct",
+        author: "Qwen",
+        pipeline_tag: "text-generation",
+        tags: ["conversational", "instruct", "code", "safetensors"],
+        downloads: 2_000_000,
+        likes: 1500,
+        safetensors: { total: 7_600_000_000 },
+        cardData: { license: "apache-2.0" },
+        createdAt: "2025-01-15T00:00:00.000Z",
+      },
+    ];
+
+    const res = evaluateAdvisorCandidates(hybridFixtures, {
+      task: "chat",
+      secondaryTasks: ["coding"],
+      computeMode: "dedicated-gpu",
+      ramGb: 32,
+      vramGb: 24,
+      deploymentMode: "local-offline",
+      dataSensitivity: "internal",
+      priority: "balanced",
+    });
+
+    expect(res.appliedConstraints[0]).toMatch(/Chat \+ Coding Hybrid/i);
+    const coder = res.recommendations.find(
+      (r) => r.repoId === "Qwen/Qwen2.5-Coder-7B-Instruct"
+    );
+    const general = res.recommendations.find(
+      (r) => r.repoId === "Qwen/Qwen2.5-7B-Instruct"
+    );
+    expect(coder?.taskSuitability).toEqual([
+      { task: "Coding & Debug", fit: "ideal" },
+      { task: "Chat & Assistant", fit: "capable" },
+    ]);
+    expect(general?.taskSuitability).toEqual([
+      { task: "Chat & Assistant", fit: "ideal" },
+      { task: "Coding & Debug", fit: "capable" },
+    ]);
+  });
+});

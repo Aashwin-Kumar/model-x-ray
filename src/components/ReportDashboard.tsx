@@ -19,6 +19,7 @@ import {
   Lock,
   MessageSquare,
   Mic,
+  Plus,
   RefreshCw,
   Scale,
   Search,
@@ -42,6 +43,7 @@ import {
 } from "@/lib/analyzer/benchmark-formatter";
 import {
   evaluateHardwareCompatibility,
+  normalizeHardwareInputForModel,
   type HardwareCheckInput,
 } from "@/lib/analyzer/compatibility-engine";
 import {
@@ -59,6 +61,14 @@ import type {
 } from "@/lib/analyzer/types";
 import { bytesToGiB } from "@/lib/analyzer/units";
 import { resolveModelOrigin } from "@/lib/origin-engine";
+import {
+  getShortlist,
+  isShortlisted,
+  MAX_SHORTLIST_ITEMS,
+  reportToShortlistEntry,
+  subscribeShortlist,
+  toggleShortlist,
+} from "@/lib/shortlist-store";
 import { HardwareSelector } from "./HardwareSelector";
 import { ModelCompareModal } from "./ModelCompareModal";
 
@@ -114,9 +124,9 @@ function getLicenseBadgeClasses(status: LicenseStatus): {
   }
 }
 
-function formatHeroFootprint(
+function formatHeroFootprintParts(
   hardware: ModelXRayReport["hardware"]
-): string | null {
+): { primary: string; secondary: string | null } | null {
   const mem = hardware.memory;
   if (!mem) return null;
 
@@ -131,10 +141,16 @@ function formatHeroFootprint(
     mem.relevantOptions.some((o) => o.id === "int4");
 
   if (hasInt4Option && mem.int4Gb > 0) {
-    return `~${fmtGb(mem.fp16Gb)} GB (${fullPrecisionLabel}) · ~${fmtGb(mem.int4Gb)} GB (Q4)`;
+    return {
+      primary: `~${fmtGb(mem.int4Gb)} GB Q4`,
+      secondary: `~${fmtGb(mem.fp16Gb)} GB ${fullPrecisionLabel}`,
+    };
   }
 
-  return `~${fmtGb(mem.fp16Gb)} GB (${fullPrecisionLabel})`;
+  return {
+    primary: `~${fmtGb(mem.fp16Gb)} GB ${fullPrecisionLabel}`,
+    secondary: null,
+  };
 }
 
 function formatCompact(value: number): string {
@@ -302,6 +318,19 @@ export function ReportDashboard({
   const [isAiExpanded, setIsAiExpanded] = useState(false);
   const [compareAlternative, setCompareAlternative] =
     useState<RecommendedAlternative | null>(null);
+  const [inShortlist, setInShortlist] = useState(false);
+  const [shortlistCount, setShortlistCount] = useState(0);
+
+  // Sync O(1) shortlist membership state across components/tabs
+  useEffect(() => {
+    const sync = () => {
+      const list = getShortlist();
+      setShortlistCount(list.length);
+      setInShortlist(isShortlisted(report.repoId));
+    };
+    sync();
+    return subscribeShortlist(sync);
+  }, [report.repoId]);
 
   // Reset selected install snippet, compare modal, and AI dropdown state when switching models
   useEffect(() => {
@@ -349,17 +378,29 @@ export function ReportDashboard({
     [report]
   );
 
-  const compatibility = useMemo(
+  const effectiveHardwareInput = useMemo(
     () =>
       hardwareInput
+        ? normalizeHardwareInputForModel(
+            verifiedMeta,
+            report.hardware.workloadFamily,
+            hardwareInput
+          )
+        : null,
+    [verifiedMeta, report.hardware.workloadFamily, hardwareInput]
+  );
+
+  const compatibility = useMemo(
+    () =>
+      effectiveHardwareInput
         ? evaluateHardwareCompatibility(
             verifiedMeta,
             report.hardware.workloadFamily,
-            hardwareInput,
+            effectiveHardwareInput,
             report.gated
           )
         : null,
-    [verifiedMeta, report.hardware.workloadFamily, hardwareInput, report.gated]
+    [verifiedMeta, report.hardware.workloadFamily, effectiveHardwareInput, report.gated]
   );
 
   // Fetch smart hardware-matched alternatives when the checked system is incompatible or limited
@@ -524,7 +565,7 @@ export function ReportDashboard({
   const licenseBadge = getLicenseBadgeClasses(report.license.status);
   const createdLabel = formatDate(report.createdAt);
   const updatedLabel = formatDate(report.lastModified);
-  const heroFootprint = formatHeroFootprint(report.hardware);
+  const heroFootprint = formatHeroFootprintParts(report.hardware);
   const originProfile = useMemo(
     () =>
       report.origin ??
@@ -541,49 +582,47 @@ export function ReportDashboard({
     <div className="space-y-6 sm:space-y-7">
       {/* 1. Model Identity, Compact License Card & Measured Hub Signals */}
       <header className="overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)]">
-        <div className="flex flex-col gap-4 p-5 sm:px-6 sm:py-5 lg:flex-row lg:items-end lg:justify-between">
-          <div className="min-w-0 flex-1 space-y-2">
-            <div className="flex flex-wrap items-center gap-2 text-sm text-[var(--text-secondary)]">
-              {report.authorAvatarUrl && (
-                <img
-                  src={report.authorAvatarUrl}
-                  alt={`${report.author} logo`}
-                  width={28}
-                  height={28}
-                  loading="lazy"
-                  className="h-7 w-7 shrink-0 rounded-md border border-[var(--border-subtle)] bg-white p-0.5 object-contain"
-                  onError={(e) => {
-                    e.currentTarget.style.display = "none";
-                  }}
-                />
-              )}
-              <span className="font-semibold text-[var(--text-primary)]">{report.author}</span>
-              {originProfile.displayBadge && (
-                <span
-                  title={
-                    originProfile.baseModelOrigin
-                      ? `Publisher Region: ${originProfile.displayBadge} · Base model origin: ${originProfile.baseModelOrigin.code} (${originProfile.baseModelOrigin.label})`
-                      : `Publisher Region: ${originProfile.displayBadge}`
-                  }
-                  className="font-tech inline-flex items-center gap-1.5 rounded-xs bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]"
-                >
-                  <span>{originProfile.displayBadge}</span>
-                  {originProfile.confidence === "verified_org" &&
-                    originProfile.baseModelOrigin && (
-                      <span className="text-[var(--text-muted)]">
-                        · Base: {originProfile.baseModelOrigin.code}
-                      </span>
-                    )}
-                </span>
-              )}
-              {report.taxonomy.baseModel &&
-                report.taxonomy.baseModel.toLowerCase() !==
-                  report.repoId.toLowerCase() && (
-                  <>
-                    <span aria-hidden="true" className="text-[var(--text-muted)]">
-                      ·
-                    </span>
-                    <span className="group relative inline-flex items-center text-xs font-medium text-[var(--text-secondary)]">
+        <div className="space-y-4 p-5 sm:px-6 sm:py-5">
+          {/* Layer 1: Publisher Identity, Model Name, Actions & Semantic Tags */}
+          <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+            <div className="min-w-0 flex-1 space-y-2.5">
+              <div className="flex flex-wrap items-center gap-2 text-sm text-[var(--text-secondary)]">
+                {report.authorAvatarUrl && (
+                  <img
+                    src={report.authorAvatarUrl}
+                    alt={`${report.author} logo`}
+                    width={28}
+                    height={28}
+                    loading="lazy"
+                    className="h-7 w-7 shrink-0 rounded-md border border-[var(--border-subtle)] bg-white p-0.5 object-contain"
+                    onError={(e) => {
+                      e.currentTarget.style.display = "none";
+                    }}
+                  />
+                )}
+                <span className="font-semibold text-[var(--text-primary)]">{report.author}</span>
+                {originProfile.displayBadge && (
+                  <span
+                    title={
+                      originProfile.baseModelOrigin
+                        ? `Publisher Region: ${originProfile.displayBadge} · Base model origin: ${originProfile.baseModelOrigin.code} (${originProfile.baseModelOrigin.label})`
+                        : `Publisher Region: ${originProfile.displayBadge}`
+                    }
+                    className="font-tech inline-flex items-center gap-1.5 rounded-xs bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]"
+                  >
+                    <span>{originProfile.displayBadge}</span>
+                    {originProfile.confidence === "verified_org" &&
+                      originProfile.baseModelOrigin && (
+                        <span className="text-[var(--text-muted)]">
+                          · Base: {originProfile.baseModelOrigin.code}
+                        </span>
+                      )}
+                  </span>
+                )}
+                {report.taxonomy.baseModel &&
+                  report.taxonomy.baseModel.toLowerCase() !==
+                    report.repoId.toLowerCase() && (
+                    <span className="group relative inline-flex items-center pl-1 text-xs font-medium text-[var(--text-muted)]">
                       <button
                         type="button"
                         onClick={() =>
@@ -593,7 +632,7 @@ export function ReportDashboard({
                         className="cursor-pointer rounded-xs text-left transition-colors hover:text-[var(--accent-text)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
                       >
                         Built on{" "}
-                        <span className="font-semibold text-[var(--text-primary)] underline decoration-[var(--border-hover)] underline-offset-2 transition-colors group-hover:text-[var(--accent-text)] group-hover:decoration-[var(--accent-border)]">
+                        <span className="font-semibold text-[var(--text-secondary)] underline decoration-[var(--border-hover)] underline-offset-2 transition-colors group-hover:text-[var(--accent-text)] group-hover:decoration-[var(--accent-border)]">
                           {report.taxonomy.baseModel}
                         </span>
                       </button>
@@ -604,139 +643,202 @@ export function ReportDashboard({
                         Click to inspect base model
                       </span>
                     </span>
-                  </>
+                  )}
+              </div>
+
+              <h2 className="break-words [overflow-wrap:anywhere] text-2xl font-bold tracking-tight text-[var(--text-primary)] sm:text-3xl">
+                {report.modelName}
+              </h2>
+
+              {/* Semantic Category & Capability Chips (Grouped by Visual Type — Zero Middots) */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-tech rounded-sm bg-[var(--accent-soft)] px-2.5 py-0.5 text-xs font-semibold text-[var(--accent-text)]">
+                  {report.taxonomy.taskLabel}
+                </span>
+
+                {report.hostedInference.available && (
+                  <span className="inline-flex items-center gap-1.5 rounded-sm bg-[var(--bg-surface)] px-2.5 py-0.5 text-xs font-semibold text-[var(--text-primary)]">
+                    <EthernetPortIcon className="h-3.5 w-3.5 text-[var(--accent-text)]" />
+                    <span>Hosted API live</span>
+                  </span>
                 )}
+
+                {report.chatCapabilities?.toolCalling && (
+                  <span
+                    title="Detected tool / function calling support in model chat template"
+                    className="font-tech rounded-sm bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]"
+                  >
+                    Tool Calling
+                  </span>
+                )}
+                {report.chatCapabilities?.reasoning && (
+                  <span
+                    title="Detected reasoning / <think> token handling in model chat template"
+                    className="font-tech rounded-sm bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]"
+                  >
+                    Reasoning (&lt;think&gt;)
+                  </span>
+                )}
+                {report.chatCapabilities?.systemPrompt && (
+                  <span
+                    title="Detected explicit system role handling in model chat template"
+                    className="font-tech rounded-sm bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]"
+                  >
+                    System Prompt
+                  </span>
+                )}
+              </div>
             </div>
 
-            <h2 className="break-words [overflow-wrap:anywhere] text-2xl font-bold tracking-tight text-[var(--text-primary)] sm:text-3xl">
-              {report.modelName}
-            </h2>
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={!inShortlist && shortlistCount >= MAX_SHORTLIST_ITEMS}
+                title={
+                  inShortlist
+                    ? "Remove from comparison shortlist"
+                    : shortlistCount >= MAX_SHORTLIST_ITEMS
+                      ? `Shortlist full (${MAX_SHORTLIST_ITEMS}/${MAX_SHORTLIST_ITEMS}) — remove a model to add another`
+                      : shortlistCount === 1
+                        ? "Add as 2nd model to unlock side-by-side comparison"
+                        : "Add to comparison shortlist (pick at least 2 models to compare)"
+                }
+                onClick={() => {
+                  const res = toggleShortlist(reportToShortlistEntry(report));
+                  setInShortlist(res.active);
+                  setShortlistCount(res.entries.length);
+                }}
+                className={`inline-flex min-w-[122px] cursor-pointer items-center justify-center gap-1.5 rounded-lg border px-3.5 py-2 text-sm font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-[var(--accent)] focus:ring-offset-2 focus:ring-offset-[var(--bg-card)] disabled:cursor-not-allowed disabled:opacity-45 ${
+                  inShortlist
+                    ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--border-hover)] hover:bg-[var(--bg-elevated)]"
+                }`}
+              >
+                {inShortlist ? (
+                  <>
+                    <Check className="h-4 w-4" aria-hidden="true" />
+                    <span>Shortlisted</span>
+                  </>
+                ) : (
+                  <>
+                    <Plus className="h-4 w-4 text-[var(--text-secondary)]" aria-hidden="true" />
+                    <span>Shortlist</span>
+                  </>
+                )}
+              </button>
 
-            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 pt-0.5 text-sm text-[var(--text-secondary)]">
-              <span className="font-tech rounded-md bg-[var(--accent-soft)] px-2.5 py-0.5 text-xs font-semibold text-[var(--accent-text)]">
-                {report.taxonomy.taskLabel}
-              </span>
+              <button
+                type="button"
+                onClick={handleCopyReport}
+                className="inline-flex min-w-[152px] cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2 text-sm font-semibold text-[var(--text-primary)] transition-colors hover:border-[var(--border-hover)] hover:bg-[var(--bg-elevated)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)] focus:ring-offset-2 focus:ring-offset-[var(--bg-card)]"
+              >
+                {copiedReport ? (
+                  <>
+                    <Check className="h-4 w-4 text-[var(--accent-text)]" aria-hidden="true" />
+                    <span>Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-4 w-4 text-[var(--text-secondary)]" aria-hidden="true" />
+                    <span>Copy summary</span>
+                  </>
+                )}
+              </button>
 
+              <a
+                href={report.hubUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2 text-sm font-semibold text-[var(--text-primary)] transition-colors hover:border-[var(--accent-border)] hover:text-[var(--accent-text)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)] focus:ring-offset-2 focus:ring-offset-[var(--bg-card)]"
+              >
+                <span>Hugging Face</span>
+                <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
+              </a>
+            </div>
+          </div>
+
+          {/* Layer 2: Chunked Technical Specs Row (Scannable Micro-Labeled Blocks, Zero Dot Clutter) */}
+          {(report.hardware.parameterDisplay !== "Unknown" ||
+            heroFootprint !== null ||
+            (isLlmOrEmbeddingContextRelevant && report.taxonomy.contextWindow !== null) ||
+            report.taxonomy.languages.length > 0) && (
+            <dl className="flex flex-wrap items-start gap-x-7 gap-y-3 border-t border-[var(--border-subtle)]/70 pt-3.5">
               {report.hardware.parameterDisplay !== "Unknown" && (
-                <>
-                  <span aria-hidden="true" className="text-[var(--text-muted)]">
-                    ·
-                  </span>
-                  <span className="font-tech tabular-nums font-semibold text-[var(--text-primary)]">
-                    {report.hardware.parameterDisplay}
+                <div className="min-w-0">
+                  <dt className="font-tech text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]">
+                    Size &amp; Precision
+                  </dt>
+                  <dd className="font-tech tabular-nums mt-0.5 flex flex-wrap items-baseline gap-x-1.5 text-sm">
+                    <span className="font-semibold text-[var(--text-primary)]">
+                      {report.hardware.parameterDisplay}
+                    </span>
                     {report.hardware.isMoE &&
-                    report.hardware.activeParameterBillions
-                      ? ` (${report.hardware.activeParameterBillions}B active)`
-                      : ""}
-                    {report.hardware.nativePrecision
-                      ? ` · ${report.hardware.nativePrecision}`
-                      : ""}
-                  </span>
-                </>
+                      report.hardware.activeParameterBillions && (
+                        <span className="text-xs text-[var(--accent-text)]">
+                          ({report.hardware.activeParameterBillions}B active)
+                        </span>
+                      )}
+                    {report.hardware.nativePrecision && (
+                      <span className="text-xs text-[var(--text-muted)]">
+                        {report.hardware.nativePrecision}
+                      </span>
+                    )}
+                  </dd>
+                </div>
               )}
 
               {heroFootprint && (
-                <>
-                  <span aria-hidden="true" className="text-[var(--text-muted)]">
-                    ·
-                  </span>
-                  <span
-                    title="Rough memory footprint before hardware-specific KV cache and OS headroom"
-                    className="font-tech tabular-nums text-xs font-medium text-[var(--text-secondary)]"
-                  >
-                    {heroFootprint}
-                  </span>
-                </>
+                <div
+                  className="min-w-0"
+                  title="Rough memory footprint before hardware-specific KV cache and OS headroom"
+                >
+                  <dt className="font-tech text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]">
+                    Est. Memory
+                  </dt>
+                  <dd className="font-tech tabular-nums mt-0.5 flex flex-wrap items-baseline gap-x-1.5 text-sm">
+                    <span className="font-semibold text-[var(--text-primary)]">
+                      {heroFootprint.primary}
+                    </span>
+                    {heroFootprint.secondary && (
+                      <span className="text-xs text-[var(--text-muted)]">
+                        / {heroFootprint.secondary}
+                      </span>
+                    )}
+                  </dd>
+                </div>
               )}
 
               {isLlmOrEmbeddingContextRelevant &&
                 report.taxonomy.contextWindow && (
-                  <>
-                    <span aria-hidden="true" className="text-[var(--text-muted)]">
-                      ·
-                    </span>
-                    <span className="font-tech tabular-nums font-semibold text-[var(--text-primary)]">
-                      {report.hardware.workloadFamily === "llm"
-                        ? `${report.taxonomy.contextWindow.tokens.toLocaleString()} tokens (${formatReadableWords(report.taxonomy.contextWindow.approxWords)})`
-                        : `${report.taxonomy.contextWindow.tokens.toLocaleString()} max input tokens`}
-                    </span>
-                  </>
+                  <div className="min-w-0">
+                    <dt className="font-tech text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]">
+                      Max Context
+                    </dt>
+                    <dd className="font-tech tabular-nums mt-0.5 flex flex-wrap items-baseline gap-x-1.5 text-sm">
+                      <span className="font-semibold text-[var(--text-primary)]">
+                        {report.taxonomy.contextWindow.tokens.toLocaleString()} tokens
+                      </span>
+                      {report.hardware.workloadFamily === "llm" && (
+                        <span className="text-xs text-[var(--text-muted)]">
+                          ({formatReadableWords(report.taxonomy.contextWindow.approxWords)})
+                        </span>
+                      )}
+                    </dd>
+                  </div>
                 )}
 
               {report.taxonomy.languages.length > 0 && (
-                <>
-                  <span aria-hidden="true" className="text-[var(--text-muted)]">
-                    ·
-                  </span>
-                  <span className="font-medium text-[var(--text-secondary)]">
+                <div className="min-w-0">
+                  <dt className="font-tech text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]">
+                    Languages
+                  </dt>
+                  <dd className="mt-0.5 text-sm font-medium text-[var(--text-secondary)]">
                     {report.taxonomy.languages.slice(0, 3).join(", ")}
-                  </span>
-                </>
+                  </dd>
+                </div>
               )}
-
-              {report.hostedInference.available && (
-                <span className="inline-flex items-center gap-1.5 rounded-sm bg-[var(--bg-surface)] px-2.5 py-0.5 text-xs font-semibold text-[var(--text-primary)]">
-                  <EthernetPortIcon className="h-3.5 w-3.5 text-[var(--accent-text)]" />
-                  <span>Hosted API live</span>
-                </span>
-              )}
-
-              {report.chatCapabilities?.toolCalling && (
-                <span
-                  title="Detected tool / function calling support in tokenizer_config.json chat_template"
-                  className="font-tech rounded-sm bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]"
-                >
-                  Tool Calling
-                </span>
-              )}
-              {report.chatCapabilities?.reasoning && (
-                <span
-                  title="Detected reasoning / <think> token handling in tokenizer_config.json chat_template"
-                  className="font-tech rounded-sm bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]"
-                >
-                  Reasoning (&lt;think&gt;)
-                </span>
-              )}
-              {report.chatCapabilities?.systemPrompt && (
-                <span
-                  title="Detected explicit system role handling in tokenizer_config.json chat_template"
-                  className="font-tech rounded-sm bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]"
-                >
-                  System Prompt
-                </span>
-              )}
-            </div>
-          </div>
-
-          <div className="flex shrink-0 flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              onClick={handleCopyReport}
-              className="inline-flex min-w-[152px] items-center justify-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2 text-sm font-semibold text-[var(--text-primary)] transition-colors hover:border-[var(--border-hover)] hover:bg-[var(--bg-elevated)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)] focus:ring-offset-2 focus:ring-offset-[var(--bg-card)]"
-            >
-              {copiedReport ? (
-                <>
-                  <Check className="h-4 w-4 text-[var(--accent-text)]" aria-hidden="true" />
-                  <span>Copied</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="h-4 w-4 text-[var(--text-secondary)]" aria-hidden="true" />
-                  <span>Copy summary</span>
-                </>
-              )}
-            </button>
-
-            <a
-              href={report.hubUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2 text-sm font-semibold text-[var(--text-primary)] transition-colors hover:border-[var(--accent-border)] hover:text-[var(--accent-text)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)] focus:ring-offset-2 focus:ring-offset-[var(--bg-card)]"
-            >
-              <span>Hugging Face</span>
-              <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
-            </a>
-          </div>
+            </dl>
+          )}
         </div>
 
         {/* Top Measured Strip + Compact License Mini-Card (Collapsed 1px Grid) */}
@@ -825,7 +927,7 @@ export function ReportDashboard({
       <HardwareSelector
         meta={verifiedMeta}
         workloadFamily={report.hardware.workloadFamily}
-        checkInput={hardwareInput}
+        checkInput={effectiveHardwareInput}
         compatibility={compatibility}
         onApplyInput={onApplyHardwareInput}
         onClearInput={onClearHardwareInput}
@@ -912,8 +1014,8 @@ export function ReportDashboard({
                     )}
                     <p className="font-medium leading-relaxed text-[var(--text-secondary)]">
                       {aiStatus === "offline"
-                        ? "Connection interrupted. Your Hugging Face model information is safe. Check your connection and try again."
-                        : "We couldn’t complete the AI analysis right now. Your Hugging Face model information is still available."}
+                        ? "Connection interrupted. Your model report is safe. Check your connection and try again."
+                        : "We couldn’t complete the AI analysis right now. Your model report is still available."}
                     </p>
                   </div>
 

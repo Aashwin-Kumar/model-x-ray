@@ -11,8 +11,8 @@ export function SiteFooter() {
               MODELXRAY
             </p>
             <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-              Independent hardware compatibility, licence clarity, and
-              metadata analysis for open-source Hugging Face models.
+              Independent hardware compatibility, license clarity, and
+              architectural analysis for open-weight AI models.
             </p>
           </div>
 
@@ -77,8 +77,8 @@ export function SiteFooter() {
 
         <div className="mt-8 flex flex-col justify-between gap-2 border-t border-[var(--border-subtle)] pt-6 text-[11px] text-[var(--text-muted)] sm:flex-row sm:items-center">
           <p>
-            Metadata and model cards sourced from Hugging Face Hub with
-            original publisher attribution.
+            Model specifications and licenses remain the property of their
+            respective publishers.
           </p>
           <p>Built for developers, ML engineers, and researchers.</p>
         </div>

@@ -103,6 +103,7 @@ export const VERIFIED_ORG_REGISTRY: Readonly<Record<string, VerifiedOrgEntry>> =
   contextualai: { code: "US", entityType: "company" },
   liquidai: { code: "US", entityType: "company" },
   "perplexity-ai": { code: "US", entityType: "company" },
+  zyphra: { code: "US", entityType: "company" },
   stanfordnlp: { code: "US", entityType: "university" },
   "princeton-nlp": { code: "US", entityType: "university" },
   "berkeley-nest": { code: "US", entityType: "university" },

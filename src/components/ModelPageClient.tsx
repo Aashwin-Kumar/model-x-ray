@@ -15,6 +15,7 @@ import {
   ReportDashboard,
   type AiUnderstandingStatus,
 } from "./ReportDashboard";
+import { ShortlistDock } from "./ShortlistDock";
 
 interface ModelPageClientProps {
   readonly initialReport: ModelXRayReport;
@@ -116,14 +117,17 @@ export function ModelPageClient({ initialReport }: ModelPageClientProps) {
   };
 
   return (
-    <ReportDashboard
-      report={report}
-      aiStatus={aiStatus}
-      onDismissAiNotice={() => setAiStatus("idle")}
-      hardwareInput={hardwareInput}
-      onApplyHardwareInput={handleApplyHardwareInput}
-      onClearHardwareInput={handleClearHardwareInput}
-      onSelectModel={(repoId) => router.push(getModelPagePath(repoId))}
-    />
+    <>
+      <ReportDashboard
+        report={report}
+        aiStatus={aiStatus}
+        onDismissAiNotice={() => setAiStatus("idle")}
+        hardwareInput={hardwareInput}
+        onApplyHardwareInput={handleApplyHardwareInput}
+        onClearHardwareInput={handleClearHardwareInput}
+        onSelectModel={(repoId) => router.push(getModelPagePath(repoId))}
+      />
+      <ShortlistDock hardwareInput={hardwareInput} />
+    </>
   );
 }

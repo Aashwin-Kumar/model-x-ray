@@ -6,6 +6,7 @@ export type InferenceBackendId =
   | "mlx"
   | "vllm"
   | "transformers"
+  | "diffusers"
   | "sglang"
   | "tensorrt-llm"
   | "faster-whisper"

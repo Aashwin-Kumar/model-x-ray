@@ -9,7 +9,7 @@ import { absoluteUrl } from "@/lib/seo/site-config";
 export const metadata: Metadata = {
   title: "ModelXray Advisor: Rule-Based AI Model Recommender",
   description:
-    "Find open-source Hugging Face models that match your task, RAM/VRAM budget, backend, licence, and privacy constraints using deterministic compatibility rules.",
+    "Find open-source AI models that match your task, RAM/VRAM budget, backend, license, and privacy constraints using deterministic compatibility rules.",
   alternates: {
     canonical: "/advisor",
   },
@@ -31,7 +31,7 @@ export default function AdvisorPage() {
       operatingSystem: "Web",
       url: absoluteUrl("/advisor"),
       description:
-        "Deterministic rule-based open-source AI model recommender using live Hugging Face Hub metadata.",
+        "Deterministic rule-based open-source AI model recommender using verified model specifications.",
     },
     {
       "@context": "https://schema.org",
@@ -80,9 +80,9 @@ export default function AdvisorPage() {
               Model Advisor
             </h1>
             <p className="max-w-xl text-sm leading-relaxed text-[var(--text-secondary)] sm:text-[15px]">
-              Deterministic compatibility matching over live Hugging Face
-              metadata. Specify your task, memory budget, and privacy rules to
-              compare verified candidates side by side.
+              Deterministic compatibility matching over verified model
+              specifications. Specify your task, memory budget, and privacy
+              rules to compare candidates side by side.
             </p>
           </div>
         </header>

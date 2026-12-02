@@ -245,6 +245,21 @@ function checkBackendAndFormatCompatibility(
       };
     }
 
+    case "diffusers": {
+      if (workload !== "diffusion") {
+        return {
+          supported: false,
+          formatVerified: false,
+          reason: "diffusers only supports image/video diffusion models",
+        };
+      }
+      return {
+        supported: true,
+        formatVerified: lib === "diffusers" || hasSafetensors,
+        reason: "Verified diffusion pipeline for diffusers",
+      };
+    }
+
     case "sentence-transformers": {
       if (workload !== "embedding") {
         return {

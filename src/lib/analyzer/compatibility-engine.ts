@@ -458,6 +458,31 @@ export function extractVerifiedModelMetadata(
     }
   }
 
+  const archLower = (architectureName ?? "").toLowerCase();
+  const repoLower = repoId.toLowerCase();
+  const tagsLower = (metadata.tags ?? []).map((t) => t.toLowerCase());
+  const libLower = (metadata.library_name ?? "").toLowerCase();
+
+  // Detect specialized vision/OCR/encoder-decoder architectures (e.g. Florence-2, BLIP, TrOCR,
+  // Donut, Pix2Struct, LayoutLM) that require Python `transformers` and are NOT natively
+  // supported by llama.cpp, ollama, vLLM, SGLang, or MLX.
+  const isCustomVisionOrEncoderDecoder =
+    /florence|blip|trocr|donut|pix2struct|nougat|layoutlm|visionencoderdecoder|kosmos|gotocr|got-ocr|swin|vitfor|deit|detr|sammodel/i.test(
+      `${archLower} ${repoLower}`
+    ) ||
+    (archLower.includes("encoderdecoder") && !archLower.includes("whisper"));
+
+  const isWhisperAudio =
+    workloadFamily === "audio" &&
+    (/whisper/i.test(repoLower) ||
+      /whisper/i.test(archLower) ||
+      tagsLower.includes("whisper"));
+
+  const isMlxRepo =
+    libLower === "mlx" ||
+    tagsLower.includes("mlx") ||
+    /(?:^|\/|[-_])mlx(?:$|[-_])/i.test(repoLower);
+
   // 2. Official Safetensors / PyTorch Checkpoint (exact measured bytes!)
   if (primaryBytes !== null) {
     // Packed safetensors weights require ~4% alignment/scale metadata overhead when loaded into GPU/RAM tensors
@@ -467,11 +492,21 @@ export function extractVerifiedModelMetadata(
 
     const backends: InferenceBackendId[] = nativeInfo.isNvfp4
       ? ["vllm", "sglang", "tensorrt-llm", "transformers"]
-      : workloadFamily === "embedding"
-        ? ["sentence-transformers", "transformers"]
-        : workloadFamily === "audio"
-          ? ["faster-whisper", "transformers"]
-          : ["vllm", "sglang", "transformers", "mlx"];
+      : isMlxRepo
+        ? ["mlx"]
+        : workloadFamily === "diffusion" || libLower === "diffusers"
+          ? ["diffusers", "transformers"]
+          : workloadFamily === "embedding"
+            ? ["sentence-transformers", "transformers"]
+            : workloadFamily === "classifier"
+              ? ["transformers"]
+              : workloadFamily === "audio"
+                ? isWhisperAudio
+                  ? ["faster-whisper", "transformers"]
+                  : ["transformers"]
+                : isCustomVisionOrEncoderDecoder
+                  ? ["transformers"]
+                  : ["vllm", "sglang", "transformers", "mlx"];
 
     variants.push({
       id: "official-primary",
@@ -491,11 +526,14 @@ export function extractVerifiedModelMetadata(
     });
   }
 
-  // 3. Theoretical Quantization Estimates (ONLY for uncompressed LLMs where conversion is standard,
-  //    explicitly labeled as NOT officially published in this repository!)
+  // 3. Theoretical Quantization Estimates (ONLY for standard uncompressed autoregressive LLMs
+  //    where GGUF/AWQ/MLX conversion is standard — NEVER for Florence-2 / custom encoder-decoders
+  //    or already-quantized MLX/GGUF repos! Explicitly labeled as NOT officially published.)
   if (
     workloadFamily === "llm" &&
     !nativeInfo.isPreQuantized &&
+    !isCustomVisionOrEncoderDecoder &&
+    !isMlxRepo &&
     totalParameters !== null &&
     totalParameters >= 500_000_000
   ) {
@@ -787,6 +825,142 @@ function resolveMemoryBudget(
   };
 }
 
+export interface CompatibleBackendsResult {
+  readonly compatible: readonly InferenceBackendId[];
+  readonly defaultBackend: InferenceBackendId;
+  readonly excludedDeviceBackends: readonly {
+    readonly backend: InferenceBackendId;
+    readonly reason: string;
+  }[];
+  /** True when the device hardware itself has zero runtimes capable of running this model (e.g. mobile iPhone for Python-only Florence-2). */
+  readonly noSupportedBackendOnDevice: boolean;
+}
+
+/**
+ * Returns the complete set of runtimes the hardware device is physically capable of running
+ * (extending the preset's primary LLM backends with Python runtimes for non-mobile desktop/cloud hosts).
+ */
+function getDeviceCapableBackends(
+  preset: RealDevicePreset
+): readonly InferenceBackendId[] {
+  const ordered: InferenceBackendId[] = [...preset.supportedBackends];
+  const isMobile = preset.id === "apple-iphone-pro";
+
+  if (!isMobile) {
+    const addIfMissing = (b: InferenceBackendId) => {
+      if (!ordered.includes(b)) ordered.push(b);
+    };
+    addIfMissing("transformers");
+    addIfMissing("sentence-transformers");
+    addIfMissing("faster-whisper");
+    // Diffusion requires GPU/Apple Silicon acceleration; exclude CPU-only desktop presets
+    if (preset.platformId !== "standard-pc") {
+      addIfMissing("diffusers");
+    }
+  }
+
+  return ordered;
+}
+
+/**
+ * Computes the exact intersection of model-supported backends × device-capable backends
+ * BEFORE presenting backend choices to the user. Prevents offering impossible combinations
+ * such as `llama.cpp` on Florence-2-base, `vllm` on GGUF-only repos, or `faster-whisper` on LLMs.
+ */
+export function resolveCompatibleBackends(
+  meta: VerifiedModelMetadata,
+  workloadFamily: WorkloadFamily,
+  preset: RealDevicePreset
+): CompatibleBackendsResult {
+  const modelBackends = new Set<InferenceBackendId>();
+  for (const variant of meta.variants) {
+    for (const b of variant.supportedBackends) {
+      modelBackends.add(b as InferenceBackendId);
+    }
+  }
+
+  // Fallback when repository publishes zero weight blobs (insufficient metadata)
+  if (modelBackends.size === 0) {
+    if (workloadFamily === "embedding") {
+      modelBackends.add("sentence-transformers");
+      modelBackends.add("transformers");
+    } else if (workloadFamily === "diffusion") {
+      modelBackends.add("diffusers");
+      modelBackends.add("transformers");
+    } else if (workloadFamily === "audio") {
+      modelBackends.add("transformers");
+    } else if (workloadFamily === "classifier") {
+      modelBackends.add("transformers");
+    } else {
+      for (const b of preset.supportedBackends) modelBackends.add(b);
+    }
+  }
+
+  const deviceCapable = getDeviceCapableBackends(preset);
+  const compatible = deviceCapable.filter((b) => modelBackends.has(b));
+
+  const formatLabel = meta.nativeWeightFormat ?? "published checkpoint";
+  const excludedDeviceBackends = preset.supportedBackends
+    .filter((b) => !modelBackends.has(b))
+    .map((b) => ({
+      backend: b,
+      reason: `${b} does not support ${meta.modelName}'s ${formatLabel} architecture/format.`,
+    }));
+
+  if (compatible.length === 0) {
+    return {
+      compatible: [],
+      defaultBackend: preset.defaultBackend,
+      excludedDeviceBackends,
+      noSupportedBackendOnDevice: true,
+    };
+  }
+
+  // Pick the smartest default backend for this device × model:
+  // 1. Specialized native runtime for non-LLM workloads
+  let defaultBackend: InferenceBackendId = compatible[0]!;
+  if (workloadFamily === "embedding" && compatible.includes("sentence-transformers")) {
+    defaultBackend = "sentence-transformers";
+  } else if (workloadFamily === "diffusion" && compatible.includes("diffusers")) {
+    defaultBackend = "diffusers";
+  } else if (workloadFamily === "audio" && compatible.includes("faster-whisper")) {
+    defaultBackend = "faster-whisper";
+  } else if (compatible.includes(preset.defaultBackend)) {
+    defaultBackend = preset.defaultBackend;
+  }
+
+  return {
+    compatible,
+    defaultBackend,
+    excludedDeviceBackends,
+    noSupportedBackendOnDevice: false,
+  };
+}
+
+/**
+ * Normalizes a persisted or shared HardwareCheckInput for a specific model so a saved
+ * backend (e.g. `llama.cpp` from an LLM check) never falsely invalidates a model whose
+ * architecture/format requires a different runtime (e.g. `transformers` for Florence-2).
+ */
+export function normalizeHardwareInputForModel(
+  meta: VerifiedModelMetadata,
+  workloadFamily: WorkloadFamily,
+  input: HardwareCheckInput
+): HardwareCheckInput {
+  const preset = findDevicePreset(input.devicePresetId);
+  if (!preset) return input;
+  const resolved = resolveCompatibleBackends(meta, workloadFamily, preset);
+  if (resolved.compatible.length === 0) return input;
+  if (input.backend && resolved.compatible.includes(input.backend)) {
+    return input;
+  }
+  return {
+    ...input,
+    backend: resolved.defaultBackend,
+    variantId: undefined,
+  };
+}
+
 /**
  * Full, transparent, byte-exact compatibility engine producing 3 clear outcomes
  * (`compatible`, `limited`, `not-recommended`, or `insufficient-metadata`) with zero fabricated tok/s.
@@ -819,7 +993,9 @@ export function evaluateHardwareCompatibility(
     supportsMultiGpu: input.platformId !== "standard-pc" && input.platformId !== "apple-silicon",
   };
 
-  const backend: InferenceBackendId = input.backend ?? preset.defaultBackend;
+  const resolvedBackends = resolveCompatibleBackends(meta, workloadFamily, preset);
+  const backend: InferenceBackendId =
+    input.backend ?? resolvedBackends.defaultBackend;
   const gpuCount =
     preset.supportsMultiGpu && input.gpuCount && input.gpuCount > 1
       ? input.gpuCount

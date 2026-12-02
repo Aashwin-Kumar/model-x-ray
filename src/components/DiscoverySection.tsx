@@ -1,9 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
+import type { HardwareCheckInput } from "@/lib/analyzer/compatibility-engine";
 import type { DiscoveryFeed, DiscoveryModelItem } from "@/lib/analyzer/types";
 import { getCachedDiscoveryFeed, setCachedDiscoveryFeed } from "@/lib/client-cache";
+import { loadHardwareProfile } from "@/lib/hardware-persistence";
+import { estimateQuickHardwareBudget } from "@/lib/shortlist-store";
 
 interface DiscoverySectionProps {
   onSelectModel: (repoId: string) => void;
@@ -49,7 +52,18 @@ export function DiscoverySection({ onSelectModel }: DiscoverySectionProps) {
   const [retryCount, setRetryCount] = useState(0);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(true);
+  const [savedHardware, setSavedHardware] = useState<HardwareCheckInput | null>(null);
   const trackRef = useRef<HTMLDivElement | null>(null);
+
+  // Hydrate saved user hardware once on mount for O(1) per-card fit badges
+  useEffect(() => {
+    setSavedHardware(loadHardwareProfile());
+  }, []);
+
+  const quickBudget = useMemo(
+    () => (savedHardware ? estimateQuickHardwareBudget(savedHardware) : null),
+    [savedHardware]
+  );
 
   const updateScrollButtons = useCallback(() => {
     const el = trackRef.current;
@@ -154,7 +168,7 @@ export function DiscoverySection({ onSelectModel }: DiscoverySectionProps) {
       >
         <div>
           <p className="font-tech text-[10px] font-medium uppercase tracking-[0.12em] text-[var(--accent-text)]">
-            Live Hub Telemetry
+            Live Model Telemetry
           </p>
           <h2
             id="trending-models-heading"
@@ -163,7 +177,7 @@ export function DiscoverySection({ onSelectModel }: DiscoverySectionProps) {
             Trending Open-Weight Models
           </h2>
           <p className="mt-0.5 text-xs text-[var(--text-secondary)] sm:text-sm">
-            Explore what is gaining momentum on Hugging Face right now
+            Explore what is gaining momentum across open-weight models right now
           </p>
         </div>
 
@@ -314,7 +328,7 @@ export function DiscoverySection({ onSelectModel }: DiscoverySectionProps) {
               <div>
                 <div className="flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5 py-2.5 text-xs transition-colors">
                   <div className="flex min-w-0 items-center gap-2">
-                    <span className="font-tech rounded border border-[var(--accent-border)] bg-[var(--accent-soft)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--accent-text)]">
+                    <span className="font-tech rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--accent-text)]">
                       {rankLabel}
                     </span>
                     <span className="truncate font-medium text-[var(--text-secondary)]">
@@ -322,11 +336,29 @@ export function DiscoverySection({ onSelectModel }: DiscoverySectionProps) {
                     </span>
                   </div>
 
-                  {item.trendingScore !== null && item.trendingScore > 0 && (
-                    <span className="font-tech shrink-0 text-[11px] font-medium text-[var(--text-muted)]">
+                  {quickBudget && item.parameterBillions !== null ? (() => {
+                    const estQ4Gb = Math.max(
+                      0.4,
+                      Math.round((item.parameterBillions * 0.62 + 0.5) * 10) / 10
+                    );
+                    const fits = estQ4Gb <= quickBudget.usableGiB;
+                    return (
+                      <span
+                        title={`Estimated Q4 footprint (~${estQ4Gb} GB) vs. ${quickBudget.usableGiB} GiB usable on ${quickBudget.shortDeviceLabel}`}
+                        className={`font-tech tabular-nums shrink-0 rounded-xs px-1.5 py-0.5 text-[10px] font-semibold ${
+                          fits
+                            ? "bg-[var(--accent-soft)] text-[var(--accent-text)]"
+                            : "bg-[var(--badge-negative-bg)] text-[var(--text-muted)]"
+                        }`}
+                      >
+                        {fits ? "Fits your device" : `Needs ~${estQ4Gb} GB`}
+                      </span>
+                    );
+                  })() : item.trendingScore !== null && item.trendingScore > 0 ? (
+                    <span className="font-tech tabular-nums shrink-0 text-[11px] font-medium text-[var(--text-muted)]">
                       Score {Math.round(item.trendingScore).toLocaleString()}
                     </span>
-                  )}
+                  ) : null}
                 </div>
 
                 {/* Zone 2: Model Name + Core Capability & Size */}
