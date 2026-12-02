@@ -239,28 +239,19 @@ export function AdvisorClient() {
     setGpuHintNote(`Detected ${hint.rendererSummary} — verify exact memory dropdowns.`);
   };
 
-  const handleToggleTask = (clicked: AdvisorTaskId) => {
-    const isLlmTask = (id: AdvisorTaskId) => id === "chat" || id === "coding";
-    const currentSet = new Set<AdvisorTaskId>([task, ...secondaryTasks]);
-
-    if (isLlmTask(clicked) && isLlmTask(task)) {
-      if (currentSet.has(clicked)) {
-        // Keep at least one workload active
-        if (currentSet.size === 1) return;
-        currentSet.delete(clicked);
-        const remaining = Array.from(currentSet);
-        patchSpec({ task: remaining[0]! });
-        setSecondaryTasks([]);
-      } else {
-        // Combine Chat + Coding into a single hybrid LLM request
-        setSecondaryTasks([clicked]);
-      }
-      return;
-    }
-
-    // Distinct modalities (Speech, Embeddings, Image) require dedicated architectures
+  const handleSelectTask = (clicked: AdvisorTaskId) => {
     setSecondaryTasks([]);
     patchSpec({ task: clicked });
+  };
+
+  const hybridPartnerTask: AdvisorTaskId | null =
+    task === "chat" ? "coding" : task === "coding" ? "chat" : null;
+  const isHybridEnabled =
+    hybridPartnerTask !== null && secondaryTasks.includes(hybridPartnerTask);
+
+  const handleToggleHybrid = () => {
+    if (!hybridPartnerTask) return;
+    setSecondaryTasks(isHybridEnabled ? [] : [hybridPartnerTask]);
   };
 
   const runQuery = async () => {
@@ -372,48 +363,76 @@ export function AdvisorClient() {
                 <p className="mt-1 text-sm font-semibold text-[var(--text-primary)]">
                   Intended AI task
                 </p>
-                <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                  Chat &amp; Coding can be combined
-                </p>
               </div>
 
-              <div className="grid flex-1 grid-cols-2 gap-px overflow-hidden rounded-sm border border-[var(--border-subtle)] bg-[var(--border-subtle)] sm:grid-cols-6 lg:grid-cols-5">
-                {TASKS.map((t, idx) => {
-                  const active =
-                    task === t.id || secondaryTasks.includes(t.id);
-                  const taskSpan =
-                    idx === 4
-                      ? "col-span-2 sm:col-span-3 lg:col-span-1"
-                      : idx === 3
-                        ? "col-span-1 sm:col-span-3 lg:col-span-1"
-                        : "col-span-1 sm:col-span-2 lg:col-span-1";
-                  return (
-                    <button
-                      key={t.id}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => handleToggleTask(t.id)}
-                      className={`${taskSpan} flex flex-col justify-between px-3.5 py-3 text-left transition-colors focus:z-10 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-[var(--accent)] ${
-                        active
-                          ? "bg-[var(--bg-surface)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-border)]"
-                          : "bg-[var(--bg-card)] text-[var(--text-primary)] hover:bg-[var(--bg-surface)]"
-                      }`}
-                    >
-                      <span
-                        className={`font-tech text-[10px] font-medium uppercase tracking-wider ${
+              <div className="flex-1 space-y-2.5">
+                <div className="grid grid-cols-2 gap-px overflow-hidden rounded-sm border border-[var(--border-subtle)] bg-[var(--border-subtle)] sm:grid-cols-6 lg:grid-cols-5">
+                  {TASKS.map((t, idx) => {
+                    const active = task === t.id;
+                    const isSecondary = secondaryTasks.includes(t.id);
+                    const taskSpan =
+                      idx === 4
+                        ? "col-span-2 sm:col-span-3 lg:col-span-1"
+                        : idx === 3
+                          ? "col-span-1 sm:col-span-3 lg:col-span-1"
+                          : "col-span-1 sm:col-span-2 lg:col-span-1";
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        aria-pressed={active || isSecondary}
+                        onClick={() => handleSelectTask(t.id)}
+                        className={`${taskSpan} flex flex-col justify-between px-3.5 py-3 text-left transition-colors focus:z-10 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-[var(--accent)] ${
                           active
-                            ? "text-[var(--accent-text)]"
-                            : "text-[var(--text-muted)]"
+                            ? "bg-[var(--bg-surface)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-border)]"
+                            : isSecondary
+                              ? "bg-[var(--accent-soft)]/50 text-[var(--text-primary)]"
+                              : "bg-[var(--bg-card)] text-[var(--text-primary)] hover:bg-[var(--bg-surface)]"
                         }`}
                       >
-                        {t.tag}
-                      </span>
-                      <span className="mt-1.5 text-xs font-semibold leading-tight">
-                        {t.label}
-                      </span>
-                    </button>
-                  );
-                })}
+                        <div className="flex items-center justify-between gap-1">
+                          <span
+                            className={`font-tech text-[10px] font-medium uppercase tracking-wider ${
+                              active || isSecondary
+                                ? "text-[var(--accent-text)]"
+                                : "text-[var(--text-muted)]"
+                            }`}
+                          >
+                            {t.tag}
+                          </span>
+                          {isSecondary && (
+                            <span className="font-tech text-[9px] uppercase tracking-wider text-[var(--accent-text)]">
+                              + Hybrid
+                            </span>
+                          )}
+                        </div>
+                        <span className="mt-1.5 text-xs font-semibold leading-tight">
+                          {t.label}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {hybridPartnerTask && (
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
+                    <input
+                      type="checkbox"
+                      checked={isHybridEnabled}
+                      onChange={handleToggleHybrid}
+                      className="h-3.5 w-3.5 rounded-xs border border-[var(--border-subtle)] bg-[var(--bg-surface)] accent-[var(--accent)]"
+                    />
+                    <span>
+                      Also handle{" "}
+                      <strong className="font-medium text-[var(--text-primary)]">
+                        {hybridPartnerTask === "coding"
+                          ? "Coding & Debug"
+                          : "Chat & Assistant"}
+                      </strong>{" "}
+                      with the same model
+                    </span>
+                  </label>
+                )}
               </div>
             </div>
           </div>
