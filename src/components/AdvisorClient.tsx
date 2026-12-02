@@ -43,7 +43,7 @@ import {
   ServerRackIcon,
 } from "./HardwareIcons";
 import { AdvisorResultsPanel } from "./AdvisorResultsPanel";
-import { detectLocalHardwareInBrowser } from "./XRayHardwareSchematics";
+import { detectLocalHardwareInBrowserAsync } from "./XRayHardwareSchematics";
 import { AdvisorResultsSkeleton } from "./PageSkeletons";
 
 const TASKS: ReadonlyArray<{
@@ -162,6 +162,22 @@ const EXCLUDABLE_REGIONS: ReadonlyArray<{
   { code: "UNKNOWN", label: "Unverified" },
 ];
 
+function formatCleanGpuName(raw: string): string {
+  return raw
+    .replace(/\s*\(0x[0-9a-f]+\)/gi, "")
+    .replace(/\(R\)|\(TM\)|®|™/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+interface DetectedDevicePreview {
+  readonly hardwareLabel: string;
+  readonly suggestedCompute: AdvisorComputeMode;
+  readonly suggestedComputeLabel: string;
+  readonly suggestedVramGb: number | null;
+  readonly isRamBrowserCapped: boolean;
+}
+
 export function AdvisorClient() {
   const [task, setTask] = useState<AdvisorTaskId>("chat");
   const [secondaryTasks, setSecondaryTasks] = useState<AdvisorTaskId[]>([]);
@@ -184,8 +200,11 @@ export function AdvisorClient() {
   const [excludedRegions, setExcludedRegions] = useState<string[]>([]);
 
   const [isLoading, setIsLoading] = useState(false);
+  const [isScanningGpu, setIsScanningGpu] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<AdvisorResponse | null>(null);
+  const [detectedDevice, setDetectedDevice] =
+    useState<DetectedDevicePreview | null>(null);
   const [gpuHintNote, setGpuHintNote] = useState<string | null>(null);
   const [adjustmentNote, setAdjustmentNote] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -251,36 +270,76 @@ export function AdvisorClient() {
     setAdjustmentNote(next.adjustmentNote);
   };
 
-  const handleScanAdvisorGpu = () => {
-    const hint = detectLocalHardwareInBrowser();
-    if (!hint) {
-      setGpuHintNote("Browser masked GPU hardware strings — choose manually.");
-      return;
+  const handleScanAdvisorGpu = async () => {
+    setIsScanningGpu(true);
+    setGpuHintNote(null);
+    try {
+      const hint = await detectLocalHardwareInBrowserAsync();
+      if (!hint) {
+        setDetectedDevice(null);
+        setGpuHintNote(
+          "Browser masked GPU hardware info — select your hardware manually."
+        );
+        return;
+      }
+
+      const preset = findDevicePreset(hint.suggestedPresetId);
+      const cleanLabel = formatCleanGpuName(
+        hint.architectureLabel || hint.rendererSummary
+      );
+      // Browsers cap navigator.deviceMemory at 8 GB for anti-fingerprinting privacy,
+      // so >= 8 GB machines (12 GB, 16 GB, 32 GB, etc.) always report 8.
+      const isRamBrowserCapped =
+        hint.approximateRamGb === null || hint.approximateRamGb >= 8;
+
+      if (hint.platformId === "apple-silicon") {
+        setDetectedDevice({
+          hardwareLabel: cleanLabel,
+          suggestedCompute: "apple-silicon",
+          suggestedComputeLabel: "Apple Silicon",
+          suggestedVramGb: null,
+          isRamBrowserCapped,
+        });
+      } else if (hint.platformId === "workstation-cloud") {
+        setDetectedDevice({
+          hardwareLabel: cleanLabel,
+          suggestedCompute: "cloud-gpu",
+          suggestedComputeLabel: "Cloud GPU",
+          suggestedVramGb: preset?.defaultMemoryGiB ?? DEFAULT_CLOUD_GPU_VRAM_GB,
+          isRamBrowserCapped,
+        });
+      } else if (hint.platformId === "gaming-gpu") {
+        setDetectedDevice({
+          hardwareLabel: cleanLabel,
+          suggestedCompute: "dedicated-gpu",
+          suggestedComputeLabel: "Dedicated GPU",
+          suggestedVramGb: preset?.defaultMemoryGiB ?? 8,
+          isRamBrowserCapped,
+        });
+      } else {
+        setDetectedDevice({
+          hardwareLabel: cleanLabel,
+          suggestedCompute: "cpu-only",
+          suggestedComputeLabel: "CPU Only",
+          suggestedVramGb: null,
+          isRamBrowserCapped,
+        });
+      }
+    } finally {
+      setIsScanningGpu(false);
     }
-    const preset = findDevicePreset(hint.suggestedPresetId);
-    if (hint.platformId === "apple-silicon") {
-      patchSpec({
-        computeMode: "apple-silicon",
-        ramGb: hint.approximateRamGb ?? preset?.defaultMemoryGiB ?? ramGb,
-      });
-    } else if (hint.platformId === "workstation-cloud") {
-      patchSpec({
-        computeMode: "cloud-gpu",
-        vramGb: preset?.defaultMemoryGiB ?? 24,
-      });
-    } else if (hint.platformId === "gaming-gpu") {
-      patchSpec({
-        computeMode: "dedicated-gpu",
-        vramGb: preset?.defaultMemoryGiB ?? 8,
-        ramGb: hint.approximateRamGb ?? ramGb,
-      });
-    } else {
-      patchSpec({
-        computeMode: "cpu-only",
-        ramGb: hint.approximateRamGb ?? ramGb,
-      });
-    }
-    setGpuHintNote(`Detected ${hint.rendererSummary} — verify exact memory dropdowns.`);
+  };
+
+  const handleApplyDetectedDevice = () => {
+    if (!detectedDevice) return;
+    // Never overwrite System RAM with the browser's privacy-capped 8 GB value
+    patchSpec({
+      computeMode: detectedDevice.suggestedCompute,
+      ...(detectedDevice.suggestedVramGb !== null
+        ? { vramGb: detectedDevice.suggestedVramGb }
+        : {}),
+    });
+    setDetectedDevice(null);
   };
 
   const handleSelectTask = (clicked: AdvisorTaskId) => {
@@ -580,11 +639,14 @@ export function AdvisorClient() {
                 ) : (
                   <button
                     type="button"
-                    onClick={handleScanAdvisorGpu}
-                    className="font-tech inline-flex items-center gap-1.5 text-[11px] text-[var(--accent-text)] hover:underline"
+                    disabled={isScanningGpu}
+                    onClick={() => void handleScanAdvisorGpu()}
+                    className="font-tech inline-flex items-center gap-1.5 text-[11px] text-[var(--accent-text)] hover:underline disabled:opacity-55"
                   >
                     <ScanLine className="h-3 w-3" aria-hidden="true" />
-                    <span>Scan browser GPU</span>
+                    <span>
+                      {isScanningGpu ? "Scanning..." : "Detect my device"}
+                    </span>
                   </button>
                 )}
               </div>
@@ -627,10 +689,63 @@ export function AdvisorClient() {
                   );
                 })}
               </div>
-              {gpuHintNote && !isHostedApi && (
-                <p className="font-tech mt-2 text-[11px] text-[var(--text-muted)]">
-                  {gpuHintNote}
-                </p>
+              {/* Minimal Hairline Device Detection Strip */}
+              {detectedDevice && !isHostedApi && (
+                <div className="mt-3 flex items-center justify-between gap-3 border-t border-[var(--border-subtle)] pt-3">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 text-xs">
+                      <span
+                        aria-hidden="true"
+                        className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)]"
+                      />
+                      <span className="truncate font-medium text-[var(--text-primary)]">
+                        {detectedDevice.hardwareLabel}
+                      </span>
+                    </div>
+                    <p className="font-tech mt-0.5 truncate pl-3.5 text-[10px] text-[var(--text-muted)]">
+                      {detectedDevice.suggestedComputeLabel}
+                      {detectedDevice.suggestedVramGb !== null
+                        ? ` · ~${detectedDevice.suggestedVramGb} GB VRAM`
+                        : detectedDevice.isRamBrowserCapped
+                          ? " · RAM ≥8 GB (select exact RAM →)"
+                          : ""}
+                    </p>
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {computeMode !== detectedDevice.suggestedCompute && (
+                      <button
+                        type="button"
+                        onClick={handleApplyDetectedDevice}
+                        className="font-tech whitespace-nowrap rounded-xs bg-[var(--accent-soft)] px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--accent-text)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--accent-ink)]"
+                      >
+                        Use {detectedDevice.suggestedComputeLabel}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setDetectedDevice(null)}
+                      aria-label="Dismiss detected hardware"
+                      className="rounded-xs p-1 text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
+                    >
+                      <X className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {gpuHintNote && !detectedDevice && !isHostedApi && (
+                <div className="mt-2.5 flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+                  <span>{gpuHintNote}</span>
+                  <button
+                    type="button"
+                    onClick={() => setGpuHintNote(null)}
+                    aria-label="Dismiss hardware scan note"
+                    className="shrink-0 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  >
+                    <X className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                </div>
               )}
             </div>
 
@@ -705,7 +820,7 @@ export function AdvisorClient() {
                         </>
                       ) : (
                         <option value={ramGb}>
-                          {isHostedApi ? "Remote API" : "Host-managed"}
+                          {isHostedApi ? "N/A · Provider-managed" : "Host-managed"}
                         </option>
                       )}
                     </select>
@@ -779,7 +894,9 @@ export function AdvisorClient() {
                         </>
                       ) : (
                         <option value={vramGb}>
-                          {isHostedApi ? "Remote API" : "N/A (Unified / CPU)"}
+                          {isHostedApi
+                            ? "N/A · Provider-managed"
+                            : "N/A (Unified / CPU)"}
                         </option>
                       )}
                     </select>

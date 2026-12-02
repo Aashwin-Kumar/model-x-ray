@@ -21,6 +21,8 @@ export interface UserHardwareSpec {
   readonly pcSystemRamGb?: number;
   /** Cloud / Pro GPU only: number of GPUs (1, 2, 4, 8). */
   readonly gpuCount?: number;
+  /** CPU Private Cloud only: headless Linux server OS reserve (~1.0 GB instead of ~3.5 GB desktop GUI). */
+  readonly headlessLinux?: boolean;
 }
 
 export interface SystemCategoryMeta {
@@ -131,8 +133,14 @@ function computeUsableMemoryGb(spec: UserHardwareSpec): {
 
   switch (spec.platformId) {
     case "standard-pc": {
-      // OS + background apps take ~3.2 GB on 8 GB systems, ~4.5 GB on 16+ GB systems
-      const osReserve = raw <= 8 ? 3.0 : raw <= 16 ? 4.0 : 5.0;
+      // Headless Linux server reserves ~1.0 GB; desktop OS + GUI reserves ~3.5 GB on 8 GB systems
+      const osReserve = spec.headlessLinux
+        ? 1.0
+        : raw <= 8
+          ? 3.5
+          : raw <= 16
+            ? 4.0
+            : 5.0;
       return {
         totalPrimaryGb: raw,
         usableGb: roundOne(Math.max(2.0, raw - osReserve)),

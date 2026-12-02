@@ -14,6 +14,7 @@ export interface MemoryOption {
 
 export const CPU_RAM_OPTIONS: readonly MemoryOption[] = [
   { value: 8, label: "8 GB" },
+  { value: 12, label: "12 GB" },
   { value: 16, label: "16 GB" },
   { value: 24, label: "24 GB" },
   { value: 32, label: "32 GB" },
@@ -202,9 +203,15 @@ export function validateAdvisorSpec(
       req.computeMode === "cpu-only" &&
       req.ramGb <= 8
     ) {
-      warnings.push(
-        "8 GB System RAM leaves ~4.5 GB usable after OS overhead — limited to compact ≤3B quantized models."
-      );
+      if (req.deploymentMode === "private-cloud") {
+        warnings.push(
+          "8 GB System RAM leaves ~7.0 GB usable after headless Linux overhead (~1.0 GB) — best for compact quantized models."
+        );
+      } else {
+        warnings.push(
+          "8 GB System RAM leaves ~4.5 GB usable after desktop OS overhead (~3.5 GB) — limited to compact ≤3B quantized models."
+        );
+      }
     }
   }
 

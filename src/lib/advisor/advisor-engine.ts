@@ -232,13 +232,17 @@ export function parseNaturalLanguageNotes(
   };
 }
 
-function mapComputeToHardwareSpec(req: AdvisorRequest): UserHardwareSpec {
+function mapComputeToHardwareSpec(
+  req: AdvisorRequest,
+  effectiveDeployment: AdvisorDeploymentMode
+): UserHardwareSpec {
   switch (req.computeMode) {
     case "cpu-only":
       return {
         platformId: "standard-pc",
         primaryMemoryGb: Math.max(4, req.ramGb),
         cpuMemoryGen: "ddr4",
+        headlessLinux: effectiveDeployment === "private-cloud",
       };
     case "apple-silicon":
       return {
@@ -509,6 +513,179 @@ function buildTradeoffsSummary(params: {
   };
 }
 
+interface OptimizationScoreInput {
+  readonly priority: AdvisorPriority;
+  readonly preferSmallFast: boolean;
+  readonly paramBillions: number | null;
+  readonly estTokPerSec: number | null;
+  readonly requiredMemoryGb: number | null;
+  readonly usableMemoryGb: number | null;
+  readonly modelFormat: string;
+  readonly createdAt: string | null | undefined;
+  readonly licenseStatus: LicenseStatus;
+  readonly effectiveDeployment: AdvisorDeploymentMode;
+  readonly task: AdvisorTaskId;
+}
+
+function getModelAgeYears(createdAt: string | null | undefined): number | null {
+  if (!createdAt) return null;
+  const ts = Date.parse(createdAt);
+  if (Number.isNaN(ts)) return null;
+  return Math.max(0, (Date.now() - ts) / (365.25 * 24 * 60 * 60 * 1000));
+}
+
+/**
+ * Pure, deterministic multi-factor optimization scorer using strictly verified
+ * metadata (parameter capacity, estimated decode throughput, memory footprint,
+ * weight precision, model recency, and license terms) — never fabricated benchmarks.
+ */
+function computeOptimizationScore(input: OptimizationScoreInput): number {
+  const {
+    priority,
+    preferSmallFast,
+    paramBillions,
+    estTokPerSec,
+    requiredMemoryGb,
+    usableMemoryGb,
+    modelFormat,
+    createdAt,
+    licenseStatus,
+    effectiveDeployment,
+    task,
+  } = input;
+
+  const isLlmTask = task === "chat" || task === "coding";
+  const ratio =
+    requiredMemoryGb !== null && usableMemoryGb !== null && usableMemoryGb > 0
+      ? requiredMemoryGb / usableMemoryGb
+      : null;
+  const ageYears = getModelAgeYears(createdAt);
+  const formatLower = modelFormat.toLowerCase();
+  const isFullPrecision =
+    formatLower.includes("bf16") ||
+    formatLower.includes("fp16") ||
+    formatLower.includes("fp32");
+  const isHighPrecision =
+    formatLower.includes("fp8") || formatLower.includes("int8");
+  const isQuantizedCompact =
+    formatLower.includes("gguf") ||
+    formatLower.includes("q4") ||
+    formatLower.includes("int4") ||
+    formatLower.includes("awq") ||
+    formatLower.includes("gptq");
+
+  const capacityLog =
+    paramBillions !== null && paramBillions > 0
+      ? Math.max(0, Math.log2(Math.max(0.25, paramBillions)))
+      : 1;
+
+  const effectiveMode: AdvisorPriority =
+    preferSmallFast && priority === "balanced" ? "speed" : priority;
+
+  let delta = 0;
+
+  if (effectiveMode === "quality") {
+    // 1. Capacity drives reasoning/coding quality for LLMs
+    delta += isLlmTask ? Math.min(44, capacityLog * 7.5) : Math.min(24, capacityLog * 4.5);
+
+    // 2. Actively penalize tiny <3B models when the user has >=12 GB budget or Hosted API
+    if (
+      isLlmTask &&
+      paramBillions !== null &&
+      paramBillions < 3.0 &&
+      (effectiveDeployment === "hosted-api" || (usableMemoryGb ?? 0) >= 12)
+    ) {
+      delta -= 16;
+    }
+
+    // 3. Prefer full/high precision over heavy quantization when both fit
+    if (isFullPrecision) delta += 6;
+    else if (isHighPrecision) delta += 4;
+
+    // 4. Strongly favor recent generations and weed out stale >3-year-old checkpoints
+    if (ageYears !== null) {
+      if (ageYears <= 1.2) delta += 12;
+      else if (ageYears <= 2.2) delta += 6;
+      else if (ageYears > 3.0) delta -= 12;
+    }
+
+    // 5. Reward using available hardware capacity productively (45%–88% utilization)
+    if (ratio !== null) {
+      if (ratio >= 0.45 && ratio <= 0.88) delta += 12;
+      else if (ratio >= 0.25) delta += 6;
+    }
+
+    return delta;
+  }
+
+  if (effectiveMode === "speed") {
+    // 1. Rank directly on real bandwidth-derived decode throughput when local/private-cloud
+    if (estTokPerSec !== null) {
+      if (estTokPerSec >= 60) delta += 34;
+      else if (estTokPerSec >= 35) delta += 26;
+      else if (estTokPerSec >= 20) delta += 16;
+      else if (estTokPerSec >= 12) delta += 4;
+      else delta -= 16;
+    } else if (paramBillions !== null) {
+      // Hosted API / non-LLM fallback: smaller models yield lower TTFT & latency
+      if (paramBillions <= 4) delta += 26;
+      else if (paramBillions <= 9) delta += 18;
+      else if (paramBillions <= 16) delta += 8;
+      else delta -= 10;
+    }
+
+    // 2. Favor compact footprint & fast quantized weights
+    if (ratio !== null && ratio <= 0.45) delta += 10;
+    if (isQuantizedCompact) delta += 5;
+
+    if (ageYears !== null && ageYears <= 1.5) delta += 6;
+    return delta;
+  }
+
+  if (effectiveMode === "low-cost") {
+    // 1. Minimize hardware/serving cost via compact parameter tiers
+    if (paramBillions !== null) {
+      if (paramBillions <= 4) delta += 22;
+      else if (paramBillions <= 9) delta += 16;
+      else if (paramBillions <= 16) delta += 6;
+      else if (paramBillions > 30) delta -= 14;
+    }
+
+    // 2. Minimize absolute RAM/VRAM needed (cheaper VM / GPU instance tier)
+    if (requiredMemoryGb !== null) {
+      if (requiredMemoryGb <= 4.5) delta += 16;
+      else if (requiredMemoryGb <= 9.0) delta += 12;
+      else if (requiredMemoryGb <= 16.0) delta += 6;
+      else if (requiredMemoryGb > 24.0) delta -= 8;
+    }
+
+    // 3. Favor quantized formats & zero-fee permissive commercial licenses
+    if (isQuantizedCompact) delta += 8;
+    if (licenseStatus === "allowed") delta += 8;
+
+    if (ageYears !== null && ageYears <= 2.0) delta += 5;
+    return delta;
+  }
+
+  // Balanced: modern generation + solid capacity + comfortable headroom + responsive speed
+  delta += Math.min(22, capacityLog * 3.8);
+  if (ratio !== null) {
+    if (ratio >= 0.25 && ratio <= 0.78) delta += 16;
+    else if (ratio < 0.25) delta += 10;
+    else delta += 6;
+  }
+  if (estTokPerSec !== null) {
+    if (estTokPerSec >= 20) delta += 10;
+    else if (estTokPerSec < 10) delta -= 8;
+  }
+  if (ageYears !== null) {
+    if (ageYears <= 1.5) delta += 8;
+    else if (ageYears <= 2.5) delta += 4;
+    else if (ageYears > 3.2) delta -= 6;
+  }
+  return delta;
+}
+
 /**
  * Pure, deterministic recommendation engine over Hugging Face model candidates.
  */
@@ -541,7 +718,7 @@ export function evaluateAdvisorCandidates(
     (req.computeMode === "cloud-gpu" || req.computeMode === "dedicated-gpu") &&
     (req.vramGb ?? 0) > 192;
 
-  const hardwareSpec = mapComputeToHardwareSpec(req);
+  const hardwareSpec = mapComputeToHardwareSpec(req, effectiveDeployment);
   const computeConstraintLabel =
     effectiveDeployment === "hosted-api"
       ? "Remote Serverless API (no local GPU required)"
@@ -574,6 +751,15 @@ export function evaluateAdvisorCandidates(
     }`,
     `Compute: ${computeConstraintLabel}`,
     `Data sensitivity: ${req.dataSensitivity}`,
+    `Optimization: ${
+      req.priority === "speed"
+        ? "Low Latency"
+        : req.priority === "quality"
+          ? "Max Quality"
+          : req.priority === "low-cost"
+            ? "Low Cost"
+            : "Balanced"
+    }`,
     ...(strictPrivacy ? ["Strict Privacy Mode"] : []),
     ...(originFilter === "us-eu"
       ? ["Origin: US & EU Only"]
@@ -792,26 +978,22 @@ export function evaluateAdvisorCandidates(
     if (!report.gated) score += 6;
     else score -= 8;
 
-    if (requiredMemoryGb !== null && usableMemoryGb !== null) {
-      const ratio = requiredMemoryGb / usableMemoryGb;
-      if (req.priority === "speed" || parsedNotes.preferSmallFast) {
-        if (ratio <= 0.45) score += 24;
-        else if (ratio <= 0.7) score += 14;
-        else score += 4;
-      } else if (req.priority === "quality") {
-        if (ratio >= 0.45 && ratio <= 0.85) score += 24;
-        else if (ratio >= 0.25) score += 14;
-        else score += 6;
-      } else {
-        // balanced / low-cost
-        if (ratio >= 0.25 && ratio <= 0.78) score += 22;
-        else if (ratio < 0.25) score += 14;
-        else score += 10;
-      }
-    }
+    score += computeOptimizationScore({
+      priority: req.priority,
+      preferSmallFast: parsedNotes.preferSmallFast,
+      paramBillions: report.hardware.parameterBillions,
+      estTokPerSec,
+      requiredMemoryGb,
+      usableMemoryGb,
+      modelFormat: format,
+      createdAt: meta.createdAt,
+      licenseStatus: report.license.status,
+      effectiveDeployment,
+      task: req.task,
+    });
 
-    if (evalLevel === "instant") score += 14;
-    else if (evalLevel === "smooth") score += 10;
+    if (evalLevel === "instant") score += 10;
+    else if (evalLevel === "smooth") score += 7;
 
     score += Math.min(12, Math.log10(likes + 1) * 3.2);
     score += Math.min(10, Math.log10(downloads + 1) * 1.5);
@@ -1006,9 +1188,14 @@ export function evaluateAdvisorCandidates(
 
 const ADVISOR_RESULT_CACHE = new SharedTtlCache<AdvisorResponse>(
   "advisor-results",
-  200
+  250
 );
-const ADVISOR_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const ADVISOR_POOL_CACHE = new SharedTtlCache<readonly HfModelApiResponse[]>(
+  "advisor-candidate-pools",
+  40
+);
+const ADVISOR_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes for exact config hits
+const ADVISOR_POOL_TTL_MS = 15 * 60 * 1000; // 15 minutes for raw modality pools
 
 function buildAdvisorCacheKey(req: AdvisorRequest): string {
   return JSON.stringify([
@@ -1029,9 +1216,10 @@ function buildAdvisorCacheKey(req: AdvisorRequest): string {
 }
 
 /**
- * Queries Hugging Face Hub API using existing cached `fetchHfModelList` and runs
- * deterministic filtering and ranking, with process-wide TTL caching + in-flight
- * request coalescing to minimize upstream API hits.
+ * Queries Hugging Face Hub API using two-tier caching:
+ * 1. Exact config cache (`ADVISOR_RESULT_CACHE`, 10-min TTL + in-flight coalescing) -> <1ms repeat hits
+ * 2. Modality candidate pool cache (`ADVISOR_POOL_CACHE`, 15-min TTL) -> switching Optimization,
+ *    RAM/VRAM, Origin, or Strict Privacy re-ranks in <5ms with ZERO extra upstream API calls!
  */
 export async function runModelAdvisor(
   req: AdvisorRequest
@@ -1061,35 +1249,41 @@ export async function runModelAdvisor(
           ? "mlx"
           : taskCfg.searchHint;
 
-      const [likedPool, trendingPool, targetedPool] = await Promise.all([
-        fetchHfModelList({
-          sort: "likes",
-          pipelineTag: taskCfg.pipelineTag,
-          limit: 40,
-        }),
-        fetchHfModelList({
-          sort: "trendingScore",
-          pipelineTag: taskCfg.pipelineTag,
-          limit: 30,
-        }),
-        extraSearch
-          ? fetchHfModelList({
-              sort: "downloads",
+      const poolKey = `${req.task}:${isRemoteApi ? "remote" : preferGguf ? "gguf" : preferMlx ? "mlx" : "std"}`;
+
+      const candidates = await ADVISOR_POOL_CACHE.getOrLoad(
+        poolKey,
+        ADVISOR_POOL_TTL_MS,
+        async () => {
+          const [likedPool, trendingPool, targetedPool] = await Promise.all([
+            fetchHfModelList({
+              sort: "likes",
               pipelineTag: taskCfg.pipelineTag,
-              search: extraSearch,
-              limit: 35,
-            })
-          : fetchHfModelList({
-              sort: "downloads",
+              limit: 40,
+            }),
+            fetchHfModelList({
+              sort: "trendingScore",
               pipelineTag: taskCfg.pipelineTag,
               limit: 30,
             }),
-      ]);
-
-      return evaluateAdvisorCandidates(
-        [...targetedPool, ...likedPool, ...trendingPool],
-        req
+            extraSearch
+              ? fetchHfModelList({
+                  sort: "downloads",
+                  pipelineTag: taskCfg.pipelineTag,
+                  search: extraSearch,
+                  limit: 35,
+                })
+              : fetchHfModelList({
+                  sort: "downloads",
+                  pipelineTag: taskCfg.pipelineTag,
+                  limit: 30,
+                }),
+          ]);
+          return [...targetedPool, ...likedPool, ...trendingPool];
+        }
       );
+
+      return evaluateAdvisorCandidates(candidates, req);
     }
   );
 }

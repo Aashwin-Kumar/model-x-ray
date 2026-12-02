@@ -586,7 +586,11 @@ export function AdvisorResultsPanel({
                       osLabel={
                         computeMode === "apple-silicon"
                           ? "macOS & apps"
-                          : "OS/driver reserve"
+                          : computeMode === "cpu-only" &&
+                              activePick.deploymentMethod ===
+                                "Private Cloud Self-Hosted"
+                            ? "Headless Linux"
+                            : "OS/driver reserve"
                       }
                       kvLabel="KV & runtime"
                     />

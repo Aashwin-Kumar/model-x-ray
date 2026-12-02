@@ -207,13 +207,13 @@ describe("Hardware & Memory Realism Validation", () => {
     expect(res.warnings.some((w) => /Under 8 GB VRAM/i.test(w))).toBe(true);
   });
 
-  it("offers accurate Apple Silicon unified memory tiers (no nonexistent 12 GB tier)", () => {
+  it("offers accurate Apple Silicon unified memory tiers (no nonexistent 12 GB tier) while allowing 12 GB on PC CPU", () => {
     const values = APPLE_UNIFIED_RAM_OPTIONS.map((o) => o.value);
     expect(values).not.toContain(12);
     expect(values).toContain(18);
     expect(values).toContain(36);
     expect(values).toContain(48);
-    expect(CPU_RAM_OPTIONS.map((o) => o.value)).not.toContain(12);
+    expect(CPU_RAM_OPTIONS.map((o) => o.value)).toContain(12);
   });
 });
 
@@ -663,6 +663,181 @@ describe("End-to-End Engine Edge Cases & Spec Verification", () => {
     });
     expect(excludeUk.recommendations.map((r) => r.repoId)).not.toContain(
       "stabilityai/sdxl-turbo"
+    );
+  });
+
+  it("uses ~1.0 GB headless Linux reserve for CPU Private Cloud (7.0 GB usable on 8 GB) vs ~3.5 GB desktop reserve (4.5 GB), and hides RAM warnings on Hosted API", () => {
+    const localVal = validateAdvisorSpec({
+      task: "chat",
+      computeMode: "cpu-only",
+      ramGb: 8,
+      vramGb: null,
+      deploymentMode: "local-offline",
+      dataSensitivity: "internal",
+    });
+    expect(localVal.warnings.some((w) => /~4\.5 GB usable/i.test(w))).toBe(true);
+
+    const cloudVal = validateAdvisorSpec({
+      task: "chat",
+      computeMode: "cpu-only",
+      ramGb: 8,
+      vramGb: null,
+      deploymentMode: "private-cloud",
+      dataSensitivity: "internal",
+    });
+    expect(cloudVal.warnings.some((w) => /~7\.0 GB usable.*headless Linux/i.test(w))).toBe(true);
+
+    const hostedVal = validateAdvisorSpec({
+      task: "chat",
+      computeMode: "cpu-only",
+      ramGb: 8,
+      vramGb: null,
+      deploymentMode: "hosted-api",
+      dataSensitivity: "public",
+    });
+    expect(hostedVal.warnings).toHaveLength(0);
+
+    const smallFixtures: HfModelApiResponse[] = [
+      {
+        id: "Qwen/Qwen2.5-3B-Instruct-GGUF",
+        author: "Qwen",
+        pipeline_tag: "text-generation",
+        tags: ["conversational", "instruct", "gguf"],
+        downloads: 1_500_000,
+        likes: 900,
+        safetensors: { total: 3_090_000_000 },
+        cardData: { license: "apache-2.0" },
+        createdAt: "2025-01-15T00:00:00.000Z",
+      },
+    ];
+
+    const localEngine = evaluateAdvisorCandidates(smallFixtures, {
+      task: "chat",
+      computeMode: "cpu-only",
+      ramGb: 8,
+      vramGb: null,
+      deploymentMode: "local-offline",
+      dataSensitivity: "internal",
+      priority: "balanced",
+    });
+    const privateCloudEngine = evaluateAdvisorCandidates(smallFixtures, {
+      task: "chat",
+      computeMode: "cpu-only",
+      ramGb: 8,
+      vramGb: null,
+      deploymentMode: "private-cloud",
+      dataSensitivity: "internal",
+      priority: "balanced",
+    });
+
+    expect(localEngine.recommendations[0]?.usableMemoryGb).toBe(4.5);
+    expect(privateCloudEngine.recommendations[0]?.usableMemoryGb).toBe(7);
+  });
+
+  it("differentiates Max Quality, Low Latency, and Low Cost meaningfully (including on Hosted API)", () => {
+    const optFixtures: HfModelApiResponse[] = [
+      {
+        id: "Qwen/Qwen2.5-14B-Instruct",
+        author: "Qwen",
+        pipeline_tag: "text-generation",
+        tags: ["conversational", "instruct", "safetensors"],
+        inference: "warm",
+        downloads: 1_800_000,
+        likes: 1600,
+        safetensors: { total: 14_700_000_000, parameters: { BF16: 14_700_000_000 } },
+        cardData: { license: "apache-2.0" },
+        createdAt: "2026-01-10T00:00:00.000Z",
+      },
+      {
+        id: "Qwen/Qwen2.5-1.5B-Instruct-GGUF",
+        author: "Qwen",
+        pipeline_tag: "text-generation",
+        tags: ["conversational", "instruct", "gguf"],
+        inference: "warm",
+        downloads: 1_800_000,
+        likes: 1600,
+        safetensors: { total: 1_540_000_000 },
+        cardData: { license: "apache-2.0" },
+        createdAt: "2026-01-10T00:00:00.000Z",
+      },
+      {
+        id: "mistralai/Legacy-7B-Instruct-2022",
+        author: "mistralai",
+        pipeline_tag: "text-generation",
+        tags: ["conversational", "instruct", "safetensors"],
+        inference: "warm",
+        downloads: 1_800_000,
+        likes: 1600,
+        safetensors: { total: 7_240_000_000, parameters: { BF16: 7_240_000_000 } },
+        cardData: { license: "apache-2.0" },
+        createdAt: "2022-06-01T00:00:00.000Z",
+      },
+    ];
+
+    const maxQuality = evaluateAdvisorCandidates(optFixtures, {
+      task: "chat",
+      computeMode: "dedicated-gpu",
+      ramGb: 64,
+      vramGb: 32,
+      deploymentMode: "local-offline",
+      dataSensitivity: "internal",
+      priority: "quality",
+    });
+    expect(maxQuality.recommendations[0]?.repoId).toBe(
+      "Qwen/Qwen2.5-14B-Instruct"
+    );
+
+    const lowLatency = evaluateAdvisorCandidates(optFixtures, {
+      task: "chat",
+      computeMode: "dedicated-gpu",
+      ramGb: 64,
+      vramGb: 32,
+      deploymentMode: "local-offline",
+      dataSensitivity: "internal",
+      priority: "speed",
+    });
+    expect(lowLatency.recommendations[0]?.repoId).toBe(
+      "Qwen/Qwen2.5-1.5B-Instruct-GGUF"
+    );
+
+    const lowCost = evaluateAdvisorCandidates(optFixtures, {
+      task: "chat",
+      computeMode: "dedicated-gpu",
+      ramGb: 64,
+      vramGb: 32,
+      deploymentMode: "local-offline",
+      dataSensitivity: "internal",
+      priority: "low-cost",
+    });
+    expect(lowCost.recommendations[0]?.repoId).toBe(
+      "Qwen/Qwen2.5-1.5B-Instruct-GGUF"
+    );
+
+    // Hosted API also differentiates Max Quality (14B) vs Low Latency (1.5B)
+    const hostedQuality = evaluateAdvisorCandidates(optFixtures, {
+      task: "chat",
+      computeMode: "cpu-only",
+      ramGb: 16,
+      vramGb: null,
+      deploymentMode: "hosted-api",
+      dataSensitivity: "public",
+      priority: "quality",
+    });
+    expect(hostedQuality.recommendations[0]?.repoId).toBe(
+      "Qwen/Qwen2.5-14B-Instruct"
+    );
+
+    const hostedSpeed = evaluateAdvisorCandidates(optFixtures, {
+      task: "chat",
+      computeMode: "cpu-only",
+      ramGb: 16,
+      vramGb: null,
+      deploymentMode: "hosted-api",
+      dataSensitivity: "public",
+      priority: "speed",
+    });
+    expect(hostedSpeed.recommendations[0]?.repoId).toBe(
+      "Qwen/Qwen2.5-1.5B-Instruct-GGUF"
     );
   });
 });
