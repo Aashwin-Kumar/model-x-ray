@@ -32,7 +32,10 @@ export async function GET(request: Request): Promise<NextResponse> {
   try {
     // Load Hugging Face metadata & deterministic checks immediately without blocking on external AI
     const includeAi = searchParams.get("ai") === "1";
-    const report = await analyzeModel(parsed.data.model, { includeAi });
+    const report = await analyzeModel(parsed.data.model, {
+      includeAi,
+      allowHfSearchFallback: true,
+    });
     return NextResponse.json(report, {
       status: 200,
       headers: {
@@ -49,6 +52,7 @@ export async function GET(request: Request): Promise<NextResponse> {
             code: error.code,
             message: error.message,
             suggestion: error.suggestion,
+            candidates: error.candidates ?? [],
           },
         },
         { status: error.statusCode }

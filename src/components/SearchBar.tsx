@@ -2,40 +2,55 @@
 
 import {
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ClipboardEvent,
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
-import { ArrowRight, Clock, Search, X } from "lucide-react";
+import { ArrowRight, Clock, Search, ShieldCheck, Sparkles, X } from "lucide-react";
 import { normalizeModelInput } from "@/lib/analyzer/normalize";
-import { AnalyzerError } from "@/lib/analyzer/types";
 import {
+  AnalyzerError,
+  type ModelSearchSuggestion,
+} from "@/lib/analyzer/types";
+import {
+  getCachedDiscoveryFeed,
   getRecentCachedModels,
   type RecentCachedModel,
 } from "@/lib/client-cache";
+import { getSharedModelDsaIndex } from "@/lib/search-index";
 
 /**
  * Extracts a clean `org/model` slug when the user pastes a Hugging Face URL
- * (including /tree/..., /blob/..., query params, or trailing slashes).
- * Returns null if the pasted text is not a Hugging Face URL.
+ * (including /tree/..., /blob/..., query params, or trailing slashes) or CLI command.
  */
 export function extractSlugFromPastedText(rawText: string): string | null {
   const trimmed = rawText.trim();
   if (!trimmed) return null;
 
-  const isHfUrl =
+  const isHfUrlOrCli =
     /^https?:\/\/(www\.)?(huggingface\.co|hf\.co)\//i.test(trimmed) ||
-    /^(www\.)?(huggingface\.co|hf\.co)\//i.test(trimmed);
+    /^(www\.)?(huggingface\.co|hf\.co)\//i.test(trimmed) ||
+    /^(?:huggingface-cli\s+download|hf\s+download|vllm\s+serve|ollama\s+(?:run|pull)|lms\s+get)\s+/i.test(
+      trimmed
+    );
 
-  if (!isHfUrl) return null;
+  if (!isHfUrlOrCli) return null;
 
   try {
     return normalizeModelInput(trimmed);
   } catch {
     return null;
   }
+}
+
+function formatCompactCount(val: number): string {
+  return new Intl.NumberFormat("en-US", {
+    notation: "compact",
+    maximumFractionDigits: 1,
+  }).format(val);
 }
 
 export interface PresetExample {
@@ -68,6 +83,8 @@ export function SearchBar({
   const [validationError, setValidationError] = useState<string | null>(null);
   const [isFocused, setIsFocused] = useState(false);
   const [recentModels, setRecentModels] = useState<readonly RecentCachedModel[]>([]);
+  const [indexRevision, setIndexRevision] = useState<number>(0);
+  const [highlightedIndex, setHighlightedIndex] = useState<number>(-1);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   // Global "/" shortcut to focus and select the search input
@@ -108,6 +125,103 @@ export function SearchBar({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, []);
 
+  const trimmedQuery = value.trim();
+  const isUrlInput = /^https?:\/\//i.test(trimmedQuery);
+  const shouldSuggest =
+    isFocused && !isLoading && !isUrlInput && trimmedQuery.length >= 2;
+
+  // Tier 1 (0ms, 0 network calls): Synchronous in-browser DSA search
+  // (Trie + Inverted Trigrams + Bounded Damerau–Levenshtein + Min-Heap Top-K)
+  const localScored = useMemo(() => {
+    void indexRevision; // Re-evaluate when Supabase/cache enriches the shared DSA index
+    if (!shouldSuggest) return [];
+    return getSharedModelDsaIndex().search(trimmedQuery, 6);
+  }, [shouldSuggest, trimmedQuery, indexRevision]);
+
+  const liveSuggestions: readonly ModelSearchSuggestion[] = useMemo(
+    () => localScored.map((entry) => entry.suggestion),
+    [localScored]
+  );
+
+  // Tier 2 (450ms debounce, Supabase-only, 0 Hugging Face API hits!):
+  // Only fires when >= 3 chars AND in-browser DSA index has < 3 strong matches.
+  const needsRemoteDbLookup =
+    shouldSuggest &&
+    trimmedQuery.length >= 3 &&
+    (localScored.length < 3 || (localScored[0]?.score ?? 0) < 75);
+
+  useEffect(() => {
+    if (!needsRemoteDbLookup) return;
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      fetch(`/api/model-search?q=${encodeURIComponent(trimmedQuery)}`, {
+        signal: controller.signal,
+      })
+        .then(async (res) => {
+          if (!res.ok) return;
+          const data = (await res.json()) as {
+            suggestions?: readonly ModelSearchSuggestion[];
+          };
+          if (
+            !controller.signal.aborted &&
+            data.suggestions &&
+            data.suggestions.length > 0
+          ) {
+            // Permanently enrich the browser's DSA index so future keystrokes cost 0 calls!
+            getSharedModelDsaIndex().upsertMany(data.suggestions);
+            setIndexRevision((rev) => rev + 1);
+          }
+        })
+        .catch(() => undefined);
+    }, 450);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [needsRemoteDbLookup, trimmedQuery]);
+
+  const handleFocus = () => {
+    const recents = getRecentCachedModels(10);
+    setRecentModels(recents.slice(0, 5));
+
+    // Hydrate in-browser DSA index with cached recents + cached trending feed (0 network calls)
+    const dsa = getSharedModelDsaIndex();
+    for (const r of recents) {
+      const [author = "org", modelName = r.repoId] = r.repoId.split("/");
+      dsa.upsert({
+        repoId: r.repoId,
+        author,
+        modelName,
+        taskLabel: r.taskLabel,
+        parameterDisplay: r.parameterDisplay,
+        downloads30d: 50_000,
+        likes: 200,
+        isVerifiedOrg: false,
+      });
+    }
+    const discovery = getCachedDiscoveryFeed();
+    if (discovery) {
+      for (const col of discovery.collections) {
+        for (const item of col.items) {
+          dsa.upsert({
+            repoId: item.repoId,
+            author: item.author,
+            modelName: item.modelName,
+            taskLabel: item.taskLabel,
+            parameterDisplay: item.parameterDisplay,
+            downloads30d: item.downloads30d,
+            likes: item.likes,
+            isVerifiedOrg: false,
+          });
+        }
+      }
+    }
+    setIndexRevision((rev) => rev + 1);
+    setIsFocused(true);
+  };
+
   const handlePaste = (event: ClipboardEvent<HTMLInputElement>) => {
     const pasted = event.clipboardData.getData("text");
     const slug = extractSlugFromPastedText(pasted);
@@ -118,11 +232,59 @@ export function SearchBar({
     }
   };
 
+  const handleSelectRepo = (repoId: string) => {
+    setValidationError(null);
+    setIsFocused(false);
+    setHighlightedIndex(-1);
+    inputRef.current?.blur();
+    onChange(repoId);
+    onAnalyze(repoId);
+  };
+
+  const showLiveDropdown = shouldSuggest && liveSuggestions.length > 0;
+  const showRecentDropdown =
+    isFocused && !isLoading && trimmedQuery.length < 2 && recentModels.length > 0;
+
+  const activeListLength = showLiveDropdown
+    ? liveSuggestions.length
+    : showRecentDropdown
+      ? recentModels.length
+      : 0;
+
   const handleInputKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
     if (event.key === "Escape") {
       event.preventDefault();
       setIsFocused(false);
+      setHighlightedIndex(-1);
       inputRef.current?.blur();
+      return;
+    }
+
+    if (activeListLength > 0) {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        setHighlightedIndex((prev) =>
+          prev < activeListLength - 1 ? prev + 1 : 0
+        );
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        setHighlightedIndex((prev) =>
+          prev > 0 ? prev - 1 : activeListLength - 1
+        );
+        return;
+      }
+      if (event.key === "Enter" && highlightedIndex >= 0) {
+        event.preventDefault();
+        const pickedRepoId = showLiveDropdown
+          ? liveSuggestions[highlightedIndex]?.repoId
+          : recentModels[highlightedIndex]?.repoId;
+        if (pickedRepoId) {
+          handleSelectRepo(pickedRepoId);
+          return;
+        }
+      }
     }
   };
 
@@ -132,6 +294,7 @@ export function SearchBar({
       const normalized = normalizeModelInput(value);
       setValidationError(null);
       setIsFocused(false);
+      setHighlightedIndex(-1);
       inputRef.current?.blur();
       onAnalyze(normalized);
     } catch (error: unknown) {
@@ -142,16 +305,6 @@ export function SearchBar({
       }
     }
   };
-
-  const handleExampleClick = (repoId: string) => {
-    setValidationError(null);
-    setIsFocused(false);
-    inputRef.current?.blur();
-    onChange(repoId);
-    onAnalyze(repoId);
-  };
-
-  const showRecentDropdown = isFocused && !isLoading && recentModels.length > 0;
 
   return (
     <div className="relative mx-auto w-full max-w-2xl">
@@ -177,16 +330,14 @@ export function SearchBar({
             value={value}
             onChange={(event) => {
               onChange(event.target.value);
+              setHighlightedIndex(-1);
               if (validationError) setValidationError(null);
             }}
             onPaste={handlePaste}
             onKeyDown={handleInputKeyDown}
-            onFocus={() => {
-              setRecentModels(getRecentCachedModels(5));
-              setIsFocused(true);
-            }}
+            onFocus={handleFocus}
             onBlur={() => setIsFocused(false)}
-            placeholder="Paste a Hugging Face link or model name…"
+            placeholder="Paste a Hugging Face link or type any model name…"
             autoComplete="off"
             spellCheck={false}
             aria-invalid={validationError !== null}
@@ -212,6 +363,7 @@ export function SearchBar({
               onClick={() => {
                 onChange("");
                 setValidationError(null);
+                setHighlightedIndex(-1);
               }}
               aria-label="Clear search"
               className="mr-1.5 rounded-lg p-1.5 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
@@ -232,6 +384,76 @@ export function SearchBar({
           </button>
         </div>
 
+        {/* Instant In-Browser DSA Autocomplete Dropdown (0 HF API hits) */}
+        {showLiveDropdown && (
+          <div
+            role="listbox"
+            aria-label="Matching Hugging Face models"
+            className="mxr-fade-in absolute left-0 right-0 top-full z-30 mt-1.5 overflow-hidden rounded-md border border-[var(--border-hover)] bg-[var(--bg-card)] text-left shadow-xl"
+          >
+            <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2">
+              <span className="font-tech inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--accent-text)]">
+                <Sparkles className="h-3 w-3" aria-hidden="true" />
+                <span>Matching Hugging Face models</span>
+              </span>
+              <span className="font-tech text-[10px] text-[var(--text-muted)]">
+                ↑↓ to select · Esc to close
+              </span>
+            </div>
+
+            <ul className="divide-y divide-[var(--border-subtle)]">
+              {liveSuggestions.map((item, idx) => {
+                const isHighlighted = idx === highlightedIndex;
+                return (
+                  <li key={item.repoId}>
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={isHighlighted}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onMouseEnter={() => setHighlightedIndex(idx)}
+                      onClick={() => handleSelectRepo(item.repoId)}
+                      className={`flex w-full cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors ${
+                        isHighlighted
+                          ? "bg-[var(--bg-surface)]"
+                          : "hover:bg-[var(--bg-surface)]/70"
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <p className="truncate text-sm font-semibold text-[var(--text-primary)]">
+                            <span className="font-normal text-[var(--text-muted)]">
+                              {item.author}/
+                            </span>
+                            {item.modelName}
+                          </p>
+                          {item.isVerifiedOrg && (
+                            <ShieldCheck
+                              className="h-3.5 w-3.5 shrink-0 text-[var(--accent-text)]"
+                              aria-label="Verified publisher"
+                            />
+                          )}
+                        </div>
+                        <p className="font-tech truncate text-[11px] text-[var(--text-muted)]">
+                          {item.taskLabel}
+                          {item.downloads30d > 0
+                            ? ` · ${formatCompactCount(item.downloads30d)} dl/30d`
+                            : ""}
+                        </p>
+                      </div>
+                      {item.parameterDisplay !== "Unknown" && (
+                        <span className="font-tech tabular-nums shrink-0 rounded-xs bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
+                          {item.parameterDisplay}
+                        </span>
+                      )}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        )}
+
         {/* Recent Models Dropdown */}
         {showRecentDropdown && (
           <div
@@ -249,30 +471,40 @@ export function SearchBar({
               </span>
             </div>
             <ul className="divide-y divide-[var(--border-subtle)]">
-              {recentModels.map((item) => (
-                <li key={item.repoId}>
-                  <button
-                    type="button"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => handleExampleClick(item.repoId)}
-                    className="flex w-full cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-[var(--bg-surface)]"
-                  >
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-semibold text-[var(--text-primary)]">
-                        {item.repoId}
-                      </p>
-                      <p className="font-tech truncate text-[11px] text-[var(--text-muted)]">
-                        {item.taskLabel}
-                      </p>
-                    </div>
-                    {item.parameterDisplay !== "Unknown" && (
-                      <span className="font-tech tabular-nums shrink-0 rounded-xs bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
-                        {item.parameterDisplay}
-                      </span>
-                    )}
-                  </button>
-                </li>
-              ))}
+              {recentModels.map((item, idx) => {
+                const isHighlighted = idx === highlightedIndex;
+                return (
+                  <li key={item.repoId}>
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={isHighlighted}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onMouseEnter={() => setHighlightedIndex(idx)}
+                      onClick={() => handleSelectRepo(item.repoId)}
+                      className={`flex w-full cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors ${
+                        isHighlighted
+                          ? "bg-[var(--bg-surface)]"
+                          : "hover:bg-[var(--bg-surface)]"
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-semibold text-[var(--text-primary)]">
+                          {item.repoId}
+                        </p>
+                        <p className="font-tech truncate text-[11px] text-[var(--text-muted)]">
+                          {item.taskLabel}
+                        </p>
+                      </div>
+                      {item.parameterDisplay !== "Unknown" && (
+                        <span className="font-tech tabular-nums shrink-0 rounded-xs bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
+                          {item.parameterDisplay}
+                        </span>
+                      )}
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
           </div>
         )}
@@ -303,7 +535,7 @@ export function SearchBar({
               <button
                 type="button"
                 disabled={isLoading}
-                onClick={() => handleExampleClick(example.repoId)}
+                onClick={() => handleSelectRepo(example.repoId)}
                 className="text-[var(--text-secondary)] transition-colors hover:text-[var(--accent-text)] focus:outline-none focus:underline disabled:opacity-50"
               >
                 {example.label}

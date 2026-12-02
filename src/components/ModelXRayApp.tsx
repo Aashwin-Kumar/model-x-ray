@@ -3,7 +3,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import type { HardwareCheckInput } from "@/lib/analyzer/compatibility-engine";
-import type { ModelUnderstanding, ModelXRayReport } from "@/lib/analyzer/types";
+import type {
+  ModelSearchSuggestion,
+  ModelUnderstanding,
+  ModelXRayReport,
+} from "@/lib/analyzer/types";
 import {
   getCachedReport,
   patchCachedReportUnderstanding,
@@ -34,6 +38,7 @@ interface ErrorPayload {
   error?: {
     message?: string;
     suggestion?: string;
+    candidates?: readonly ModelSearchSuggestion[];
   };
 }
 
@@ -300,14 +305,17 @@ export function ModelXRayApp() {
       };
       window.addEventListener("offline", handleOffline);
 
-      // Kick off Hugging Face metadata + AI understanding in parallel at t=0;
-      // server-side in-flight coalescing shares one HF Hub fetch across both requests.
-      const understandingPromise = fetch(
-        `/api/understanding?model=${encodeURIComponent(modelInput)}`,
-        { signal: controller.signal }
-      );
-      // Prevent unhandled rejection if analyze fails or cancels early
-      void understandingPromise.catch(() => undefined);
+      // Kick off Hugging Face metadata + AI understanding in parallel at t=0 when `org/model` is explicit;
+      // when `org/` was omitted (single segment), let `/api/analyze` resolve the canonical `org/model` first.
+      const hasOrgPrefix = modelInput.trim().includes("/");
+      const understandingPromise = hasOrgPrefix
+        ? fetch(`/api/understanding?model=${encodeURIComponent(modelInput)}`, {
+            signal: controller.signal,
+          })
+        : undefined;
+      if (understandingPromise) {
+        void understandingPromise.catch(() => undefined);
+      }
 
       try {
         const response = await fetch(
@@ -318,28 +326,36 @@ export function ModelXRayApp() {
         const data: unknown = await response.json();
 
         if (!response.ok) {
+          const isActiveRequest = abortRef.current === controller;
           controller.abort();
-          const errBody = data as ErrorPayload;
-          setReport(null);
-          setError({
-            kind:
-              response.status === 404
-                ? "not-found"
-                : response.status === 504
-                  ? "timeout"
-                  : "error",
-            message:
-              errBody.error?.message ??
-              "That model could not be found or loaded.",
-            suggestion:
-              errBody.error?.suggestion ??
-              "Check the spelling or make sure the model is publicly available on Hugging Face.",
-          });
+          if (isActiveRequest) {
+            const errBody = data as ErrorPayload;
+            setReport(null);
+            setIsLoading(false);
+            setError({
+              kind:
+                response.status === 404
+                  ? "not-found"
+                  : response.status === 504
+                    ? "timeout"
+                    : "error",
+              message:
+                errBody.error?.message ??
+                "That model could not be found or loaded.",
+              suggestion:
+                errBody.error?.suggestion ??
+                "Check the spelling or make sure the model is publicly available on Hugging Face.",
+              candidates: errBody.error?.candidates,
+            });
+          }
           return;
         }
 
         const typedReport = data as ModelXRayReport;
         setCachedReport(typedReport, modelInput);
+        if (typedReport.repoId.toLowerCase() !== modelInput.trim().toLowerCase()) {
+          setCachedReport(typedReport, typedReport.repoId);
+        }
         setReport(typedReport);
         setInput(typedReport.repoId);
         setIsLoading(false);
@@ -388,41 +404,54 @@ export function ModelXRayApp() {
         if (
           typedReport.understanding.generatedBy === "primary-source-synthesis"
         ) {
+          const reusePromise =
+            understandingPromise &&
+            typedReport.repoId.toLowerCase() === modelInput.trim().toLowerCase()
+              ? understandingPromise
+              : undefined;
           void upgradeUnderstanding(
             typedReport.repoId,
             controller.signal,
-            understandingPromise
+            reusePromise
           );
         } else {
           setAiStatus("idle");
         }
       } catch (err: unknown) {
         if (err instanceof Error && err.name === "AbortError") {
+          // Only stay silent if superseded/cancelled externally; otherwise clear loading
+          if (abortRef.current === controller) {
+            setIsLoading(false);
+          }
           return;
         }
 
+        const isActiveRequest = abortRef.current === controller;
         controller.abort();
-        setReport(null);
-        if (isNetworkOfflineError(err)) {
-          setError({
-            kind: "offline",
-            message:
-              "Connection interrupted while checking this model. Check your connection and try again.",
-            suggestion: "Once your connection is restored, retry below.",
-          });
-        } else {
-          setError({
-            kind: "error",
-            message: "We couldn’t reach the analysis service right now.",
-            suggestion: "Please try again in a moment.",
-          });
+        if (isActiveRequest) {
+          setReport(null);
+          setIsLoading(false);
+          if (isNetworkOfflineError(err)) {
+            setError({
+              kind: "offline",
+              message:
+                "Connection interrupted while checking this model. Check your connection and try again.",
+              suggestion: "Once your connection is restored, retry below.",
+            });
+          } else {
+            setError({
+              kind: "error",
+              message: "We couldn’t reach the analysis service right now.",
+              suggestion: "Please try again in a moment.",
+            });
+          }
         }
       } finally {
         window.removeEventListener("offline", handleOffline);
         if (inFlightModelRef.current === normalizedKey) {
           inFlightModelRef.current = null;
         }
-        if (!controller.signal.aborted) {
+        if (abortRef.current === controller) {
           setIsLoading(false);
         }
       }
@@ -625,6 +654,7 @@ export function ModelXRayApp() {
               error={error}
               onRetry={handleRetryModel}
               onReset={handleReset}
+              onSelectSuggestion={(repoId) => void runAnalysis(repoId)}
             />
           )}
 

@@ -1,5 +1,9 @@
 import { resolveModelOrigin } from "../origin-engine";
 import {
+  getSharedModelDsaIndex,
+  LEGACY_HF_ROOT_REPOS,
+} from "../search-index";
+import {
   CURRENT_SCHEMA_VERSION,
   getSnapshot,
   upsertReportSnapshot,
@@ -14,17 +18,19 @@ import {
 } from "./hf-client";
 import { buildInstallationSnippets } from "./installation-engine";
 import { analyzeLicense } from "./license-engine";
+import { resolveMissingOrNotFoundModel } from "./model-search";
 import { normalizeModelInput } from "./normalize";
 import { parseReadme } from "./readme-parser";
 import { SharedTtlCache } from "./server-cache";
 import { analyzeTaxonomy } from "./taxonomy-engine";
-import type {
-  BenchmarkEntry,
-  ChatTemplateCapabilities,
-  HfModelApiResponse,
-  HfTokenizerConfig,
-  ModelUnderstanding,
-  ModelXRayReport,
+import {
+  AnalyzerError,
+  type BenchmarkEntry,
+  type ChatTemplateCapabilities,
+  type HfModelApiResponse,
+  type HfTokenizerConfig,
+  type ModelUnderstanding,
+  type ModelXRayReport,
 } from "./types";
 
 /**
@@ -106,6 +112,14 @@ function extractStructuredBenchmarks(
 
 export interface AnalyzeModelOptions {
   readonly includeAi?: boolean;
+  /**
+   * Enables rate-limited 1-call HF search fallback on 404/omitted-org inputs.
+   * Enabled ONLY on interactive `/api/analyze` requests; kept `false` on SSR
+   * `/models/[...slug]` routes so search bots/scanners cost 0 HF search hits.
+   */
+  readonly allowHfSearchFallback?: boolean;
+  /** Internal recursion guard when auto-resolving an omitted `org/` prefix. */
+  readonly _isAutoResolved?: boolean;
 }
 
 /**
@@ -118,6 +132,39 @@ export async function analyzeModel(
 ): Promise<ModelXRayReport> {
   const repoId = normalizeModelInput(rawInput);
   const cacheKey = repoId.toLowerCase();
+
+  // Pre-check omitted `org/` BEFORE touching Hugging Face (`0` wasted 404 API hits!):
+  // Only ~15 legacy 2019 repos (`LEGACY_HF_ROOT_REPOS`) exist without an `org/` slash.
+  if (
+    !repoId.includes("/") &&
+    !LEGACY_HF_ROOT_REPOS.has(cacheKey) &&
+    !options?._isAutoResolved
+  ) {
+    const { resolvedRepoId, suggestions } = await resolveMissingOrNotFoundModel(
+      repoId,
+      { allowHfNetwork: Boolean(options?.allowHfSearchFallback) }
+    );
+
+    if (resolvedRepoId && resolvedRepoId.toLowerCase() !== cacheKey) {
+      return analyzeModel(resolvedRepoId, {
+        ...options,
+        _isAutoResolved: true,
+      });
+    }
+
+    const hint =
+      suggestions.length > 0
+        ? `Hugging Face model IDs include a publisher prefix (for example, "${suggestions[0]!.repoId}"). Click a match below or check the spelling.`
+        : "Include the publisher prefix like owner/model-name (e.g., microsoft/bitnet-b1.58-2B-4T).";
+    throw new AnalyzerError(
+      "NOT_FOUND",
+      `Model "${repoId}" was not found without its publisher prefix.`,
+      404,
+      hint,
+      suggestions
+    );
+  }
+
   const cachedReport = reportCache.get(cacheKey);
   if (
     cachedReport &&
@@ -279,6 +326,18 @@ export async function analyzeModel(
           await upsertUnderstandingSnapshot(repoId, understanding);
         }
 
+        // Enrich the in-memory O(1) DSA index with every verified analyzed model
+        getSharedModelDsaIndex().upsert({
+          repoId: assembled.repoId,
+          author: assembled.author,
+          modelName: assembled.modelName,
+          taskLabel: assembled.taxonomy.taskLabel,
+          parameterDisplay: assembled.hardware.parameterDisplay,
+          downloads30d: assembled.downloads,
+          likes: assembled.likes,
+          isVerifiedOrg: assembled.origin?.confidence === "verified_org",
+        });
+
         reportCache.set(cacheKey, assembled, REPORT_CACHE_TTL_MS);
         return assembled;
       } catch (error: unknown) {
@@ -296,6 +355,39 @@ export async function analyzeModel(
             },
           };
         }
+
+        // Smart Missing-`org/` Auto-Resolution & "Did You Mean?" Suggestions on 404
+        if (error instanceof AnalyzerError && error.code === "NOT_FOUND") {
+          const { resolvedRepoId, suggestions } =
+            await resolveMissingOrNotFoundModel(repoId, {
+              allowHfNetwork: Boolean(options?.allowHfSearchFallback),
+            });
+
+          if (
+            resolvedRepoId &&
+            resolvedRepoId.toLowerCase() !== repoId.toLowerCase() &&
+            !options?._isAutoResolved
+          ) {
+            return analyzeModel(resolvedRepoId, {
+              ...options,
+              _isAutoResolved: true,
+            });
+          }
+
+          if (suggestions.length > 0) {
+            const hint = !repoId.includes("/")
+              ? `Hugging Face model IDs include a publisher prefix (for example, "${suggestions[0]!.repoId}"). Click a match below or check the spelling.`
+              : "Check the spelling or select one of the closest matching Hugging Face repositories below.";
+            throw new AnalyzerError(
+              "NOT_FOUND",
+              `Model "${repoId}" was not found on Hugging Face Hub.`,
+              404,
+              hint,
+              suggestions
+            );
+          }
+        }
+
         throw error;
       }
     },

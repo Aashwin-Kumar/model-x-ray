@@ -12,6 +12,41 @@ const HF_HOSTS = new Set([
 const NON_MODEL_PREFIXES = new Set(["datasets", "spaces", "collections", "docs", "models"]);
 
 /**
+ * Strips surrounding quotes and common CLI command prefixes that developers
+ * frequently copy-paste from READMEs or terminal history:
+ * - `huggingface-cli download microsoft/phi-4 --local-dir ...`
+ * - `hf download Qwen/Qwen2.5-7B-Instruct`
+ * - `ollama run hf.co/bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M`
+ * - `vllm serve meta-llama/Llama-3.1-8B-Instruct`
+ */
+function stripCliWrappers(raw: string): string {
+  let cleaned = raw.trim().replace(/^['"`]+|['"`]+$/g, "").trim();
+
+  const cliMatch = cleaned.match(
+    /^(?:huggingface-cli\s+download|hf\s+download|vllm\s+serve|ollama\s+(?:run|pull)|lms\s+get)\s+([^\s]+)/i
+  );
+  if (cliMatch?.[1]) {
+    cleaned = cliMatch[1].replace(/^['"`]+|['"`]+$/g, "");
+    // Strip Ollama `:Q4_K_M` quantization tag suffix if present on hf.co/... or org/model:tag
+    if (cleaned.includes(":")) {
+      const protoMatch = cleaned.match(/^(https?:\/\/)(.+)$/i);
+      if (protoMatch) {
+        const rest = protoMatch[2]!;
+        const colonIdx = rest.indexOf(":");
+        cleaned =
+          colonIdx !== -1
+            ? `${protoMatch[1]}${rest.slice(0, colonIdx)}`
+            : cleaned;
+      } else {
+        cleaned = cleaned.split(":")[0]!;
+      }
+    }
+  }
+
+  return cleaned.trim();
+}
+
+/**
  * Normalizes a raw Hugging Face model ID or Hub URL into a clean canonical repoId.
  *
  * Examples:
@@ -20,7 +55,7 @@ const NON_MODEL_PREFIXES = new Set(["datasets", "spaces", "collections", "docs",
  * - "https://hf.co/openai/whisper-large-v3?tab=files#readme" -> "openai/whisper-large-v3"
  */
 export function normalizeModelInput(rawInput: string): string {
-  const trimmed = rawInput.trim();
+  const trimmed = stripCliWrappers(rawInput);
   if (!trimmed) {
     throw new AnalyzerError(
       "INVALID_INPUT",

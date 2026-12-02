@@ -1,4 +1,13 @@
-import { AlertCircle, Clock, RefreshCw, WifiOff } from "lucide-react";
+import {
+  AlertCircle,
+  ArrowRight,
+  Clock,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
+  WifiOff,
+} from "lucide-react";
+import type { ModelSearchSuggestion } from "@/lib/analyzer/types";
 
 export type ApiErrorKind = "not-found" | "timeout" | "offline" | "error";
 
@@ -6,15 +15,29 @@ export interface ApiErrorState {
   readonly kind?: ApiErrorKind;
   readonly message: string;
   readonly suggestion: string;
+  readonly candidates?: readonly ModelSearchSuggestion[];
 }
 
 interface ErrorAlertProps {
   error: ApiErrorState;
   onRetry?: () => void;
   onReset?: () => void;
+  onSelectSuggestion?: (repoId: string) => void;
 }
 
-export function ErrorAlert({ error, onRetry, onReset }: ErrorAlertProps) {
+function formatCompactCount(val: number): string {
+  return new Intl.NumberFormat("en-US", {
+    notation: "compact",
+    maximumFractionDigits: 1,
+  }).format(val);
+}
+
+export function ErrorAlert({
+  error,
+  onRetry,
+  onReset,
+  onSelectSuggestion,
+}: ErrorAlertProps) {
   const kind = error.kind ?? "error";
 
   const Icon =
@@ -25,7 +48,12 @@ export function ErrorAlert({ error, onRetry, onReset }: ErrorAlertProps) {
       ? "Connection interrupted"
       : kind === "timeout"
         ? "Request timed out"
-        : "We couldn’t load that model";
+        : "We couldn’t find that exact model ID";
+
+  const hasCandidates =
+    Boolean(onSelectSuggestion) &&
+    Array.isArray(error.candidates) &&
+    error.candidates.length > 0;
 
   return (
     <div
@@ -46,6 +74,52 @@ export function ErrorAlert({ error, onRetry, onReset }: ErrorAlertProps) {
           <p className="text-xs font-medium text-[var(--text-muted)]">
             {error.suggestion}
           </p>
+
+          {hasCandidates && (
+            <div className="pt-3">
+              <p className="font-tech mb-2 inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--accent-text)]">
+                <Sparkles className="h-3 w-3" aria-hidden="true" />
+                <span>Did you mean one of these Hugging Face models?</span>
+              </p>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {error.candidates!.map((cand) => (
+                  <button
+                    key={cand.repoId}
+                    type="button"
+                    onClick={() => onSelectSuggestion?.(cand.repoId)}
+                    className="group flex cursor-pointer items-center justify-between gap-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-left transition-colors hover:border-[var(--accent-border)] hover:bg-[var(--bg-elevated)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1">
+                        <span className="truncate text-xs font-bold text-[var(--text-primary)] group-hover:text-[var(--accent-text)]">
+                          {cand.repoId}
+                        </span>
+                        {cand.isVerifiedOrg && (
+                          <ShieldCheck
+                            className="h-3.5 w-3.5 shrink-0 text-[var(--accent-text)]"
+                            aria-label="Verified publisher"
+                          />
+                        )}
+                      </div>
+                      <p className="font-tech mt-0.5 truncate text-[10px] text-[var(--text-muted)]">
+                        {cand.parameterDisplay !== "Unknown"
+                          ? `${cand.parameterDisplay} · `
+                          : ""}
+                        {cand.taskLabel}
+                        {cand.downloads30d > 0
+                          ? ` · ${formatCompactCount(cand.downloads30d)} dl/30d`
+                          : ""}
+                      </p>
+                    </div>
+                    <ArrowRight
+                      className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] transition-transform group-hover:translate-x-0.5 group-hover:text-[var(--accent-text)]"
+                      aria-hidden="true"
+                    />
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           {(onRetry || onReset) && (
             <div className="flex flex-wrap items-center gap-2 pt-3">

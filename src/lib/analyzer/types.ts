@@ -32,22 +32,36 @@ export type AnalyzerErrorCode =
   | "NETWORK_ERROR"
   | "UPSTREAM_ERROR";
 
+export interface ModelSearchSuggestion {
+  readonly repoId: string;
+  readonly author: string;
+  readonly modelName: string;
+  readonly taskLabel: string;
+  readonly parameterDisplay: string;
+  readonly downloads30d: number;
+  readonly likes: number;
+  readonly isVerifiedOrg: boolean;
+}
+
 export class AnalyzerError extends Error {
   public readonly code: AnalyzerErrorCode;
   public readonly statusCode: number;
   public readonly suggestion: string;
+  public readonly candidates?: readonly ModelSearchSuggestion[];
 
   constructor(
     code: AnalyzerErrorCode,
     message: string,
     statusCode: number,
-    suggestion: string
+    suggestion: string,
+    candidates?: readonly ModelSearchSuggestion[]
   ) {
     super(message);
     this.name = "AnalyzerError";
     this.code = code;
     this.statusCode = statusCode;
     this.suggestion = suggestion;
+    this.candidates = candidates;
   }
 }
 
