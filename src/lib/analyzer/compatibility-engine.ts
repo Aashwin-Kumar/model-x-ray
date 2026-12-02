@@ -5,6 +5,7 @@ import {
 } from "./hardware-catalog";
 import { classifyWorkloadFamily } from "./hardware-engine";
 import type {
+  ArchitectureParadigm,
   CompatibilityOutcome,
   DataBasis,
   HardwareTierId,
@@ -42,7 +43,8 @@ export type QuantFormat =
   | "GPTQ"
   | "NVFP4"
   | "MLX_8BIT"
-  | "MLX_4BIT";
+  | "MLX_4BIT"
+  | "BITNET_1_58";
 
 export type DiagnosticStatus =
   | "COMPATIBLE"
@@ -76,7 +78,7 @@ export const CAPABILITY_MATRIX: Readonly<
 > = {
   cpu_only: {
     defaultBackend: "llama.cpp",
-    optimalBackends: ["llama.cpp", "ollama"],
+    optimalBackends: ["llama.cpp", "ollama", "bitnet.cpp"],
     nonOptimalBackends: {
       transformers:
         "PyTorch transformers loads full-precision weights and runs poorly on CPU. Switch to llama.cpp for quantized CPU inference.",
@@ -84,6 +86,7 @@ export const CAPABILITY_MATRIX: Readonly<
     supportedQuantFormats: {
       "llama.cpp": ["Q8_0", "Q4_K_M", "F16"],
       ollama: ["Q8_0", "Q4_K_M", "F16"],
+      "bitnet.cpp": ["BITNET_1_58"],
       transformers: ["F16", "BF16"],
     },
     upgradeAdvice:
@@ -91,7 +94,7 @@ export const CAPABILITY_MATRIX: Readonly<
   },
   unified_memory: {
     defaultBackend: "mlx",
-    optimalBackends: ["mlx", "llama.cpp", "ollama"],
+    optimalBackends: ["mlx", "llama.cpp", "ollama", "bitnet.cpp"],
     nonOptimalBackends: {
       transformers:
         "PyTorch transformers loads full-precision weights without Metal/GGUF quantization. Use MLX or llama.cpp for faster local inference.",
@@ -100,6 +103,7 @@ export const CAPABILITY_MATRIX: Readonly<
       mlx: ["MLX_8BIT", "MLX_4BIT", "BF16", "F16"],
       "llama.cpp": ["Q8_0", "Q4_K_M", "F16"],
       ollama: ["Q8_0", "Q4_K_M", "F16"],
+      "bitnet.cpp": ["BITNET_1_58"],
       transformers: ["BF16", "F16"],
     },
     upgradeAdvice:
@@ -115,6 +119,7 @@ export const CAPABILITY_MATRIX: Readonly<
       "tensorrt-llm": ["BF16", "F16", "FP8", "NVFP4"],
       "llama.cpp": ["Q8_0", "Q4_K_M", "F16"],
       ollama: ["Q8_0", "Q4_K_M", "F16"],
+      "bitnet.cpp": ["BITNET_1_58"],
       transformers: ["BF16", "F16", "AWQ", "GPTQ"],
     },
     upgradeAdvice:
@@ -122,11 +127,12 @@ export const CAPABILITY_MATRIX: Readonly<
   },
   mobile_arm: {
     defaultBackend: "llama.cpp",
-    optimalBackends: ["llama.cpp", "mlx"],
+    optimalBackends: ["llama.cpp", "mlx", "bitnet.cpp"],
     nonOptimalBackends: {},
     supportedQuantFormats: {
       "llama.cpp": ["Q4_K_M", "Q8_0"],
       mlx: ["MLX_4BIT", "MLX_8BIT"],
+      "bitnet.cpp": ["BITNET_1_58"],
     },
     upgradeAdvice:
       "Consider a smaller model, a quantized checkpoint, or more System RAM.",
@@ -146,6 +152,39 @@ export function resolveDeviceClass(
 }
 
 /**
+ * Selects the optimal bitnet.cpp ternary CPU lookup-table kernel for the user's hardware.
+ * - TL1: ARM / Apple Silicon / mobile NEON SIMD lookup tables
+ * - TL2: Maximum compression on tight x86 RAM budgets (<= 8 GiB)
+ * - I2_S: Multi-core x86-64 2-bit packed + scale kernel (AVX2 / AVX-512)
+ */
+export function getBitNetRecommendedKernel(
+  deviceClass: DeviceClass,
+  deviceName: string,
+  installedMemoryGiB?: number
+): { readonly kernel: "TL1" | "I2_S" | "TL2"; readonly reason: string } {
+  if (
+    deviceClass === "unified_memory" ||
+    deviceClass === "mobile_arm" ||
+    /apple|arm|snapdragon|iphone|\bm[1-5]\b/i.test(deviceName)
+  ) {
+    return {
+      kernel: "TL1",
+      reason: "ARM / Apple Silicon lookup-table kernel (TL1) optimized for NEON SIMD.",
+    };
+  }
+  if (typeof installedMemoryGiB === "number" && installedMemoryGiB <= 8) {
+    return {
+      kernel: "TL2",
+      reason: "Maximum-compression lookup-table kernel (TL2) for tight RAM budgets (<= 8 GiB).",
+    };
+  }
+  return {
+    kernel: "I2_S",
+    reason: "Multi-core x86-64 2-bit packed + scale kernel (I2_S) optimized for AVX2/AVX-512.",
+  };
+}
+
+/**
  * Returns a proactive inline runtime warning when a user manually selects a non-optimal
  * backend for their DeviceClass (e.g. `transformers` on `cpu_only` for an LLM).
  */
@@ -153,9 +192,21 @@ export function getBackendGuardrailWarning(
   deviceClass: DeviceClass,
   backend: InferenceBackendId,
   compatibleBackends: readonly InferenceBackendId[],
-  workloadFamily: WorkloadFamily = "llm"
+  workloadFamily: WorkloadFamily = "llm",
+  isNative1Bit: boolean = false
 ): BackendGuardrailWarning | null {
   if (workloadFamily !== "llm") return null;
+  if (
+    isNative1Bit &&
+    backend === "transformers" &&
+    compatibleBackends.includes("bitnet.cpp")
+  ) {
+    return {
+      message:
+        "PyTorch transformers dequantizes 1.58-bit ternary weights to FP16/BF16, losing the 6.5× memory and 70–80% energy savings. Switch to bitnet.cpp for native ternary kernels.",
+      recommendedBackend: "bitnet.cpp",
+    };
+  }
   const entry = CAPABILITY_MATRIX[deviceClass];
   const message = entry.nonOptimalBackends[backend];
   if (!message) return null;
@@ -578,8 +629,10 @@ export function extractVerifiedModelMetadata(
   }
 
   const txt = config?.text_config;
-  const numLayers = config?.num_hidden_layers ?? txt?.num_hidden_layers ?? null;
-  const hiddenSize = config?.hidden_size ?? txt?.hidden_size ?? null;
+  const numLayers =
+    config?.num_hidden_layers ?? config?.n_layer ?? txt?.num_hidden_layers ?? null;
+  const hiddenSize =
+    config?.hidden_size ?? config?.d_model ?? txt?.hidden_size ?? null;
   const numAttentionHeads =
     config?.num_attention_heads ?? txt?.num_attention_heads ?? null;
   const numKeyValueHeads =
@@ -687,6 +740,105 @@ export function extractVerifiedModelMetadata(
   const repoLower = repoId.toLowerCase();
   const tagsLower = (metadata.tags ?? []).map((t) => t.toLowerCase());
   const libLower = (metadata.library_name ?? "").toLowerCase();
+  const modelTypeLower = (config?.model_type ?? "").toLowerCase();
+
+  // Detect Architecture Paradigm (100% additive: traditional Transformers remain untouched)
+  const quantMethodLower = (
+    config?.quantization_config?.quant_method ?? ""
+  ).toLowerCase();
+  const isNative1Bit =
+    /bitnet|b1\.58|1\.58-?bit|ternary/i.test(`${repoLower} ${archLower} ${modelTypeLower}`) ||
+    /bitnet/i.test(quantMethodLower);
+
+  const ssmStateSize =
+    config?.d_state ?? config?.state_size ?? config?.mamba_d_state ?? null;
+  const ssmConvKernel =
+    config?.d_conv ?? config?.conv_kernel ?? config?.mamba_d_conv ?? null;
+  const ssmExpand = config?.expand ?? config?.mamba_expand ?? null;
+
+  let ssmLayers: number | null = null;
+  let attentionLayers: number | null = null;
+
+  if (
+    typeof config?.hybrid_override_pattern === "string" &&
+    config.hybrid_override_pattern.length > 0
+  ) {
+    const pattern = config.hybrid_override_pattern;
+    const attnCount = (pattern.match(/\*/g) ?? []).length;
+    const mambaCount = (pattern.match(/M/g) ?? []).length;
+    if (mambaCount > 0 && attnCount > 0) {
+      ssmLayers = mambaCount;
+      attentionLayers = attnCount;
+    }
+  } else if (Array.isArray(config?.layer_types) && config.layer_types.length > 0) {
+    const attnCount = config.layer_types.filter((t) =>
+      /attention|attn/i.test(t)
+    ).length;
+    const mambaCount = config.layer_types.filter((t) =>
+      /mamba|ssm|recurrent/i.test(t)
+    ).length;
+    if (mambaCount > 0 && attnCount > 0) {
+      ssmLayers = mambaCount;
+      attentionLayers = attnCount;
+    }
+  } else if (
+    typeof config?.attn_layer_period === "number" &&
+    config.attn_layer_period > 1 &&
+    numLayers !== null &&
+    numLayers > 0
+  ) {
+    const period = config.attn_layer_period;
+    const offset = config.attn_layer_offset ?? 0;
+    let attnCount = 0;
+    for (let i = 0; i < numLayers; i++) {
+      if (i % period === offset) attnCount++;
+    }
+    const mambaCount = Math.max(0, numLayers - attnCount);
+    if (mambaCount > 0 && attnCount > 0) {
+      ssmLayers = mambaCount;
+      attentionLayers = attnCount;
+    }
+  }
+
+  const isHybridSsm =
+    ssmLayers !== null && attentionLayers !== null && ssmLayers > 0 && attentionLayers > 0;
+  const isPureSsm =
+    !isHybridSsm &&
+    !isNative1Bit &&
+    (/\b(mamba|mamba2|falcon_mamba|rwkv|rwkv\d|xlstm|griffin)\b/i.test(
+      `${archLower} ${modelTypeLower}`
+    ) ||
+      (/mamba/i.test(archLower) &&
+        !/jamba|zamba|bamba|hymba|nemotron|granite/i.test(
+          `${archLower} ${modelTypeLower}`
+        )));
+
+  if (isPureSsm && numLayers !== null) {
+    ssmLayers = numLayers;
+    attentionLayers = 0;
+  }
+
+  let paradigm: ArchitectureParadigm = "transformer";
+  let paradigmLabel: string | undefined;
+  let paradigmNote: string | undefined;
+
+  if (isNative1Bit) {
+    paradigm = "native-1bit";
+    paradigmLabel = "Native 1.58-Bit (Ternary)";
+    paradigmNote =
+      "Trained natively with ternary {-1, 0, +1} BitLinear weights (W1.58A8). Uses bitnet.cpp CPU lookup-table kernels for ~6.5× smaller footprint and 70–80% lower energy per token.";
+  } else if (isPureSsm) {
+    paradigm = "pure-ssm";
+    paradigmLabel = "Pure SSM (O(1) State)";
+    paradigmNote =
+      "State-Space Model with no Transformer KV cache. Recurrent state memory stays constant (O(1)) regardless of context length.";
+  } else if (isHybridSsm && ssmLayers !== null && attentionLayers !== null) {
+    paradigm = "hybrid-ssm";
+    const totalHybrid = ssmLayers + attentionLayers;
+    const ssmPct = totalHybrid > 0 ? Math.round((ssmLayers / totalHybrid) * 100) : 0;
+    paradigmLabel = "Hybrid SSM + Attention";
+    paradigmNote = `${ssmLayers} Mamba SSM layers + ${attentionLayers} Attention layers (${ssmPct}% SSM) — KV cache scales only across the ${attentionLayers} attention layers.`;
+  }
 
   // Detect specialized vision/OCR/encoder-decoder architectures (e.g. Florence-2, BLIP, TrOCR,
   // Donut, Pix2Struct, LayoutLM) that require Python `transformers` and are NOT natively
@@ -715,28 +867,34 @@ export function extractVerifiedModelMetadata(
       ? Math.round(primaryBytes * 0.05)
       : Math.round(primaryBytes * 0.03);
 
-    const backends: InferenceBackendId[] = nativeInfo.isNvfp4
-      ? ["vllm", "sglang", "tensorrt-llm", "transformers"]
-      : isMlxRepo
-        ? ["mlx"]
-        : workloadFamily === "diffusion" || libLower === "diffusers"
-          ? ["diffusers", "transformers"]
-          : workloadFamily === "embedding"
-            ? ["sentence-transformers", "transformers"]
-            : workloadFamily === "classifier"
-              ? ["transformers"]
-              : workloadFamily === "audio"
-                ? isWhisperAudio
-                  ? ["faster-whisper", "transformers"]
-                  : ["transformers"]
-                : isCustomVisionOrEncoderDecoder
-                  ? ["transformers"]
-                  : ["vllm", "sglang", "transformers", "mlx"];
+    const backends: InferenceBackendId[] = isNative1Bit
+      ? ["bitnet.cpp", "llama.cpp", "transformers"]
+      : nativeInfo.isNvfp4
+        ? ["vllm", "sglang", "tensorrt-llm", "transformers"]
+        : isMlxRepo
+          ? ["mlx"]
+          : workloadFamily === "diffusion" || libLower === "diffusers"
+            ? ["diffusers", "transformers"]
+            : workloadFamily === "embedding"
+              ? ["sentence-transformers", "transformers"]
+              : workloadFamily === "classifier"
+                ? ["transformers"]
+                : workloadFamily === "audio"
+                  ? isWhisperAudio
+                    ? ["faster-whisper", "transformers"]
+                    : ["transformers"]
+                  : isCustomVisionOrEncoderDecoder
+                    ? ["transformers"]
+                    : ["vllm", "sglang", "transformers", "mlx"];
 
     variants.push({
       id: "official-primary",
-      label: `Official ${nativeInfo.formatLabel ?? "Published Checkpoint"}`,
-      precisionFormat: nativeInfo.formatLabel ?? "Native",
+      label: isNative1Bit
+        ? "Official 1.58-bit Ternary (W1.58A8)"
+        : `Official ${nativeInfo.formatLabel ?? "Published Checkpoint"}`,
+      precisionFormat: isNative1Bit
+        ? "1.58-bit (W1.58A8)"
+        : nativeInfo.formatLabel ?? "Native",
       provenance: "official-checkpoint",
       provenanceLabel: "Official checkpoint in repository",
       checkpointBytes: primaryBytes,
@@ -752,11 +910,12 @@ export function extractVerifiedModelMetadata(
   }
 
   // 3. Theoretical Quantization Estimates (ONLY for standard uncompressed autoregressive LLMs
-  //    where GGUF/AWQ/MLX conversion is standard — NEVER for Florence-2 / custom encoder-decoders
-  //    or already-quantized MLX/GGUF repos! Explicitly labeled as NOT officially published.)
+  //    where GGUF/AWQ/MLX conversion is standard — NEVER for Florence-2 / custom encoder-decoders,
+  //    native 1.58-bit ternary models, or already-quantized MLX/GGUF repos! Explicitly labeled as NOT officially published.)
   if (
     workloadFamily === "llm" &&
     !nativeInfo.isPreQuantized &&
+    !isNative1Bit &&
     !isCustomVisionOrEncoderDecoder &&
     !isMlxRepo &&
     totalParameters !== null &&
@@ -820,6 +979,15 @@ export function extractVerifiedModelMetadata(
     activeParameters,
     architectureClass,
     architectureName,
+    paradigm,
+    paradigmLabel,
+    paradigmNote,
+    ssmLayers,
+    attentionLayers,
+    ssmStateSize,
+    ssmConvKernel,
+    ssmExpand,
+    isNative1Bit,
     isMultimodal: Boolean(config?.vision_config),
     numLayers,
     hiddenSize,
@@ -869,6 +1037,34 @@ export function calculateExactKvCacheBytes(
     };
   }
 
+  const effectiveCtx = Math.max(1, contextTokens);
+  const safeBatch = Math.max(1, batchSize);
+
+  // Pure SSM / Mamba (O(1) constant recurrent state, completely independent of contextTokens)
+  if (meta.paradigm === "pure-ssm") {
+    const mambaLayers = meta.ssmLayers ?? meta.numLayers;
+    if (mambaLayers === null || meta.hiddenSize === null) {
+      return {
+        bytes: null,
+        basis: "unknown",
+        note: "SSM recurrent state cannot be calculated because layer count or hidden_size/d_model is missing from config.json.",
+      };
+    }
+    const expand = meta.ssmExpand ?? 2;
+    const dState = meta.ssmStateSize ?? 16;
+    const dConv = meta.ssmConvKernel ?? 4;
+    const dInner = meta.hiddenSize * expand;
+    // Exact per-request Mamba state (FP16 conv buffer + FP16 SSM state): L * B * (D * expand) * (d_conv + d_state) * 2
+    const bytes = Math.round(
+      mambaLayers * safeBatch * dInner * (dConv + dState) * 2
+    );
+    return {
+      bytes,
+      basis: "sourced",
+      note: `Constant O(1) SSM recurrent state: ${mambaLayers} Mamba layers × (${meta.hiddenSize}×${expand}) inner dim × (${dConv} conv + ${dState} state) × 2B (FP16, batch ${safeBatch}). Does not grow with context length.`,
+    };
+  }
+
   if (
     meta.numLayers === null ||
     meta.numKeyValueHeads === null ||
@@ -887,8 +1083,34 @@ export function calculateExactKvCacheBytes(
     kvPrecision === "q4" ? "Q4" : kvPrecision === "q8" ? "Q8" : "FP16";
   const bytesPerTokenPerLayer =
     2 * meta.numKeyValueHeads * meta.headDim * bytesPerElem; // K+V
-  const effectiveCtx = Math.max(1, contextTokens);
-  const safeBatch = Math.max(1, batchSize);
+
+  // Hybrid SSM + Attention (Jamba 1.5, NVIDIA Nemotron-H, IBM Granite 4, Zamba2)
+  // KV cache scales ONLY across attentionLayers; ssmLayers maintain O(1) recurrent state.
+  if (
+    meta.paradigm === "hybrid-ssm" &&
+    typeof meta.attentionLayers === "number" &&
+    typeof meta.ssmLayers === "number" &&
+    meta.hiddenSize !== null
+  ) {
+    const attnKvBytes = Math.round(
+      meta.attentionLayers * bytesPerTokenPerLayer * effectiveCtx * safeBatch
+    );
+    const expand = meta.ssmExpand ?? 2;
+    const dState = meta.ssmStateSize ?? 16;
+    const dConv = meta.ssmConvKernel ?? 4;
+    const mambaStateBytes = Math.round(
+      meta.ssmLayers * safeBatch * (meta.hiddenSize * expand) * (dConv + dState) * 2
+    );
+    const totalBytes = attnKvBytes + mambaStateBytes;
+    const totalHybrid = meta.attentionLayers + meta.ssmLayers;
+    const reductionPct =
+      totalHybrid > 0 ? Math.round((meta.ssmLayers / totalHybrid) * 100) : 0;
+    return {
+      bytes: totalBytes,
+      basis: "sourced",
+      note: `Hybrid state: ${meta.attentionLayers} Attention layers (${formatGiB(attnKvBytes)} ${kvPrecisionLabel} KV at ${effectiveCtx.toLocaleString("en-US")} ctx) + ${meta.ssmLayers} Mamba SSM layers (${formatGiB(mambaStateBytes)} O(1) state, ~${reductionPct}% KV reduction vs. dense Transformer; batch ${safeBatch}).`,
+    };
+  }
 
   // Hybrid sliding-window + global attention (e.g., Inkling-2-Mini, Gemma 2/3, Mistral SWA)
   if (meta.slidingWindowSize !== null && meta.slidingWindowSize > 0) {
@@ -1071,10 +1293,15 @@ function getDeviceCapableBackends(
   const ordered: InferenceBackendId[] = [...preset.supportedBackends];
   const isMobile = preset.id === "apple-iphone-pro";
 
+  const addIfMissing = (b: InferenceBackendId) => {
+    if (!ordered.includes(b)) ordered.push(b);
+  };
+
+  // bitnet.cpp runs native 1.58-bit ternary LUT kernels on x86, Apple Silicon, and ARM mobile.
+  // Strict intersection in resolveCompatibleBackends ensures it ONLY appears for native 1-bit models.
+  addIfMissing("bitnet.cpp");
+
   if (!isMobile) {
-    const addIfMissing = (b: InferenceBackendId) => {
-      if (!ordered.includes(b)) ordered.push(b);
-    };
     addIfMissing("transformers");
     addIfMissing("sentence-transformers");
     addIfMissing("faster-whisper");
@@ -1142,9 +1369,11 @@ export function resolveCompatibleBackends(
   }
 
   // Pick the smartest default backend for this device × model:
-  // 1. Specialized native runtime for non-LLM workloads
+  // 1. Specialized native runtime for non-LLM workloads & native 1.58-bit ternary models
   let defaultBackend: InferenceBackendId = compatible[0]!;
-  if (workloadFamily === "embedding" && compatible.includes("sentence-transformers")) {
+  if (meta.isNative1Bit && compatible.includes("bitnet.cpp")) {
+    defaultBackend = "bitnet.cpp";
+  } else if (workloadFamily === "embedding" && compatible.includes("sentence-transformers")) {
     defaultBackend = "sentence-transformers";
   } else if (workloadFamily === "diffusion" && compatible.includes("diffusers")) {
     defaultBackend = "diffusers";
@@ -1227,7 +1456,8 @@ export function evaluateHardwareCompatibility(
     deviceClass,
     backend,
     resolvedBackends.compatible,
-    workloadFamily
+    workloadFamily,
+    Boolean(meta.isNative1Bit)
   );
   const gpuCount =
     preset.supportsMultiGpu && input.gpuCount && input.gpuCount > 1
@@ -1449,7 +1679,12 @@ export function evaluateHardwareCompatibility(
       detail: `${selectedVariant.note} Includes ${formatGiB(selectedVariant.quantizationOverheadBytes)} alignment/quantization metadata overhead.`,
     },
     {
-      label: `KV cache (${contextTokens.toLocaleString()} tokens, batch ${batchSize})`,
+      label:
+        meta.paradigm === "pure-ssm"
+          ? `SSM recurrent state (O(1), batch ${batchSize})`
+          : meta.paradigm === "hybrid-ssm"
+            ? `Hybrid Attn KV + SSM (${contextTokens.toLocaleString()} tokens, batch ${batchSize})`
+            : `KV cache (${contextTokens.toLocaleString()} tokens, batch ${batchSize})`,
       bytes: kv.bytes,
       basis: kv.basis,
       detail: kv.note,
@@ -1477,10 +1712,37 @@ export function evaluateHardwareCompatibility(
   if (workloadFamily === "llm" && kv.bytes !== null && kv.bytes > 0) {
     const remainingForKv =
       budget.budgetBytes - weightBytes - computeBufferBytes - runtimeOverheadBytes;
-    if (remainingForKv > 0) {
+    const cap = meta.maxContextTokens ?? 131_072;
+    if (meta.paradigm === "pure-ssm") {
+      // Pure SSM state is O(1) independent of sequence length — no context-length OOM cliff
+      maxSafeContextTokens = remainingForKv >= kv.bytes ? cap : 0;
+    } else if (
+      meta.paradigm === "hybrid-ssm" &&
+      typeof meta.attentionLayers === "number" &&
+      meta.attentionLayers > 0 &&
+      typeof meta.ssmLayers === "number" &&
+      meta.numKeyValueHeads !== null &&
+      meta.headDim !== null &&
+      meta.hiddenSize !== null
+    ) {
+      const expand = meta.ssmExpand ?? 2;
+      const dState = meta.ssmStateSize ?? 16;
+      const dConv = meta.ssmConvKernel ?? 4;
+      const fixedMambaBytes =
+        meta.ssmLayers * batchSize * (meta.hiddenSize * expand) * (dConv + dState) * 2;
+      const remainingForAttnKv = remainingForKv - fixedMambaBytes;
+      if (remainingForAttnKv > 0) {
+        const bytesPerElem = kvPrecision === "q4" ? 0.5 : kvPrecision === "q8" ? 1 : 2;
+        const attnBytesPerToken =
+          meta.attentionLayers * 2 * meta.numKeyValueHeads * meta.headDim * bytesPerElem * batchSize;
+        const estimatedMax = Math.floor(remainingForAttnKv / attnBytesPerToken);
+        maxSafeContextTokens = Math.min(cap, Math.max(0, estimatedMax));
+      } else {
+        maxSafeContextTokens = 0;
+      }
+    } else if (remainingForKv > 0) {
       const bytesPerToken = kv.bytes / contextTokens;
       const estimatedMax = Math.floor(remainingForKv / bytesPerToken);
-      const cap = meta.maxContextTokens ?? 131_072;
       maxSafeContextTokens = Math.min(cap, Math.max(0, estimatedMax));
     } else {
       maxSafeContextTokens = 0;
@@ -1859,7 +2121,10 @@ export function buildSyncedRunCommand(
     | "kvPrecisionUsed"
     | "batchSizeUsed"
     | "deviceName"
-  >
+  > & {
+    readonly deviceClass?: DeviceClass;
+    readonly installedMemoryBytes?: number;
+  }
 ): string {
   const {
     backend,
@@ -1872,6 +2137,20 @@ export function buildSyncedRunCommand(
 
   const gpuMatch = /^(\d+)×\s+/.exec(deviceName);
   const gpuCount = gpuMatch ? Math.max(1, Number.parseInt(gpuMatch[1]!, 10)) : 1;
+
+  if (backend === "bitnet.cpp") {
+    const installedGiB =
+      typeof compatibility.installedMemoryBytes === "number"
+        ? Math.round(compatibility.installedMemoryBytes / BYTES_PER_GIB)
+        : undefined;
+    const kernelRec = getBitNetRecommendedKernel(
+      compatibility.deviceClass ?? "cpu_only",
+      deviceName,
+      installedGiB
+    );
+    const kernelLower = kernelRec.kernel.toLowerCase();
+    return `python run_inference.py -m models/${meta.modelName}/ggml-model-${kernelLower}.gguf -p "Hello!" -n 256 -c ${contextTokensUsed} # kernel: ${kernelRec.kernel}`;
+  }
 
   if (backend === "llama.cpp") {
     const ggufFile =

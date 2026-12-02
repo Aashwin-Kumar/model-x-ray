@@ -194,10 +194,25 @@ export const hfConfigJsonSchema = z
     max_target_positions: z.number().positive().optional(),
     vocab_size: z.number().positive().optional(),
     num_hidden_layers: z.number().positive().optional(),
+    n_layer: z.number().positive().optional(),
     hidden_size: z.number().positive().optional(),
+    d_model: z.number().positive().optional(),
     num_attention_heads: z.number().positive().optional(),
     num_key_value_heads: z.number().positive().optional(),
     head_dim: z.number().positive().optional(),
+    // Mamba / SSM & Hybrid SSM-Transformer fields (Mamba-1/2, Jamba 1.5, Nemotron-H, Granite 4, Zamba)
+    d_state: z.number().positive().optional(),
+    state_size: z.number().positive().optional(),
+    mamba_d_state: z.number().positive().optional(),
+    d_conv: z.number().positive().optional(),
+    conv_kernel: z.number().positive().optional(),
+    mamba_d_conv: z.number().positive().optional(),
+    expand: z.number().positive().optional(),
+    mamba_expand: z.number().positive().optional(),
+    attn_layer_period: z.number().int().positive().optional(),
+    attn_layer_offset: z.number().int().nonnegative().optional(),
+    hybrid_override_pattern: z.string().optional(),
+    layer_types: z.array(z.string()).optional(),
     num_local_experts: z.number().positive().optional(),
     num_experts: z.number().positive().optional(),
     n_routed_experts: z.number().positive().optional(),
@@ -469,6 +484,12 @@ export interface QuantizationVariant {
   readonly note: string;
 }
 
+export type ArchitectureParadigm =
+  | "transformer"
+  | "pure-ssm"
+  | "hybrid-ssm"
+  | "native-1bit";
+
 export interface VerifiedModelMetadata {
   readonly repoId: string;
   readonly publisher: string;
@@ -481,6 +502,16 @@ export interface VerifiedModelMetadata {
   readonly activeParameters: number | null;
   readonly architectureClass: "MoE" | "Dense" | "Encoder-Decoder" | "Encoder" | "Unknown";
   readonly architectureName: string | null;
+  /** First-class architecture paradigm (additive: defaults to "transformer"). */
+  readonly paradigm?: ArchitectureParadigm;
+  readonly paradigmLabel?: string;
+  readonly paradigmNote?: string | null;
+  readonly ssmLayers?: number | null;
+  readonly attentionLayers?: number | null;
+  readonly ssmStateSize?: number | null;
+  readonly ssmConvKernel?: number | null;
+  readonly ssmExpand?: number | null;
+  readonly isNative1Bit?: boolean;
   readonly isMultimodal: boolean;
   readonly numLayers: number | null;
   readonly hiddenSize: number | null;

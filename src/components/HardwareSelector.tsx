@@ -384,6 +384,10 @@ const BACKEND_PLAIN_GUIDE: Record<InferenceBackendId, { name: string; desc: stri
     name: "Sentence Transformers",
     desc: "Standard Python toolkit for text search and embedding models.",
   },
+  "bitnet.cpp": {
+    name: "bitnet.cpp",
+    desc: "Official 1.58-bit ternary CPU inference engine using fast lookup-table kernels (TL1 / I2_S / TL2).",
+  },
 };
 
 type FlowStage = "pick-system" | "ask-details" | "results";
@@ -1366,12 +1370,31 @@ export function HardwareSelector({
                   </div>
                 </InfoTooltip>
               </div>
-              {resolvedBackends?.noSupportedBackendOnDevice ? (
-                <p className="rounded-lg border border-[#f5b72a]/40 bg-[#f5b72a]/10 px-3 py-2 text-xs text-[#f5b72a]">
-                  {activePreset.name} does not support any runtime compatible with{" "}
-                  {meta.modelName} ({meta.nativeWeightFormat ?? "published format"}). Choose a desktop, Mac, or GPU preset.
-                </p>
-              ) : (
+              {resolvedBackends?.noSupportedBackendOnDevice ? (() => {
+                const modelBackends = new Set(
+                  meta.variants.flatMap((v) => v.supportedBackends)
+                );
+                const isMlxOnly =
+                  modelBackends.size > 0 &&
+                  Array.from(modelBackends).every((b) => b === "mlx");
+                const isGpuOnly =
+                  modelBackends.size > 0 &&
+                  Array.from(modelBackends).every((b) =>
+                    ["vllm", "sglang", "tensorrt-llm", "diffusers"].includes(b)
+                  );
+                const advice = isMlxOnly
+                  ? "This checkpoint requires Apple Silicon (MLX). Go back to Step 01 and choose Apple Silicon."
+                  : isGpuOnly
+                    ? "Go back to Step 01 and choose Gaming / Creator GPU or Workstation / Cloud GPU."
+                    : "Go back to Step 01 and choose Apple Silicon, Gaming / Creator GPU, or Workstation / Cloud GPU.";
+
+                return (
+                  <p className="rounded-lg border border-[#f5b72a]/40 bg-[#f5b72a]/10 px-3 py-2 text-xs text-[#f5b72a]">
+                    {activePreset.name} does not support any runtime compatible with{" "}
+                    {meta.modelName} ({meta.nativeWeightFormat ?? "published format"}). {advice}
+                  </p>
+                );
+              })() : (
                 <>
                   <div className="flex flex-wrap gap-1.5">
                     {(resolvedBackends?.compatible ?? activePreset.supportedBackends).map(
@@ -1712,15 +1735,24 @@ export function HardwareSelector({
                   };
                   const style = statusStyles[compatibility.diagnosticStatus];
                   return (
-                    <span
-                      className={`font-tech inline-flex items-center gap-2 rounded-xs border px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wider ${style.pill}`}
-                    >
+                    <div className="flex flex-wrap items-center gap-2">
                       <span
-                        aria-hidden="true"
-                        className={`h-1.5 w-1.5 rounded-full ${style.dot}`}
-                      />
-                      {compatibility.outcomeLabel}
-                    </span>
+                        className={`font-tech inline-flex items-center gap-2 rounded-xs border px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wider ${style.pill}`}
+                      >
+                        <span
+                          aria-hidden="true"
+                          className={`h-1.5 w-1.5 rounded-full ${style.dot}`}
+                        />
+                        {compatibility.outcomeLabel}
+                      </span>
+                      {meta.paradigm &&
+                        meta.paradigm !== "transformer" &&
+                        meta.paradigmLabel && (
+                          <span className="font-tech inline-flex items-center rounded-xs border border-[var(--border-hover)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-[11px] font-medium tracking-wide text-[var(--text-secondary)]">
+                            {meta.paradigmLabel}
+                          </span>
+                        )}
+                    </div>
                   );
                 })()}
 
@@ -1731,6 +1763,14 @@ export function HardwareSelector({
                 <p className="text-sm leading-relaxed text-[var(--text-secondary)] sm:text-[15px]">
                   {compatibility.explanation}
                 </p>
+
+                {meta.paradigm &&
+                  meta.paradigm !== "transformer" &&
+                  meta.paradigmNote && (
+                    <p className="border-l-2 border-[var(--border-hover)] pl-3 text-xs leading-relaxed text-[var(--text-muted)]">
+                      {meta.paradigmNote}
+                    </p>
+                  )}
 
                 {/* SSOT Validated Atomic Recovery CTA (Guaranteed to transition directly to COMPATIBLE) */}
                 {compatibility.recommendations.length > 0 && (() => {
@@ -1805,7 +1845,13 @@ export function HardwareSelector({
                                 ? "macOS & apps"
                                 : "OS/driver reserve"
                           }
-                          kvLabel={`KV at ${ctxShort}${compatibility.kvPrecisionUsed !== "fp16" ? ` (${compatibility.kvPrecisionUsed.toUpperCase()})` : ""}`}
+                          kvLabel={
+                            meta.paradigm === "pure-ssm"
+                              ? "SSM state (O(1))"
+                              : meta.paradigm === "hybrid-ssm"
+                                ? `Attn KV + SSM (${ctxShort})`
+                                : `KV at ${ctxShort}${compatibility.kvPrecisionUsed !== "fp16" ? ` (${compatibility.kvPrecisionUsed.toUpperCase()})` : ""}`
+                          }
                           reserveMode={
                             canToggleReserve ? compatibility.reserveMode : undefined
                           }

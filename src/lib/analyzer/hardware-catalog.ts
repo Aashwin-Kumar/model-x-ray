@@ -2,6 +2,7 @@ import type { HardwareTierId } from "./types";
 
 export type InferenceBackendId =
   | "llama.cpp"
+  | "bitnet.cpp"
   | "ollama"
   | "mlx"
   | "vllm"

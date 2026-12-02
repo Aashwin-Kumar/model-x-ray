@@ -231,6 +231,23 @@ function checkBackendAndFormatCompatibility(
       };
     }
 
+    case "bitnet.cpp": {
+      const isBitNetModel =
+        /bitnet|b1\.58|1\.58-?bit|ternary/i.test(`${repoLower} ${archLower}`);
+      if (!isBitNetModel) {
+        return {
+          supported: false,
+          formatVerified: false,
+          reason: "bitnet.cpp only supports native 1.58-bit ternary BitNet models",
+        };
+      }
+      return {
+        supported: true,
+        formatVerified: true,
+        reason: "Verified native 1.58-bit ternary architecture for bitnet.cpp",
+      };
+    }
+
     case "faster-whisper": {
       if (workload !== "audio") {
         return {

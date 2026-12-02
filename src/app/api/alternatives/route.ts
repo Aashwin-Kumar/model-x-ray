@@ -79,6 +79,7 @@ const hardwareRequestSchema = z.object({
       "transformers",
       "faster-whisper",
       "sentence-transformers",
+      "bitnet.cpp",
     ])
     .optional(),
   tuningStatus: z.enum(["instruct", "base", "not-applicable"]),

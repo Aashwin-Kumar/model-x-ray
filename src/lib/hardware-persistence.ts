@@ -39,6 +39,7 @@ const VALID_BACKENDS = new Set<InferenceBackendId>([
   "tensorrt-llm",
   "faster-whisper",
   "sentence-transformers",
+  "bitnet.cpp",
 ]);
 
 function isValidPlatform(value: unknown): value is HardwareTierId {
