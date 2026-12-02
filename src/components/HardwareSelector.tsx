@@ -152,7 +152,7 @@ function getOutcomeStyles(outcome: CompatibilityOutcome): {
   switch (outcome) {
     case "compatible":
       return {
-        pill: "bg-[var(--accent-soft)] text-[var(--accent-text)] border-[var(--accent-border)]",
+        pill: "border-transparent bg-[var(--accent-soft)] text-[var(--accent-text)]",
         dot: "bg-[var(--accent)]",
       };
     case "limited":
@@ -822,7 +822,7 @@ export function HardwareSelector({
                           </p>
                         </div>
                         {preset.peakBandwidthGBps !== null && (
-                          <span className="font-tech shrink-0 text-[11px] text-[var(--text-muted)]">
+                          <span className="font-tech tabular-nums shrink-0 text-[11px] text-[var(--text-muted)]">
                             {preset.peakBandwidthGBps} GB/s
                           </span>
                         )}
@@ -1189,7 +1189,7 @@ export function HardwareSelector({
               <p className="font-tech text-[11px] font-medium uppercase tracking-[0.12em] text-[var(--accent-text)]">
                 03 · Diagnostic Verdict
               </p>
-              <p className="font-tech text-xs text-[var(--text-secondary)]">
+              <p className="font-tech tabular-nums text-xs text-[var(--text-secondary)]">
                 <span className="font-medium text-[var(--text-primary)]">
                   {compatibility.deviceName}
                 </span>{" "}
@@ -1305,7 +1305,7 @@ export function HardwareSelector({
               </div>
 
               {/* Precision Hairline Telemetry Ledger (Two-Stop Luminance + Hardware Icons) */}
-              <dl className="divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)] text-xs">
+              <dl className="divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)] text-xs tabular-nums">
                 {compatibility.deviceBandwidthGBps !== null && (
                   <div className="flex items-baseline justify-between gap-4 py-2.5">
                     <dt className="inline-flex items-center gap-2 text-[var(--text-secondary)]">
@@ -1591,11 +1591,11 @@ export function HardwareSelector({
                     className="flex items-center gap-2 bg-[var(--bg-card)] px-3 py-2.5 text-xs font-medium text-[var(--text-primary)]"
                   >
                     {cap.ok ? (
-                      <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-xs border border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]">
+                      <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-xs bg-[var(--accent-soft)] text-[var(--accent-text)]">
                         <Check className="h-3 w-3 stroke-[2.5]" aria-hidden="true" />
                       </span>
                     ) : (
-                      <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-xs border border-[var(--border-subtle)] bg-[var(--badge-negative-bg)] text-[var(--text-muted)]">
+                      <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-xs bg-[var(--badge-negative-bg)] text-[var(--text-muted)]">
                         <X className="h-3 w-3 stroke-[2.5]" aria-hidden="true" />
                       </span>
                     )}
@@ -1605,7 +1605,7 @@ export function HardwareSelector({
               </div>
 
               {/* Honest Performance Benchmark Disclosure */}
-              <p className="font-tech text-[11px] text-[var(--text-muted)]">
+              <p className="font-tech tabular-nums text-[11px] text-[var(--text-muted)]">
                 {compatibility.performance.displayText}
               </p>
 
@@ -1750,7 +1750,7 @@ export function HardwareSelector({
                           </div>
                           <span
                             className={`shrink-0 rounded-md border px-2 py-0.5 text-xs font-bold tabular-nums ${fits
-                              ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
+                              ? "border-transparent bg-[var(--accent-soft)] text-[var(--accent-text)]"
                               : fitsViaOffload
                                 ? "border-[var(--border-hover)] bg-[var(--bg-surface)] text-[var(--text-primary)]"
                                 : "border-[var(--border-subtle)] bg-[var(--badge-negative-bg)] text-[var(--text-secondary)]"
@@ -1804,10 +1804,10 @@ export function HardwareSelector({
               <div className="space-y-4 border-t border-[var(--border-subtle)] pt-6">
                 <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
                   <div className="flex items-center gap-2">
-                    <span className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]">
+                    <span className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-[var(--accent-soft)] text-[var(--accent-text)]">
                       <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
                     </span>
-                    <h4 className="text-base font-extrabold tracking-tight text-[var(--text-primary)] sm:text-lg">
+                    <h4 className="text-base font-extrabold tracking-tight tabular-nums text-[var(--text-primary)] sm:text-lg">
                       Verified alternatives for {compatibility.backend} (
                       {formatGiB(compatibility.memoryBudgetBytes)} budget)
                     </h4>

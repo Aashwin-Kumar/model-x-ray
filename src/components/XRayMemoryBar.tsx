@@ -186,7 +186,7 @@ export function XRayMemoryBar({
       {/* Calibrated Scale Ticks */}
       <div
         aria-hidden="true"
-        className="font-tech flex items-center justify-between text-[10px] text-[var(--text-muted)]"
+        className="font-tech tabular-nums flex items-center justify-between text-[10px] text-[var(--text-muted)]"
       >
         {ticks.map((t, idx) => (
           <span key={idx}>
@@ -200,7 +200,7 @@ export function XRayMemoryBar({
       </div>
 
       {/* Compact Inline Swatch Legend with Middle-Dot Micro-Syntax */}
-      <div className="font-tech flex flex-wrap items-center gap-x-3 gap-y-1.5 pt-0.5 text-[11px] leading-snug text-[var(--text-secondary)]">
+      <div className="font-tech tabular-nums flex flex-wrap items-center gap-x-3 gap-y-1.5 pt-0.5 text-[11px] leading-snug text-[var(--text-secondary)]">
         {safeOs > 0 && (
           <span className="inline-flex items-center gap-1.5">
             <span className="mxr-os-hatch inline-block h-2.5 w-2.5 shrink-0 border border-[var(--border-hover)]" />

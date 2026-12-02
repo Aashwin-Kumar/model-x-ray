@@ -8,6 +8,7 @@ import {
   Check,
   ChevronDown,
   Copy,
+  Lock,
   RefreshCw,
   Scale,
   Sparkles,
@@ -65,29 +66,52 @@ function getLicenseBadgeClasses(status: LicenseStatus): {
   switch (status) {
     case "allowed":
       return {
-        pill: "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]",
+        pill: "bg-[var(--accent-soft)] text-[var(--accent-text)]",
         dot: "bg-[var(--accent)]",
-        shortNote: "Safe for commercial projects",
+        shortNote: "Commercial use",
       };
     case "conditional":
       return {
-        pill: "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-primary)]",
+        pill: "bg-[var(--bg-card)] text-[var(--text-primary)]",
         dot: "bg-[var(--text-secondary)]",
-        shortNote: "Allowed with extra license conditions",
+        shortNote: "Conditional terms",
       };
     case "restricted":
       return {
-        pill: "border-[var(--border-subtle)] bg-[var(--badge-negative-bg)] text-[var(--badge-negative-text)]",
+        pill: "bg-[var(--badge-negative-bg)] text-[var(--badge-negative-text)]",
         dot: "bg-[var(--text-muted)]",
-        shortNote: "Non-commercial / research only",
+        shortNote: "Non-commercial",
       };
     case "unknown":
       return {
-        pill: "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-secondary)]",
+        pill: "bg-[var(--bg-card)] text-[var(--text-secondary)]",
         dot: "bg-[var(--text-muted)]",
-        shortNote: "Verify terms before commercial use",
+        shortNote: "Verify terms",
       };
   }
+}
+
+function formatHeroFootprint(
+  hardware: ModelXRayReport["hardware"]
+): string | null {
+  const mem = hardware.memory;
+  if (!mem) return null;
+
+  const fmtGb = (gb: number): string =>
+    gb < 1 ? gb.toFixed(2) : gb.toFixed(1).replace(/\.0$/, "");
+
+  const fullPrecisionLabel = hardware.nativePrecision?.includes("BF16")
+    ? "BF16"
+    : "FP16";
+  const hasInt4Option =
+    hardware.workloadFamily === "llm" ||
+    mem.relevantOptions.some((o) => o.id === "int4");
+
+  if (hasInt4Option && mem.int4Gb > 0) {
+    return `~${fmtGb(mem.fp16Gb)} GB (${fullPrecisionLabel}) · ~${fmtGb(mem.int4Gb)} GB (Q4)`;
+  }
+
+  return `~${fmtGb(mem.fp16Gb)} GB (${fullPrecisionLabel})`;
 }
 
 function formatCompact(value: number): string {
@@ -314,7 +338,7 @@ export function ReportDashboard({
         })
       );
       setCopiedReport(true);
-      setTimeout(() => setCopiedReport(false), 2000);
+      setTimeout(() => setCopiedReport(false), 1500);
     } catch {
       setCopiedReport(false);
     }
@@ -333,6 +357,7 @@ export function ReportDashboard({
   const licenseBadge = getLicenseBadgeClasses(report.license.status);
   const createdLabel = formatDate(report.createdAt);
   const updatedLabel = formatDate(report.lastModified);
+  const heroFootprint = formatHeroFootprint(report.hardware);
 
   const isLlmOrEmbeddingContextRelevant =
     report.hardware.workloadFamily === "llm" ||
@@ -340,11 +365,11 @@ export function ReportDashboard({
     report.hardware.workloadFamily === "classifier";
 
   return (
-    <div className="space-y-8">
-      {/* 1. Model Identity, Compact Licence Card & Measured Hub Signals */}
+    <div className="space-y-6 sm:space-y-7">
+      {/* 1. Model Identity, Compact License Card & Measured Hub Signals */}
       <header className="overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)]">
-        <div className="flex flex-col gap-5 p-6 sm:p-8 lg:flex-row lg:items-end lg:justify-between">
-          <div className="min-w-0 flex-1 space-y-2.5">
+        <div className="flex flex-col gap-4 p-5 sm:px-6 sm:py-5 lg:flex-row lg:items-end lg:justify-between">
+          <div className="min-w-0 flex-1 space-y-2">
             <div className="flex flex-wrap items-center gap-2 text-sm text-[var(--text-secondary)]">
               {report.authorAvatarUrl && (
                 <img
@@ -367,28 +392,37 @@ export function ReportDashboard({
                     <span aria-hidden="true" className="text-[var(--text-muted)]">
                       ·
                     </span>
-                    <span className="text-xs font-medium text-[var(--text-secondary)]">
-                      Built on{" "}
+                    <span className="group relative inline-flex items-center text-xs font-medium text-[var(--text-secondary)]">
                       <button
                         type="button"
                         onClick={() =>
                           onSelectModel(report.taxonomy.baseModel as string)
                         }
-                        className="font-semibold text-[var(--text-primary)] underline decoration-[var(--border-hover)] underline-offset-2 transition-colors hover:text-[var(--accent-text)]"
+                        title={`Derived from ${report.taxonomy.baseModel} — click to inspect base model`}
+                        className="cursor-pointer rounded-xs text-left transition-colors hover:text-[var(--accent-text)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
                       >
-                        {report.taxonomy.baseModel}
+                        Built on{" "}
+                        <span className="font-semibold text-[var(--text-primary)] underline decoration-[var(--border-hover)] underline-offset-2 transition-colors group-hover:text-[var(--accent-text)] group-hover:decoration-[var(--accent-border)]">
+                          {report.taxonomy.baseModel}
+                        </span>
                       </button>
+                      <span
+                        role="tooltip"
+                        className="pointer-events-none absolute bottom-full left-0 z-20 mb-1.5 w-max max-w-[260px] rounded-md border border-[var(--border-hover)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-[11px] font-medium leading-snug text-[var(--text-secondary)] opacity-0 shadow-lg transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100"
+                      >
+                        Click to inspect base model
+                      </span>
                     </span>
                   </>
                 )}
             </div>
 
-            <h2 className="break-words [overflow-wrap:anywhere] text-2xl font-bold tracking-tight text-[var(--text-primary)] sm:text-4xl">
+            <h2 className="break-words [overflow-wrap:anywhere] text-2xl font-bold tracking-tight text-[var(--text-primary)] sm:text-3xl">
               {report.modelName}
             </h2>
 
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-2 pt-1 text-sm text-[var(--text-secondary)]">
-              <span className="font-tech rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-0.5 text-xs font-semibold text-[var(--accent-text)]">
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 pt-0.5 text-sm text-[var(--text-secondary)]">
+              <span className="font-tech rounded-md bg-[var(--accent-soft)] px-2.5 py-0.5 text-xs font-semibold text-[var(--accent-text)]">
                 {report.taxonomy.taskLabel}
               </span>
 
@@ -397,7 +431,7 @@ export function ReportDashboard({
                   <span aria-hidden="true" className="text-[var(--text-muted)]">
                     ·
                   </span>
-                  <span className="font-tech font-semibold text-[var(--text-primary)]">
+                  <span className="font-tech tabular-nums font-semibold text-[var(--text-primary)]">
                     {report.hardware.parameterDisplay}
                     {report.hardware.isMoE &&
                     report.hardware.activeParameterBillions
@@ -410,15 +444,29 @@ export function ReportDashboard({
                 </>
               )}
 
+              {heroFootprint && (
+                <>
+                  <span aria-hidden="true" className="text-[var(--text-muted)]">
+                    ·
+                  </span>
+                  <span
+                    title="Rough memory footprint before hardware-specific KV cache and OS headroom"
+                    className="font-tech tabular-nums text-xs font-medium text-[var(--text-secondary)]"
+                  >
+                    {heroFootprint}
+                  </span>
+                </>
+              )}
+
               {isLlmOrEmbeddingContextRelevant &&
                 report.taxonomy.contextWindow && (
                   <>
                     <span aria-hidden="true" className="text-[var(--text-muted)]">
                       ·
                     </span>
-                    <span className="font-tech font-semibold text-[var(--text-primary)]">
+                    <span className="font-tech tabular-nums font-semibold text-[var(--text-primary)]">
                       {report.hardware.workloadFamily === "llm"
-                        ? `${formatReadableWords(report.taxonomy.contextWindow.approxWords)} max context`
+                        ? `${report.taxonomy.contextWindow.tokens.toLocaleString()} tokens (${formatReadableWords(report.taxonomy.contextWindow.approxWords)})`
                         : `${report.taxonomy.contextWindow.tokens.toLocaleString()} max input tokens`}
                     </span>
                   </>
@@ -436,7 +484,7 @@ export function ReportDashboard({
               )}
 
               {report.hostedInference.available && (
-                <span className="inline-flex items-center gap-1.5 rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-xs font-semibold text-[var(--text-primary)]">
+                <span className="inline-flex items-center gap-1.5 rounded-sm bg-[var(--bg-surface)] px-2.5 py-0.5 text-xs font-semibold text-[var(--text-primary)]">
                   <EthernetPortIcon className="h-3.5 w-3.5 text-[var(--accent-text)]" />
                   <span>Hosted API live</span>
                 </span>
@@ -448,7 +496,7 @@ export function ReportDashboard({
             <button
               type="button"
               onClick={handleCopyReport}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2 text-sm font-semibold text-[var(--text-primary)] transition-colors hover:border-[var(--border-hover)] hover:bg-[var(--bg-elevated)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)] focus:ring-offset-2 focus:ring-offset-[var(--bg-card)]"
+              className="inline-flex min-w-[152px] items-center justify-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2 text-sm font-semibold text-[var(--text-primary)] transition-colors hover:border-[var(--border-hover)] hover:bg-[var(--bg-elevated)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)] focus:ring-offset-2 focus:ring-offset-[var(--bg-card)]"
             >
               {copiedReport ? (
                 <>
@@ -475,61 +523,61 @@ export function ReportDashboard({
           </div>
         </div>
 
-        {/* Top Measured Strip + Compact Licence Mini-Card (Collapsed 1px Grid) */}
+        {/* Top Measured Strip + Compact License Mini-Card (Collapsed 1px Grid) */}
         <dl className="grid grid-cols-2 gap-px border-t border-[var(--border-subtle)] bg-[var(--border-subtle)] lg:grid-cols-4">
-          <div className="bg-[var(--bg-surface)] p-4 sm:px-6">
+          <div className="bg-[var(--bg-surface)] px-4 py-3 sm:px-5 sm:py-3.5">
             <dt className="font-tech text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]">
               Downloads (30d)
             </dt>
-            <dd className="font-tech mt-1 text-xl font-semibold text-[var(--text-primary)]">
+            <dd className="font-tech tabular-nums mt-1 text-xl font-semibold text-[var(--text-primary)]">
               {formatCompact(report.downloads)}
             </dd>
             {report.downloadsAllTime !== null && (
-              <dd className="font-tech mt-0.5 text-xs text-[var(--text-muted)]">
+              <dd className="font-tech tabular-nums mt-0.5 text-xs text-[var(--text-muted)]">
                 {formatCompact(report.downloadsAllTime)} all-time
               </dd>
             )}
           </div>
 
-          <div className="bg-[var(--bg-surface)] p-4 sm:px-6">
+          <div className="bg-[var(--bg-surface)] px-4 py-3 sm:px-5 sm:py-3.5">
             <dt className="font-tech text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]">
               Community Likes
             </dt>
-            <dd className="font-tech mt-1 text-xl font-semibold text-[var(--text-primary)]">
+            <dd className="font-tech tabular-nums mt-1 text-xl font-semibold text-[var(--text-primary)]">
               {formatCompact(report.likes)}
             </dd>
             {report.trendingScore !== null && report.trendingScore > 0 && (
-              <dd className="font-tech mt-0.5 text-xs text-[var(--text-muted)]">
+              <dd className="font-tech tabular-nums mt-0.5 text-xs text-[var(--text-muted)]">
                 Trending · {Math.round(report.trendingScore)}
               </dd>
             )}
           </div>
 
-          <div className="bg-[var(--bg-surface)] p-4 sm:px-6">
+          <div className="bg-[var(--bg-surface)] px-4 py-3 sm:px-5 sm:py-3.5">
             <dt className="font-tech text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]">
               Repository Timeline
             </dt>
-            <dd className="font-tech mt-1 text-sm font-medium text-[var(--text-primary)]">
+            <dd className="font-tech tabular-nums mt-1 text-sm font-medium text-[var(--text-primary)]">
               {createdLabel ? `Released ${createdLabel}` : "Date unlisted"}
             </dd>
             {updatedLabel && (
-              <dd className="font-tech mt-0.5 text-xs text-[var(--text-muted)]">
+              <dd className="font-tech tabular-nums mt-0.5 text-xs text-[var(--text-muted)]">
                 Updated · {updatedLabel}
               </dd>
             )}
           </div>
 
-          {/* Compact Licence Cell */}
-          <div className="bg-[var(--bg-surface)] p-4 sm:px-6">
+          {/* Compact License Cell */}
+          <div className="bg-[var(--bg-surface)] px-4 py-3 sm:px-5 sm:py-3.5">
             <div className="flex items-center justify-between gap-2">
               <dt className="font-tech text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]">
-                Licence Posture
+                License Posture
               </dt>
               <Scale className="h-3.5 w-3.5 text-[var(--text-muted)]" aria-hidden="true" />
             </div>
-            <dd className="mt-1.5 flex flex-wrap items-center gap-2">
+            <dd className="mt-1 flex flex-wrap items-center gap-1.5">
               <span
-                className={`font-tech inline-flex items-center gap-1.5 rounded-xs border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider ${licenseBadge.pill}`}
+                className={`font-tech inline-flex items-center gap-1.5 rounded-xs px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider ${licenseBadge.pill}`}
               >
                 <span
                   aria-hidden="true"
@@ -537,8 +585,17 @@ export function ReportDashboard({
                 />
                 {report.license.badgeText}
               </span>
+              {report.gated && (
+                <span
+                  title="This repository is gated on Hugging Face and requires accepting terms and authenticating with HF_TOKEN"
+                  className="font-tech inline-flex items-center gap-1 rounded-xs bg-[var(--warn-soft)] px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--warn-text)]"
+                >
+                  <Lock className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                  <span>Gated · Requires HF_TOKEN</span>
+                </span>
+              )}
             </dd>
-            <dd className="mt-1.5 break-words text-xs font-medium leading-snug text-[var(--text-primary)]">
+            <dd className="mt-1 truncate text-xs font-medium leading-snug text-[var(--text-primary)]" title={`${report.license.displayName} · ${licenseBadge.shortNote}`}>
               {report.license.displayName} ·{" "}
               <span className="text-[var(--text-muted)]">
                 {licenseBadge.shortNote}
@@ -662,7 +719,7 @@ export function ReportDashboard({
               <article className="flex flex-col justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-6 sm:p-8">
                 <div>
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="inline-block rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-[0.1em] text-[var(--accent-text)]">
+                    <span className="inline-block rounded-md bg-[var(--accent-soft)] px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-[0.1em] text-[var(--accent-text)]">
                       Overview
                     </span>
                   </div>
@@ -682,7 +739,7 @@ export function ReportDashboard({
                           className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 text-sm leading-relaxed"
                         >
                           <div className="flex items-start gap-2.5">
-                            <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]">
+                            <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-[var(--accent-soft)] text-[var(--accent-text)]">
                               <Check aria-hidden="true" className="h-3.5 w-3.5 stroke-[2.5]" />
                             </span>
                             <div>
@@ -703,7 +760,7 @@ export function ReportDashboard({
               <article className="flex flex-col justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-6 sm:p-8">
                 <div>
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="inline-block rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-[0.1em] text-[var(--accent-text)]">
+                    <span className="inline-block rounded-md bg-[var(--accent-soft)] px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-[0.1em] text-[var(--accent-text)]">
                       Why It Matters
                     </span>
                   </div>
@@ -718,7 +775,7 @@ export function ReportDashboard({
                           key={pt.text}
                           className="flex items-start gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 text-sm leading-relaxed"
                         >
-                          <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]">
+                          <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-[var(--accent-soft)] text-[var(--accent-text)]">
                             <Sparkles aria-hidden="true" className="h-3 w-3" />
                           </span>
                           <span className="font-medium text-[var(--text-secondary)]">{pt.text}</span>
@@ -753,12 +810,19 @@ export function ReportDashboard({
                 </div>
               </article>
             </div>
+
+            {report.benchmarks.length === 0 && (
+              <p className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs font-medium text-[var(--text-muted)]">
+                Note: No structured benchmark tables were published in this model
+                card (we never estimate or invent evaluation scores).
+              </p>
+            )}
           </div>
         )}
       </section>
 
       {/* 4. Benchmark Results */}
-      {report.benchmarks.length > 0 ? (
+      {report.benchmarks.length > 0 && (
         <section aria-label="Benchmark results">
           <article className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] p-6 sm:p-7">
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
@@ -828,7 +892,7 @@ export function ReportDashboard({
                                   <dt className="text-[var(--text-secondary)]">
                                     {metricInfo.label}
                                   </dt>
-                                  <dd className="font-tech shrink-0 text-sm font-semibold text-[var(--accent-text)]">
+                                  <dd className="font-tech tabular-nums shrink-0 text-sm font-semibold text-[var(--accent-text)]">
                                     {entry.score}
                                   </dd>
                                 </div>
@@ -895,11 +959,6 @@ export function ReportDashboard({
             </details>
           </article>
         </section>
-      ) : (
-        <p className="px-1 text-xs font-medium text-[var(--text-muted)]">
-          Note: No structured benchmark tables were published in this model card
-          (we never estimate or invent evaluation scores).
-        </p>
       )}
 
       {/* 5. General Same-Task Alternatives */}
@@ -907,7 +966,7 @@ export function ReportDashboard({
         <section aria-label="Recommended alternatives" className="space-y-4">
           <div className="flex flex-col gap-1 sm:flex-row sm:items-baseline sm:justify-between">
             <div>
-              <span className="inline-block rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-[0.1em] text-[var(--accent-text)]">
+              <span className="inline-block rounded-md bg-[var(--accent-soft)] px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-[0.1em] text-[var(--accent-text)]">
                 Same Task Alternatives
               </span>
               <h3 className="mt-2.5 text-xl font-bold tracking-tight text-[var(--text-primary)] sm:text-2xl">
@@ -975,11 +1034,11 @@ export function ReportDashboard({
                         Est. {alt.requiredMemoryGb} GiB memory
                       </span>
                     ) : fitsYourDevice ? (
-                      <span className="inline-flex items-center gap-1.5 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 font-bold text-[var(--accent-text)]">
+                      <span className="inline-flex items-center gap-1.5 rounded-md bg-[var(--accent-soft)] px-2 py-0.5 font-bold text-[var(--accent-text)]">
                         Fits your system ({alt.requiredMemoryGb} GiB)
                       </span>
                     ) : (
-                      <span className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--badge-negative-bg)] px-2 py-0.5 font-bold text-[var(--badge-negative-text)]">
+                      <span className="inline-flex items-center gap-1.5 rounded-md bg-[var(--badge-negative-bg)] px-2 py-0.5 font-bold text-[var(--badge-negative-text)]">
                         Needs {alt.requiredMemoryGb} GiB
                       </span>
                     )}
@@ -1000,7 +1059,7 @@ export function ReportDashboard({
           <article className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-6 sm:p-7">
             <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
               <div>
-                <span className="inline-flex items-center gap-1.5 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-[0.1em] text-[var(--accent-text)]">
+                <span className="inline-flex items-center gap-1.5 rounded-md bg-[var(--accent-soft)] px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-[0.1em] text-[var(--accent-text)]">
                   <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
                   Quickstart
                 </span>
@@ -1041,7 +1100,7 @@ export function ReportDashboard({
               <button
                 type="button"
                 onClick={() => handleCopySnippet(activeSnippet.code)}
-                className="absolute right-3.5 top-3.5 inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[#151A17] px-3 py-1 text-xs font-semibold text-[#B7F52A] transition-colors hover:border-[#B7F52A] focus:outline-none focus:ring-2 focus:ring-[#B7F52A]"
+                className="absolute right-3.5 top-3.5 inline-flex min-w-[78px] items-center justify-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[#151A17] px-3 py-1 text-xs font-semibold text-[#B7F52A] transition-colors hover:border-[#B7F52A] focus:outline-none focus:ring-2 focus:ring-[#B7F52A]"
               >
                 {copiedInstall ? (
                   <>
@@ -1092,7 +1151,7 @@ export function ReportDashboard({
             </div>
             <div>
               <dt className="font-tech text-xs font-medium text-[var(--text-muted)]">Exact Parameters</dt>
-              <dd className="font-tech mt-1 text-sm font-semibold text-[var(--text-primary)]">
+              <dd className="font-tech tabular-nums mt-1 text-sm font-semibold text-[var(--text-primary)]">
                 {report.hardware.parameterCount
                   ? `${report.hardware.parameterCount.toLocaleString()} (${report.hardware.parameterSource})`
                   : "Unknown"}
@@ -1104,7 +1163,7 @@ export function ReportDashboard({
                   <RamModuleIcon className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
                   <span>4K Context KV-Cache Est.</span>
                 </dt>
-                <dd className="font-tech mt-1 text-sm font-semibold text-[var(--text-primary)]">
+                <dd className="font-tech tabular-nums mt-1 text-sm font-semibold text-[var(--text-primary)]">
                   {report.hardware.memory
                     ? `${report.hardware.memory.kvCache4kGb} GB`
                     : "N/A"}
@@ -1174,7 +1233,7 @@ export function ReportDashboard({
           {report.license.requirements.length > 0 && (
             <div className="mt-5 border-t border-[var(--border-subtle)] pt-4">
               <p className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
-                Licence Terms ({report.license.displayName})
+                License Terms ({report.license.displayName})
               </p>
               <ul className="mt-2 space-y-1 text-xs font-medium text-[var(--text-secondary)]">
                 {report.license.requirements.map((req) => (

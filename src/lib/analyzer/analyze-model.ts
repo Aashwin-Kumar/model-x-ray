@@ -153,7 +153,11 @@ export async function analyzeModel(
         createdAt: metadata.createdAt ?? null,
         lastModified: metadata.lastModified ?? null,
         libraryName: metadata.library_name ?? null,
-        gated: Boolean(metadata.gated),
+        gated:
+          metadata.gated === true ||
+          (typeof metadata.gated === "string" &&
+            metadata.gated.trim().length > 0 &&
+            metadata.gated.trim().toLowerCase() !== "false"),
         tags: metadata.tags ?? [],
         hostedInference,
         hardware,

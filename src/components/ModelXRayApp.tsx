@@ -502,7 +502,7 @@ export function ModelXRayApp() {
         <section
           aria-label="Search any model"
           className={`mx-auto max-w-3xl text-center transition-all duration-300 ${
-            hasResultsView ? "pb-8 pt-2 sm:pb-10" : "pb-10 pt-8 sm:pb-14 sm:pt-20"
+            hasResultsView ? "pb-5 pt-1 sm:pb-6" : "pb-10 pt-8 sm:pb-14 sm:pt-20"
           }`}
         >
           {!hasResultsView && (
