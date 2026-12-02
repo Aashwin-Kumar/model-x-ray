@@ -45,6 +45,8 @@ export interface RealDevicePreset {
   readonly supportedBackends: readonly InferenceBackendId[];
   /** Whether multi-GPU scaling is applicable on this preset. */
   readonly supportsMultiGpu: boolean;
+  /** Optional ballpark on-demand cloud rental rate in USD per GPU-hour (0 = free tier). */
+  readonly cloudHourlyUsd?: number;
 }
 
 export const REAL_DEVICE_PRESETS: readonly RealDevicePreset[] = [
@@ -411,6 +413,7 @@ export const REAL_DEVICE_PRESETS: readonly RealDevicePreset[] = [
     defaultBackend: "transformers",
     supportedBackends: ["transformers", "llama.cpp", "vllm"],
     supportsMultiGpu: false,
+    cloudHourlyUsd: 0,
   },
   {
     id: "cloud-l4-24",
@@ -428,6 +431,7 @@ export const REAL_DEVICE_PRESETS: readonly RealDevicePreset[] = [
     defaultBackend: "vllm",
     supportedBackends: ["vllm", "sglang", "transformers"],
     supportsMultiGpu: true,
+    cloudHourlyUsd: 0.8,
   },
   {
     id: "cloud-l40s-48",
@@ -445,6 +449,7 @@ export const REAL_DEVICE_PRESETS: readonly RealDevicePreset[] = [
     defaultBackend: "vllm",
     supportedBackends: ["vllm", "sglang", "tensorrt-llm", "transformers"],
     supportsMultiGpu: true,
+    cloudHourlyUsd: 1.5,
   },
   {
     id: "cloud-h100-80",
@@ -462,6 +467,7 @@ export const REAL_DEVICE_PRESETS: readonly RealDevicePreset[] = [
     defaultBackend: "vllm",
     supportedBackends: ["vllm", "sglang", "tensorrt-llm", "transformers"],
     supportsMultiGpu: true,
+    cloudHourlyUsd: 2.5,
   },
   {
     id: "cloud-dgx-spark-128",
@@ -496,6 +502,7 @@ export const REAL_DEVICE_PRESETS: readonly RealDevicePreset[] = [
     defaultBackend: "vllm",
     supportedBackends: ["vllm", "sglang", "tensorrt-llm", "transformers"],
     supportsMultiGpu: true,
+    cloudHourlyUsd: 3.5,
   },
   {
     id: "cloud-b200-192",
@@ -513,6 +520,7 @@ export const REAL_DEVICE_PRESETS: readonly RealDevicePreset[] = [
     defaultBackend: "vllm",
     supportedBackends: ["vllm", "sglang", "tensorrt-llm", "transformers"],
     supportsMultiGpu: true,
+    cloudHourlyUsd: 5.0,
   },
 ];
 

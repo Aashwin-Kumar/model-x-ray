@@ -1843,3 +1843,200 @@ export function evaluateState(state: DiagnosticState): CompatibilityReport {
     state.gated ?? false
   );
 }
+
+/**
+ * Generates an exact, copy-paste-ready run command synced live to the user's
+ * selected backend, checkpoint format, context length, KV precision, batch concurrency,
+ * and GPU count. Pure SSOT — zero UI hardcoding.
+ */
+export function buildSyncedRunCommand(
+  meta: Pick<VerifiedModelMetadata, "repoId" | "modelName">,
+  compatibility: Pick<
+    CompatibilityReport,
+    | "backend"
+    | "selectedVariant"
+    | "contextTokensUsed"
+    | "kvPrecisionUsed"
+    | "batchSizeUsed"
+    | "deviceName"
+  >
+): string {
+  const {
+    backend,
+    selectedVariant,
+    contextTokensUsed,
+    kvPrecisionUsed,
+    batchSizeUsed,
+    deviceName,
+  } = compatibility;
+
+  const gpuMatch = /^(\d+)×\s+/.exec(deviceName);
+  const gpuCount = gpuMatch ? Math.max(1, Number.parseInt(gpuMatch[1]!, 10)) : 1;
+
+  if (backend === "llama.cpp") {
+    const ggufFile =
+      selectedVariant?.id.startsWith("gguf-")
+        ? selectedVariant.id.slice("gguf-".length)
+        : selectedVariant?.id === "theoretical-q8"
+          ? `${meta.modelName}-Q8_0.gguf`
+          : `${meta.modelName}-Q4_K_M.gguf`;
+
+    const kvFlags =
+      kvPrecisionUsed === "q8"
+        ? " -ctk q8_0 -ctv q8_0"
+        : kvPrecisionUsed === "q4"
+          ? " -ctk q4_0 -ctv q4_0"
+          : "";
+    const parallelFlag = batchSizeUsed > 1 ? ` -np ${batchSizeUsed}` : "";
+    const totalCtx = contextTokensUsed * Math.max(1, batchSizeUsed);
+    return `llama-server -m ./models/${ggufFile} -c ${totalCtx}${kvFlags}${parallelFlag} --host 127.0.0.1 --port 8080`;
+  }
+
+  if (backend === "ollama") {
+    const slug = meta.modelName.toLowerCase();
+    return `OLLAMA_NUM_PARALLEL=${batchSizeUsed} ollama run hf.co/${meta.repoId} # ctx ${contextTokensUsed} (${slug})`;
+  }
+
+  if (backend === "mlx") {
+    return `python -m mlx_lm.server --model ${meta.repoId} --host 127.0.0.1 --port 8080`;
+  }
+
+  if (backend === "vllm" || backend === "sglang") {
+    const tpFlag = gpuCount > 1 ? ` --tensor-parallel-size ${gpuCount}` : "";
+    const kvFlag =
+      kvPrecisionUsed !== "fp16" ? " --kv-cache-dtype fp8" : "";
+    const seqFlag = batchSizeUsed > 1 ? ` --max-num-seqs ${batchSizeUsed}` : "";
+    const quantFlag =
+      selectedVariant?.id === "theoretical-q4"
+        ? " --quantization bitsandbytes"
+        : "";
+    if (backend === "sglang") {
+      return `python -m sglang.launch_server --model-path ${meta.repoId} --context-length ${contextTokensUsed}${tpFlag}${kvFlag} --port 8080`;
+    }
+    return `vllm serve ${meta.repoId} --max-model-len ${contextTokensUsed}${tpFlag}${kvFlag}${seqFlag}${quantFlag} --port 8080`;
+  }
+
+  if (backend === "faster-whisper") {
+    return `python -c "from faster_whisper import WhisperModel; m = WhisperModel('${meta.repoId}'); print(list(m.transcribe('audio.mp3')[0]))"`;
+  }
+
+  if (backend === "sentence-transformers") {
+    return `python -c "from sentence_transformers import SentenceTransformer; m = SentenceTransformer('${meta.repoId}'); print(m.encode(['hello']).shape)"`;
+  }
+
+  if (backend === "diffusers") {
+    return `python -c "from diffusers import DiffusionPipeline; pipe = DiffusionPipeline.from_pretrained('${meta.repoId}'); pipe('a mountain sunrise').images[0].save('out.png')"`;
+  }
+
+  return `python -c "from transformers import pipeline; p = pipeline(model='${meta.repoId}'); print(p('Hello!'))"`;
+}
+
+function formatDurationShort(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return "<1s";
+  if (seconds < 60) return `~${Math.max(1, Math.round(seconds))}s`;
+  const mins = Math.round(seconds / 60);
+  if (mins < 60) return `~${mins} min`;
+  const hrs = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  return remMins > 0 ? `~${hrs}h ${remMins}m` : `~${hrs}h`;
+}
+
+/**
+ * Computes realistic wall-clock download times from checkpoint byte size
+ * at 100 Mbps (home broadband) and 1 Gbps (fiber/datacenter) assuming ~85% TCP goodput.
+ */
+export function estimateDownloadTimes(bytes: number): {
+  readonly at100Mbps: string;
+  readonly at1Gbps: string;
+  readonly summary: string;
+} {
+  const bits = Math.max(0, bytes) * 8;
+  const sec100 = bits / (100_000_000 * 0.85);
+  const sec1000 = bits / (1_000_000_000 * 0.85);
+  const at100Mbps = formatDurationShort(sec100);
+  const at1Gbps = formatDurationShort(sec1000);
+  return {
+    at100Mbps,
+    at1Gbps,
+    summary: `${at100Mbps} @ 100 Mbps · ${at1Gbps} @ 1 Gbps`,
+  };
+}
+
+/**
+ * Returns ballpark on-demand cloud GPU hourly & 24/7 monthly burn rate for Cloud GPU presets.
+ */
+export function estimateCloudGpuCost(
+  devicePresetId: string,
+  gpuCount: number = 1
+): {
+  readonly hourlyUsd: number;
+  readonly monthly24x7Usd: number;
+  readonly label: string;
+} | null {
+  const preset = findDevicePreset(devicePresetId);
+  if (!preset || preset.cloudHourlyUsd === undefined) return null;
+
+  const count = Math.max(1, gpuCount);
+  if (preset.cloudHourlyUsd === 0) {
+    return {
+      hourlyUsd: 0,
+      monthly24x7Usd: 0,
+      label: "$0/hr (Colab Free Tier)",
+    };
+  }
+
+  const hourlyUsd = Math.round(preset.cloudHourlyUsd * count * 100) / 100;
+  const monthly24x7Usd = Math.round(hourlyUsd * 730);
+  const hrText = `$${hourlyUsd.toFixed(2).replace(/\.00$/, "")}/hr`;
+  const moText = `$${monthly24x7Usd.toLocaleString("en-US")}/mo`;
+  return {
+    hourlyUsd,
+    monthly24x7Usd,
+    label: `~${hrText} · ~${moText} 24/7`,
+  };
+}
+
+/**
+ * Generates a copy-pasteable GitHub README Markdown compatibility badge linking
+ * directly back to the model's MODELXRAY report page.
+ */
+export function buildReadmeCompatibilityBadge(
+  meta: Pick<VerifiedModelMetadata, "repoId">,
+  compatibility: Pick<
+    CompatibilityReport,
+    "memory" | "selectedVariant" | "deviceClass" | "backend" | "diagnosticStatus"
+  >,
+  siteOrigin: string = "https://modelxray.com"
+): string {
+  const memText =
+    compatibility.memory.totalInferenceBytes !== null
+      ? formatGiB(compatibility.memory.totalInferenceBytes)
+      : "Specs";
+  const formatText = compatibility.selectedVariant
+    ? getVariantDisplayLabel(
+        compatibility.selectedVariant,
+        compatibility.deviceClass,
+        compatibility.backend
+      )
+    : compatibility.backend;
+
+  const message = `${memText} (${formatText})`;
+  const encodedMsg = encodeURIComponent(
+    message.replaceAll("-", "--").replaceAll("_", "__")
+  );
+  const color =
+    compatibility.diagnosticStatus === "COMPATIBLE"
+      ? "10b981"
+      : compatibility.diagnosticStatus === "INSUFFICIENT_MEMORY"
+        ? "ef4444"
+        : "f59e0b";
+
+  const encodedRepo = meta.repoId
+    .split("/")
+    .map((p) => encodeURIComponent(p))
+    .join("/");
+  const reportUrl = `${siteOrigin.replace(/\/+$/, "")}/models/${encodedRepo}`;
+  const badgeUrl = `https://img.shields.io/badge/MODELXRAY-${encodedMsg}-${color}?style=flat-square`;
+
+  return `[![MODELXRAY: ${message}](${badgeUrl})](${reportUrl})`;
+}

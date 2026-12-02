@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ArrowRight,
   ArrowUpRight,
+  Award,
   Check,
   ChevronDown,
   Copy,
@@ -12,9 +13,14 @@ import {
   RotateCcw,
   ScanLine,
   Sparkles,
+  Terminal,
   X,
 } from "lucide-react";
 import {
+  buildReadmeCompatibilityBadge,
+  buildSyncedRunCommand,
+  estimateCloudGpuCost,
+  estimateDownloadTimes,
   formatDetectionBanner,
   getBackendGuardrailWarning,
   getVariantDisplayLabel,
@@ -454,6 +460,11 @@ export function HardwareSelector({
   const [reserveMode, setReserveMode] = useState<ReserveMode>(
     checkInput?.reserveMode ?? "desktop"
   );
+  const [batchSize, setBatchSize] = useState<number>(
+    checkInput?.batchSize ?? 1
+  );
+  const [copiedRunCmd, setCopiedRunCmd] = useState<boolean>(false);
+  const [copiedBadge, setCopiedBadge] = useState<boolean>(false);
   const [detectedRendererBanner, setDetectedRendererBanner] = useState<
     string | null
   >(null);
@@ -759,6 +770,7 @@ export function HardwareSelector({
       readonly backend?: InferenceBackendId;
       readonly contextTokens?: number;
       readonly kvPrecision?: KvCachePrecision;
+      readonly batchSize?: number;
       readonly reserveMode?: ReserveMode;
       readonly skipScroll?: boolean;
     }
@@ -795,6 +807,7 @@ export function HardwareSelector({
     const effectiveBackend = overrides?.backend ?? backend;
     const effectiveCtx = overrides?.contextTokens ?? contextTokens;
     const effectiveKvPrecision = overrides?.kvPrecision ?? kvPrecision;
+    const effectiveBatchSize = overrides?.batchSize ?? batchSize;
     const effectiveReserveMode = overrides?.reserveMode ?? reserveMode;
 
     onApplyInput({
@@ -810,7 +823,7 @@ export function HardwareSelector({
       gpuCount: activePreset.supportsMultiGpu ? gpuCount : 1,
       contextTokens: effectiveCtx,
       kvPrecision: effectiveKvPrecision,
-      batchSize: 1,
+      batchSize: effectiveBatchSize,
       backend: effectiveBackend,
       variantId: nextVariantId,
       unlockWiredLimit: effectiveUnlock,
@@ -1556,6 +1569,66 @@ export function HardwareSelector({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
+                title={buildSyncedRunCommand(meta, compatibility)}
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(
+                      buildSyncedRunCommand(meta, compatibility)
+                    );
+                    setCopiedRunCmd(true);
+                    setTimeout(() => setCopiedRunCmd(false), 1800);
+                  } catch {
+                    setCopiedRunCmd(false);
+                  }
+                }}
+                className="font-tech inline-flex min-w-[122px] cursor-pointer items-center justify-center gap-1.5 rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-border)] hover:text-[var(--accent-text)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
+              >
+                {copiedRunCmd ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-[var(--accent-text)]" aria-hidden="true" />
+                    <span>Cmd copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Terminal className="h-3.5 w-3.5 text-[var(--accent-text)]" aria-hidden="true" />
+                    <span>Copy Run Cmd</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                title="Copy Markdown compatibility badge for GitHub READMEs"
+                onClick={async () => {
+                  try {
+                    const origin =
+                      typeof window !== "undefined"
+                        ? window.location.origin
+                        : "https://modelxray.com";
+                    await navigator.clipboard.writeText(
+                      buildReadmeCompatibilityBadge(meta, compatibility, origin)
+                    );
+                    setCopiedBadge(true);
+                    setTimeout(() => setCopiedBadge(false), 1800);
+                  } catch {
+                    setCopiedBadge(false);
+                  }
+                }}
+                className="font-tech inline-flex min-w-[92px] cursor-pointer items-center justify-center gap-1.5 rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-border)] hover:text-[var(--accent-text)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
+              >
+                {copiedBadge ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-[var(--accent-text)]" aria-hidden="true" />
+                    <span>Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Award className="h-3.5 w-3.5 text-[var(--text-secondary)]" aria-hidden="true" />
+                    <span>Badge</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
                 onClick={async () => {
                   try {
                     await navigator.clipboard.writeText(window.location.href);
@@ -1946,6 +2019,42 @@ export function HardwareSelector({
                               );
                             })}
                           </span>
+
+                          {/* Concurrent Users / Batch Size Segmented Pill */}
+                          <span
+                            role="group"
+                            aria-label="Concurrent users (batch size)"
+                            className="font-tech inline-flex items-center overflow-hidden rounded-xs border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[10px]"
+                          >
+                            <span className="border-r border-[var(--border-subtle)] px-1.5 py-0.5 text-[var(--text-muted)]">
+                              Batch
+                            </span>
+                            {([1, 4, 8, 16] as const).map((bSize, idx) => {
+                              const active = compatibility.batchSizeUsed === bSize;
+                              return (
+                                <button
+                                  key={bSize}
+                                  type="button"
+                                  onClick={() => {
+                                    setBatchSize(bSize);
+                                    handleRunCheck(undefined, undefined, {
+                                      batchSize: bSize,
+                                      skipScroll: true,
+                                    });
+                                  }}
+                                  className={`cursor-pointer px-1.5 py-0.5 font-semibold tabular-nums transition-colors ${
+                                    idx > 0 ? "border-l border-[var(--border-subtle)]" : ""
+                                  } ${
+                                    active
+                                      ? "bg-[var(--accent-soft)] text-[var(--accent-text)]"
+                                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                  }`}
+                                >
+                                  {bSize}
+                                </button>
+                              );
+                            })}
+                          </span>
                         </div>
                         <dd className="font-tech text-right">
                           <span className="font-medium text-[var(--text-primary)]">
@@ -2045,26 +2154,60 @@ export function HardwareSelector({
                   );
                 })()}
 
-                {compatibility.memory.checkpointStorageBytes !== null && (
-                  <div className="flex items-baseline justify-between gap-4 py-2.5">
-                    <dt className="inline-flex items-center gap-2 text-[var(--text-secondary)]">
-                      <SolidStateDriveIcon className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-                      <span>Disk checkpoint size</span>
-                    </dt>
-                    <dd className="font-tech text-right">
-                      <span className="font-medium text-[var(--text-primary)]">
-                        {formatGiB(compatibility.memory.checkpointStorageBytes)}
-                      </span>{" "}
-                      <span className="text-[var(--text-muted)]">
-                        (
-                        {formatGBDecimal(
-                          compatibility.memory.checkpointStorageBytes
-                        )}
-                        ) · SSD speed affects load time, not tok/s
-                      </span>
-                    </dd>
-                  </div>
-                )}
+                {compatibility.memory.checkpointStorageBytes !== null && (() => {
+                  const dl = estimateDownloadTimes(
+                    compatibility.memory.checkpointStorageBytes
+                  );
+                  return (
+                    <div className="flex items-baseline justify-between gap-4 py-2.5">
+                      <dt className="inline-flex items-center gap-2 text-[var(--text-secondary)]">
+                        <SolidStateDriveIcon className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                        <span>Disk checkpoint size</span>
+                      </dt>
+                      <dd className="font-tech text-right">
+                        <div>
+                          <span className="font-medium text-[var(--text-primary)]">
+                            {formatGiB(compatibility.memory.checkpointStorageBytes)}
+                          </span>{" "}
+                          <span className="text-[var(--text-muted)]">
+                            (
+                            {formatGBDecimal(
+                              compatibility.memory.checkpointStorageBytes
+                            )}
+                            )
+                          </span>
+                        </div>
+                        <div className="mt-0.5 text-[10px] text-[var(--text-muted)]">
+                          {dl.summary}
+                        </div>
+                      </dd>
+                    </div>
+                  );
+                })()}
+
+                {(() => {
+                  const activePresetId =
+                    checkInput?.devicePresetId ?? activePreset?.id ?? "";
+                  const activeGpuCount = checkInput?.gpuCount ?? gpuCount;
+                  const cloudCost = estimateCloudGpuCost(
+                    activePresetId,
+                    activeGpuCount
+                  );
+                  if (!cloudCost) return null;
+                  return (
+                    <div className="flex items-baseline justify-between gap-4 py-2.5">
+                      <dt className="inline-flex items-center gap-2 text-[var(--text-secondary)]">
+                        <ServerRackIcon className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                        <span>Est. cloud GPU cost</span>
+                      </dt>
+                      <dd className="font-tech text-right">
+                        <span className="font-medium text-[var(--text-primary)]">
+                          {cloudCost.label}
+                        </span>
+                      </dd>
+                    </div>
+                  );
+                })()}
               </dl>
 
               {/* Inline Apple Silicon `sysctl` Wired-Memory Limit Disclosure */}

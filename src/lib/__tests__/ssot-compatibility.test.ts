@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildReadmeCompatibilityBadge,
+  buildSyncedRunCommand,
   CAPABILITY_MATRIX,
+  estimateCloudGpuCost,
+  estimateDownloadTimes,
   evaluateState,
   extractVerifiedModelMetadata,
   formatDetectionBanner,
@@ -217,5 +221,95 @@ describe("SSOT Hardware Compatibility Engine", () => {
       "llm"
     );
     expect(noWarning).toBeNull();
+  });
+
+  it("5. buildSyncedRunCommand reflects live backend, KV precision, context length, and batch concurrency", () => {
+    const verified = extractVerifiedModelMetadata(
+      SEVEN_B_META.id,
+      SEVEN_B_META,
+      SEVEN_B_CONFIG
+    );
+
+    const verdict = evaluateState({
+      meta: verified,
+      workloadFamily: "llm",
+      input: {
+        platformId: "standard-pc",
+        devicePresetId: "cpu-intel-core",
+        installedMemoryGiB: 16,
+        backend: "llama.cpp",
+        variantId: "theoretical-q4",
+        contextTokens: 8192,
+        kvPrecision: "q8",
+        batchSize: 4,
+      },
+    });
+
+    const cmd = buildSyncedRunCommand(verified, verdict);
+    expect(cmd).toContain("llama-server");
+    expect(cmd).toContain("Mistral-7B-Instruct-v0.3-Q4_K_M.gguf");
+    expect(cmd).toContain("-c 32768"); // 8192 * 4 concurrent slots
+    expect(cmd).toContain("-ctk q8_0 -ctv q8_0");
+    expect(cmd).toContain("-np 4");
+
+    const vllmVerdict = evaluateState({
+      meta: verified,
+      workloadFamily: "llm",
+      input: {
+        platformId: "workstation-cloud",
+        devicePresetId: "cloud-h100-80",
+        installedMemoryGiB: 80,
+        gpuCount: 2,
+        backend: "vllm",
+        contextTokens: 16384,
+        kvPrecision: "q8",
+        batchSize: 8,
+      },
+    });
+
+    const vllmCmd = buildSyncedRunCommand(verified, vllmVerdict);
+    expect(vllmCmd).toContain("vllm serve mistralai/Mistral-7B-Instruct-v0.3");
+    expect(vllmCmd).toContain("--max-model-len 16384");
+    expect(vllmCmd).toContain("--tensor-parallel-size 2");
+    expect(vllmCmd).toContain("--kv-cache-dtype fp8");
+    expect(vllmCmd).toContain("--max-num-seqs 8");
+  });
+
+  it("6. estimateDownloadTimes, estimateCloudGpuCost, and buildReadmeCompatibilityBadge produce clean output", () => {
+    // 14.5 GB checkpoint download estimate
+    const dl = estimateDownloadTimes(14_500_000_000);
+    expect(dl.summary).toContain("100 Mbps");
+    expect(dl.summary).toContain("1 Gbps");
+
+    // Cloud GPU burn rate
+    expect(estimateCloudGpuCost("cloud-colab-t4-15", 1)?.label).toBe(
+      "$0/hr (Colab Free Tier)"
+    );
+    const h100x4 = estimateCloudGpuCost("cloud-h100-80", 4);
+    expect(h100x4?.hourlyUsd).toBe(10);
+    expect(h100x4?.label).toContain("$10/hr");
+    expect(estimateCloudGpuCost("cpu-intel-core", 1)).toBeNull();
+
+    // README Compatibility Badge
+    const verified = extractVerifiedModelMetadata(
+      SEVEN_B_META.id,
+      SEVEN_B_META,
+      SEVEN_B_CONFIG
+    );
+    const verdict = evaluateState({
+      meta: verified,
+      workloadFamily: "llm",
+      input: {
+        platformId: "standard-pc",
+        devicePresetId: "cpu-intel-core",
+        installedMemoryGiB: 16,
+        backend: "llama.cpp",
+        variantId: "theoretical-q4",
+      },
+    });
+    const badge = buildReadmeCompatibilityBadge(verified, verdict);
+    expect(badge).toContain("https://img.shields.io/badge/MODELXRAY-");
+    expect(badge).toContain("https://modelxray.com/models/mistralai/Mistral-7B-Instruct-v0.3");
+    expect(badge).toContain("-10b981?style=flat-square");
   });
 });
