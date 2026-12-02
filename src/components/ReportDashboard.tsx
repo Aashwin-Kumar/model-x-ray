@@ -171,6 +171,24 @@ function formatDate(iso: string | null): string | null {
   }).format(date);
 }
 
+function formatRelativeDate(iso?: string): string {
+  if (!iso) return "recently";
+  const timestamp = new Date(iso).getTime();
+  if (!Number.isFinite(timestamp)) return "recently";
+  const diffMs = Math.max(0, Date.now() - timestamp);
+  const mins = Math.floor(diffMs / 60_000);
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins}m ago`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  if (days < 30) return `${days}d ago`;
+  const months = Math.floor(days / 30);
+  if (months < 12) return `${months}mo ago`;
+  const years = Math.floor(days / 365);
+  return `${years}y ago`;
+}
+
 function formatReadableWords(words: number): string {
   if (words >= 1_000_000) return `~${(words / 1_000_000).toFixed(1)}M words`;
   if (words >= 1_000) return `~${Math.round(words / 1_000).toLocaleString()}k words`;
@@ -685,6 +703,21 @@ export function ReportDashboard({
                     className="font-tech rounded-sm bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]"
                   >
                     System Prompt
+                  </span>
+                )}
+
+                {report.cacheMeta?.isStaleFallback && (
+                  <span
+                    role="status"
+                    className="inline-flex items-center gap-1.5 rounded-sm border border-amber-500/25 bg-amber-500/10 px-2.5 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300"
+                  >
+                    <span
+                      className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500/80"
+                      aria-hidden="true"
+                    />
+                    <span>
+                      Cached snapshot ({formatRelativeDate(report.cacheMeta.cachedAt)}) · Hugging Face temporarily unavailable
+                    </span>
                   </span>
                 )}
               </div>
@@ -1331,14 +1364,17 @@ export function ReportDashboard({
             }`}
           >
             {report.alternatives.map((alt) => {
-              const budgetGiB = compatibility
+              const budgetGb = compatibility
                 ? bytesToGiB(compatibility.memoryBudgetBytes, 1)
                 : null;
+              const usableMemGb = alt.usableMemGb ?? alt.requiredMemoryGb;
+              const hasLiveHostedApi =
+                alt.hasLiveHostedApi ?? alt.hostedInference;
               const fitsYourDevice =
-                budgetGiB !== null &&
-                alt.requiredMemoryGb !== null &&
-                alt.requiredMemoryGb <= budgetGiB;
-              const unknownFit = alt.requiredMemoryGb === null;
+                budgetGb !== null &&
+                usableMemGb !== null &&
+                usableMemGb <= budgetGb;
+              const unknownFit = usableMemGb === null;
               const precisionTag = alt.memoryPrecisionLabel ?? "Q4";
 
               return (
@@ -1357,9 +1393,16 @@ export function ReportDashboard({
                 >
                   <div>
                     <div className="flex items-start justify-between gap-2">
-                      <p className="break-words [overflow-wrap:anywhere] text-xs font-semibold text-[var(--text-muted)]">
-                        {alt.author}
-                      </p>
+                      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                        {alt.comparisonRole && (
+                          <span className="font-tech rounded-xs bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent-text)]">
+                            {alt.comparisonRole}
+                          </span>
+                        )}
+                        <p className="break-words [overflow-wrap:anywhere] text-xs font-semibold text-[var(--text-muted)]">
+                          {alt.author}
+                        </p>
+                      </div>
                       <div className="flex shrink-0 items-center gap-1.5">
                         <button
                           type="button"
@@ -1377,7 +1420,7 @@ export function ReportDashboard({
                         />
                       </div>
                     </div>
-                    <h4 className="mt-1 line-clamp-1 text-lg font-extrabold text-[var(--text-primary)] group-hover:text-[var(--accent-text)]">
+                    <h4 className="mt-1.5 line-clamp-1 text-lg font-extrabold text-[var(--text-primary)] group-hover:text-[var(--accent-text)]">
                       {alt.modelName}
                     </h4>
                     <p className="mt-2.5 text-sm leading-relaxed text-[var(--text-secondary)]">
@@ -1388,19 +1431,19 @@ export function ReportDashboard({
                   <div className="mt-5 flex items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-3.5 text-xs tabular-nums">
                     {unknownFit ? (
                       <span className="font-semibold text-[var(--text-secondary)]">
-                        {alt.hostedInference ? "Hosted API live" : alt.taskLabel}
+                        {hasLiveHostedApi ? "Hosted API live" : alt.taskLabel}
                       </span>
                     ) : compatibility === null ? (
                       <span className="font-bold text-[var(--text-primary)]">
-                        Est. {alt.requiredMemoryGb} GiB ({precisionTag})
+                        Est. {usableMemGb} GB ({precisionTag})
                       </span>
                     ) : fitsYourDevice ? (
                       <span className="inline-flex items-center gap-1.5 rounded-md bg-[var(--accent-soft)] px-2 py-0.5 font-bold text-[var(--accent-text)]">
-                        Fits your system ({alt.requiredMemoryGb} GiB · {precisionTag})
+                        Fits your system ({usableMemGb} GB · {precisionTag})
                       </span>
                     ) : (
                       <span className="inline-flex items-center gap-1.5 rounded-md bg-[var(--badge-negative-bg)] px-2 py-0.5 font-bold text-[var(--badge-negative-text)]">
-                        Needs {alt.requiredMemoryGb} GiB ({precisionTag})
+                        Needs {usableMemGb} GB ({precisionTag})
                       </span>
                     )}
                     <span className="shrink-0 font-medium text-[var(--text-muted)]">

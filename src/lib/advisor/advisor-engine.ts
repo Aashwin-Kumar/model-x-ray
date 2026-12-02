@@ -1,11 +1,19 @@
 import { evaluateCustomHardware, type UserHardwareSpec } from "@/lib/analyzer/hardware-advisor";
 import type { InferenceBackendId } from "@/lib/analyzer/hardware-catalog";
 import { analyzeHardware } from "@/lib/analyzer/hardware-engine";
-import { extractHostedInference, fetchHfModelList } from "@/lib/analyzer/hf-client";
+import {
+  extractHostedInference,
+  fetchHfModelInfo,
+  fetchHfModelList,
+} from "@/lib/analyzer/hf-client";
 import { analyzeLicense } from "@/lib/analyzer/license-engine";
 import { SharedTtlCache } from "@/lib/analyzer/server-cache";
 import { parseReadme } from "@/lib/analyzer/readme-parser";
 import { analyzeTaxonomy } from "@/lib/analyzer/taxonomy-engine";
+import {
+  CURATED_CODING_REPO_IDS,
+  getCuratedRepoIdsForTask,
+} from "@/lib/advisor-catalog";
 import type {
   HfModelApiResponse,
   LicenseStatus,
@@ -74,6 +82,14 @@ export interface AdvisorPrivacyAssessment {
   readonly unknownOrUnverified: readonly string[];
 }
 
+export interface EvaluatedFormat {
+  readonly precisionLabel: string;
+  readonly repoNativeFormat: string;
+  readonly requiresQuantization: boolean;
+  readonly memoryGb: number;
+  readonly weightsGb: number;
+}
+
 export interface AdvisorRecommendation {
   readonly repoId: string;
   readonly modelName: string;
@@ -91,6 +107,10 @@ export interface AdvisorRecommendation {
   readonly totalSystemMemoryGb: number | null;
   readonly weightsMemoryGb: number | null;
   readonly kvAndOverheadGb: number | null;
+  /** Approximate local disk space required in decimal GB (null for Hosted API). */
+  readonly diskSpaceGb: number | null;
+  /** Single source of truth for precision, quantization requirement, and memory math. */
+  readonly evaluatedFormat: EvaluatedFormat;
   readonly estTokPerSec: number | null;
   readonly safeContextTokens: number | null;
   readonly deploymentMethod: string;
@@ -845,31 +865,27 @@ export function evaluateAdvisorCandidates(
       continue;
     }
 
-    // Detect coding specialization (required for coding-only; scored & tagged for Chat+Coding hybrid)
-    const isCoder =
-      report.taxonomy.specializations.includes("Code Generation & Debugging") ||
-      /coder|code|starcoder|codellama|deepseek-coder/i.test(meta.id);
+    // =========================================================================
+    // STAGE 1: HARD GATES (PASS / FAIL — CANDIDATE MUST PASS ALL BEFORE SCORING)
+    // =========================================================================
 
-    if (req.task === "coding" && !isChatAndCodingHybrid && !isCoder) {
+    // GATE 1 — Task Parity: For coding-only, strictly require dedicated coding models
+    // (curated coding backbone or explicit coder architecture/identifier — NEVER general chat models like phi-4!)
+    const isDedicatedCoder =
+      CURATED_CODING_REPO_IDS.has(meta.id.toLowerCase()) ||
+      /coder|codestral|starcoder|codellama|deepseek-coder|codegemma/i.test(
+        meta.id
+      );
+
+    if (req.task === "coding" && !isChatAndCodingHybrid && !isDedicatedCoder) {
       continue;
     }
 
-    // 4. Deployment & Privacy Gate
+    // GATE 2 — Privacy, Governance & Open-Search Quarantine
     if (effectiveDeployment === "hosted-api" && !report.hostedInference.available) {
       continue;
     }
 
-    // Reject restricted licences if user explicitly requested commercial use or Strict Privacy
-    if (
-      (parsedNotes.requireCommercialLicense || strictPrivacy) &&
-      report.license.status !== "allowed"
-    ) {
-      if (strictPrivacy || report.license.status === "restricted") {
-        continue;
-      }
-    }
-
-    // Origin & Provenance Resolution (zero fabrication — curated headquarters registry)
     const originProfile = resolveModelOrigin(
       meta.id,
       report.taxonomy.baseModel
@@ -878,6 +894,37 @@ export function evaluateAdvisorCandidates(
     const baseOriginCode = originProfile.baseModelOrigin?.code ?? null;
     const isOfficialPublisher = originProfile.confidence === "verified_org";
 
+    const rawLicenseLower = (
+      typeof meta.cardData?.license === "string" ? meta.cardData.license : ""
+    )
+      .trim()
+      .toLowerCase();
+    const isCustomOtherLicense =
+      rawLicenseLower === "other" ||
+      report.license.displayName.toLowerCase().includes("custom ('other')");
+    const isCommercialPermissive =
+      report.license.status === "allowed" && !isCustomOtherLicense;
+
+    const isEnterpriseGovernance =
+      req.dataSensitivity === "internal" ||
+      req.dataSensitivity === "confidential" ||
+      strictPrivacy;
+
+    if (isEnterpriseGovernance) {
+      // Zero random individual uploaders, zero Custom ('other'), Unknown, or Restricted licenses
+      if (!isOfficialPublisher) continue;
+      if (!isCommercialPermissive) continue;
+    } else {
+      // Public quarantine rule: non-verified_org community repos require >=50k 30d downloads AND commercial-friendly license
+      if (!isOfficialPublisher && (downloads < 50_000 || !isCommercialPermissive)) {
+        continue;
+      }
+      if (parsedNotes.requireCommercialLicense && !isCommercialPermissive) {
+        continue;
+      }
+    }
+
+    // GATE 3 — Origin Jurisdiction (checks BOTH publisher origin AND baseModelOrigin)
     if (originFilter === "us-eu") {
       const primaryOk = US_EU_JURISDICTIONS.has(effectiveOriginCode);
       const baseOk =
@@ -905,13 +952,12 @@ export function evaluateAdvisorCandidates(
       /gguf/i.test(meta.id);
 
     if (strictPrivacy) {
-      if (!isOfficialPublisher) continue;
       if (!hasSafeWeightFormat) continue;
       if (requiresCustomCode) continue;
     }
 
-    // 5. Backend & Format Compatibility Gate
-    const { format, backends } = detectFormatAndBackends(
+    // Backend & Format Compatibility Gate
+    const { format: repoNativeFormatRaw, backends } = detectFormatAndBackends(
       meta,
       report,
       req.computeMode
@@ -920,7 +966,15 @@ export function evaluateAdvisorCandidates(
       continue;
     }
 
-    // 6. Hardware Memory Fit Gate (for local/private-cloud deployments)
+    const repoNativeFormat = repoNativeFormatRaw
+      .replace(/^Safetensors\s*·\s*/i, "")
+      .trim();
+    const isNativeQuantized = /gguf|q4|q8|int4|int8|fp8|awq|gptq|quantized/i.test(
+      repoNativeFormat
+    );
+    const paramsB = report.hardware.parameterBillions;
+
+    // GATE 4 — Real Memory Fit & Single Source of Truth `evaluatedFormat`
     let requiredMemoryGb: number | null = null;
     let usableMemoryGb: number | null = null;
     let totalSystemMemoryGb: number | null = null;
@@ -930,6 +984,13 @@ export function evaluateAdvisorCandidates(
     let hardwareSummary = "Runs remotely via Hosted Inference API";
     let evalLevel = "smooth";
     let estTokPerSec: number | null = null;
+    let evaluatedFormat: EvaluatedFormat = {
+      precisionLabel: repoNativeFormat,
+      repoNativeFormat,
+      requiresQuantization: false,
+      memoryGb: 0,
+      weightsGb: Math.round(paramsB * 2.0 * 10) / 10,
+    };
 
     if (effectiveDeployment !== "hosted-api") {
       const hwEval = evaluateCustomHardware(report, hardwareSpec);
@@ -942,10 +1003,15 @@ export function evaluateAdvisorCandidates(
       ) {
         continue;
       }
+
       requiredMemoryGb = hwEval.requiredMemoryGb;
       usableMemoryGb = hwEval.usableMemoryGb;
       totalSystemMemoryGb = hwEval.totalPrimaryMemoryGb;
       safeContextTokens = hwEval.safeContextTokens;
+      evalLevel = hwEval.level;
+      estTokPerSec = hwEval.estimatedTokPerSec;
+
+      const chosenTitleLower = (hwEval.chosenFormatTitle ?? "").toLowerCase();
       const overheadEst = report.hardware.memory
         ? Math.min(
             requiredMemoryGb * 0.45,
@@ -956,17 +1022,94 @@ export function evaluateAdvisorCandidates(
             ) / 10
           )
         : Math.round(requiredMemoryGb * 0.14 * 10) / 10;
-      kvAndOverheadGb = Math.max(0.1, overheadEst);
-      weightsMemoryGb = Math.max(
+      const derivedWeights = Math.max(
         0.1,
-        Math.round((requiredMemoryGb - kvAndOverheadGb) * 10) / 10
+        Math.round((requiredMemoryGb - Math.max(0.1, overheadEst)) * 10) / 10
       );
-      evalLevel = hwEval.level;
-      estTokPerSec = hwEval.estimatedTokPerSec;
-      hardwareSummary = `Needs ~${hwEval.requiredMemoryGb} GB of your ${hwEval.usableMemoryGb} GB usable ${hwEval.memoryKindLabel.toLowerCase()}${
+
+      let precisionLabel: string;
+      let requiresQuantization = false;
+      let weightsGb = derivedWeights;
+
+      if (
+        chosenTitleLower.includes("4-bit") ||
+        chosenTitleLower.includes("q4") ||
+        chosenTitleLower.includes("gguf")
+      ) {
+        requiresQuantization = !isNativeQuantized;
+        precisionLabel = requiresQuantization
+          ? "Q4 (Quantized)"
+          : "GGUF (Q4 Quantized)";
+        weightsGb = Math.min(
+          derivedWeights,
+          Math.max(0.1, Math.round(paramsB * 0.5625 * 10) / 10)
+        );
+      } else if (
+        chosenTitleLower.includes("8-bit") ||
+        chosenTitleLower.includes("q8") ||
+        chosenTitleLower.includes("fp8")
+      ) {
+        requiresQuantization = !isNativeQuantized;
+        precisionLabel = requiresQuantization
+          ? "Q8 (Quantized)"
+          : "FP8 / INT8 (8-bit)";
+        weightsGb = Math.min(
+          derivedWeights,
+          Math.max(0.1, Math.round(paramsB * 1.0625 * 10) / 10)
+        );
+      } else if (
+        (chosenTitleLower.includes("16-bit") ||
+          chosenTitleLower.includes("fp16") ||
+          chosenTitleLower.includes("bf16")) &&
+        derivedWeights >= paramsB * 1.8
+      ) {
+        requiresQuantization = false;
+        precisionLabel = repoNativeFormat.includes("FP16")
+          ? "FP16 (16-bit)"
+          : "BF16 (16-bit)";
+        weightsGb = Math.max(
+          derivedWeights,
+          Math.round(paramsB * 2.0 * 10) / 10
+        );
+      } else if (derivedWeights < paramsB * 1.8) {
+        // Guardrail invariant: NEVER label as BF16/FP16 when weights are smaller than 16-bit!
+        requiresQuantization = !isNativeQuantized;
+        precisionLabel =
+          derivedWeights <= paramsB * 0.85
+            ? requiresQuantization
+              ? "Q4 (Quantized)"
+              : "Q4 / INT4"
+            : requiresQuantization
+              ? "Q8 (Quantized)"
+              : "Q8 / FP8 (8-bit)";
+        weightsGb = derivedWeights;
+      } else {
+        precisionLabel = repoNativeFormat;
+        weightsGb = derivedWeights;
+      }
+
+      weightsMemoryGb = Math.round(weightsGb * 10) / 10;
+      kvAndOverheadGb = Math.max(
+        0.1,
+        Math.round(Math.max(0.1, requiredMemoryGb - weightsMemoryGb) * 10) / 10
+      );
+
+      evaluatedFormat = {
+        precisionLabel,
+        repoNativeFormat,
+        requiresQuantization,
+        memoryGb: requiredMemoryGb,
+        weightsGb: weightsMemoryGb,
+      };
+
+      hardwareSummary = `Needs ~${evaluatedFormat.memoryGb} GB (${evaluatedFormat.precisionLabel}) of your ${usableMemoryGb} GB usable ${hwEval.memoryKindLabel.toLowerCase()}${
         estTokPerSec ? ` (est. ${estTokPerSec} tok/s)` : ""
       }`;
     }
+
+    const format = evaluatedFormat.requiresQuantization
+      ? `${evaluatedFormat.precisionLabel} (from ${evaluatedFormat.repoNativeFormat})`
+      : evaluatedFormat.precisionLabel;
 
     // --- Deterministic Ranking Score ---
     let score = 0;
@@ -1062,7 +1205,7 @@ export function evaluateAdvisorCandidates(
 
     const taskSuitability: readonly AdvisorTaskSuitability[] | undefined =
       isChatAndCodingHybrid
-        ? isCoder
+        ? isDedicatedCoder
           ? [
               { task: "Coding & Debug", fit: "ideal" },
               { task: "Chat & Assistant", fit: "capable" },
@@ -1073,7 +1216,7 @@ export function evaluateAdvisorCandidates(
             ]
         : undefined;
 
-    if (isChatAndCodingHybrid && isCoder) {
+    if (isChatAndCodingHybrid && isDedicatedCoder) {
       // Coding-tuned instruct models handle both coding & general chat strongly
       score += 6;
     }
@@ -1129,11 +1272,21 @@ export function evaluateAdvisorCandidates(
       taskSuitability,
       whySelected,
       hardwareSummary,
-      requiredMemoryGb,
+      requiredMemoryGb:
+        effectiveDeployment === "hosted-api" ? null : evaluatedFormat.memoryGb,
       usableMemoryGb,
       totalSystemMemoryGb,
-      weightsMemoryGb,
+      weightsMemoryGb:
+        effectiveDeployment === "hosted-api" ? null : evaluatedFormat.weightsGb,
       kvAndOverheadGb,
+      diskSpaceGb:
+        effectiveDeployment === "hosted-api"
+          ? null
+          : Math.max(
+              0.2,
+              Math.round(evaluatedFormat.weightsGb * 1.0737 * 10) / 10
+            ),
+      evaluatedFormat,
       estTokPerSec,
       safeContextTokens,
       deploymentMethod:
@@ -1249,37 +1402,51 @@ export async function runModelAdvisor(
           ? "mlx"
           : taskCfg.searchHint;
 
-      const poolKey = `${req.task}:${isRemoteApi ? "remote" : preferGguf ? "gguf" : preferMlx ? "mlx" : "std"}`;
+      const curatedRepoIds = getCuratedRepoIdsForTask(
+        req.task,
+        req.secondaryTasks
+      );
+      const poolKey = `${req.task}:${[...(req.secondaryTasks ?? [])].sort().join(",")}:${isRemoteApi ? "remote" : preferGguf ? "gguf" : preferMlx ? "mlx" : "std"}`;
 
       const candidates = await ADVISOR_POOL_CACHE.getOrLoad(
         poolKey,
         ADVISOR_POOL_TTL_MS,
         async () => {
-          const [likedPool, trendingPool, targetedPool] = await Promise.all([
-            fetchHfModelList({
-              sort: "likes",
-              pipelineTag: taskCfg.pipelineTag,
-              limit: 40,
-            }),
-            fetchHfModelList({
-              sort: "trendingScore",
-              pipelineTag: taskCfg.pipelineTag,
-              limit: 30,
-            }),
-            extraSearch
-              ? fetchHfModelList({
-                  sort: "downloads",
-                  pipelineTag: taskCfg.pipelineTag,
-                  search: extraSearch,
-                  limit: 35,
-                })
-              : fetchHfModelList({
-                  sort: "downloads",
-                  pipelineTag: taskCfg.pipelineTag,
-                  limit: 30,
-                }),
-          ]);
-          return [...targetedPool, ...likedPool, ...trendingPool];
+          const [curatedSettled, likedPool, trendingPool, targetedPool] =
+            await Promise.all([
+              Promise.all(curatedRepoIds.map((id) => fetchHfModelInfo(id))),
+              fetchHfModelList({
+                sort: "likes",
+                pipelineTag: taskCfg.pipelineTag,
+                limit: 30,
+              }),
+              fetchHfModelList({
+                sort: "trendingScore",
+                pipelineTag: taskCfg.pipelineTag,
+                limit: 20,
+              }),
+              extraSearch
+                ? fetchHfModelList({
+                    sort: "downloads",
+                    pipelineTag: taskCfg.pipelineTag,
+                    search: extraSearch,
+                    limit: 25,
+                  })
+                : fetchHfModelList({
+                    sort: "downloads",
+                    pipelineTag: taskCfg.pipelineTag,
+                    limit: 20,
+                  }),
+            ]);
+          const curatedHydrated = curatedSettled.filter(
+            (m): m is HfModelApiResponse => m !== null
+          );
+          return [
+            ...curatedHydrated,
+            ...targetedPool,
+            ...likedPool,
+            ...trendingPool,
+          ];
         }
       );
 

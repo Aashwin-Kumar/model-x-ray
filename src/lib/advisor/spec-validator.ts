@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type {
   AdvisorComputeMode,
   AdvisorDataSensitivity,
@@ -14,13 +15,12 @@ export interface MemoryOption {
 
 export const CPU_RAM_OPTIONS: readonly MemoryOption[] = [
   { value: 8, label: "8 GB" },
-  { value: 12, label: "12 GB" },
   { value: 16, label: "16 GB" },
   { value: 24, label: "24 GB" },
   { value: 32, label: "32 GB" },
+  { value: 48, label: "48 GB" },
   { value: 64, label: "64 GB" },
   { value: 128, label: "128 GB" },
-  { value: 256, label: "256 GB" },
 ];
 
 export const APPLE_UNIFIED_RAM_OPTIONS: readonly MemoryOption[] = [
@@ -36,12 +36,13 @@ export const APPLE_UNIFIED_RAM_OPTIONS: readonly MemoryOption[] = [
   { value: 128, label: "128 GB" },
   { value: 192, label: "192 GB" },
   { value: 256, label: "256 GB" },
+  { value: 512, label: "512 GB" },
 ];
 
 export const DEDICATED_GPU_VRAM_OPTIONS: readonly MemoryOption[] = [
-  { value: 4, label: "4 GB" },
   { value: 6, label: "6 GB" },
   { value: 8, label: "8 GB" },
+  { value: 10, label: "10 GB" },
   { value: 12, label: "12 GB" },
   { value: 16, label: "16 GB" },
   { value: 24, label: "24 GB" },
@@ -66,8 +67,55 @@ export const CLOUD_GPU_VRAM_OPTIONS: readonly MemoryOption[] = [
 ];
 
 export const DEFAULT_CLOUD_GPU_VRAM_GB = 24;
+export const MIN_CUSTOM_RAM_GB = 2;
+export const MIN_CUSTOM_VRAM_GB = 4;
 export const MIN_CUSTOM_MEMORY_GB = 4;
 export const MAX_CUSTOM_MEMORY_GB = 2048;
+
+export const advisorRequestSchema = z
+  .object({
+    task: z.enum(["chat", "coding", "speech", "embeddings", "image"]),
+    secondaryTasks: z
+      .array(z.enum(["chat", "coding", "speech", "embeddings", "image"]))
+      .max(1)
+      .optional(),
+    useCase: z.string().max(240).optional(),
+    notes: z.string().max(500).optional(),
+    deploymentMode: z.enum(["local-offline", "private-cloud", "hosted-api"]),
+    computeMode: z.enum([
+      "cpu-only",
+      "apple-silicon",
+      "dedicated-gpu",
+      "cloud-gpu",
+    ]),
+    ramGb: z.number().int().min(MIN_CUSTOM_RAM_GB).max(MAX_CUSTOM_MEMORY_GB),
+    availableRamGb: z
+      .number()
+      .positive()
+      .max(MAX_CUSTOM_MEMORY_GB)
+      .nullable()
+      .optional(),
+    vramGb: z
+      .number()
+      .int()
+      .min(MIN_CUSTOM_VRAM_GB)
+      .max(MAX_CUSTOM_MEMORY_GB)
+      .nullable()
+      .optional(),
+    dataSensitivity: z.enum(["public", "internal", "confidential"]),
+    priority: z.enum(["balanced", "speed", "quality", "low-cost"]),
+    strictPrivacy: z.boolean().optional(),
+    originFilter: z.enum(["any", "us-eu", "exclude-regions"]).optional(),
+    excludedRegions: z.array(z.string().max(16)).max(12).optional(),
+  })
+  .refine(
+    (data) =>
+      data.availableRamGb == null || data.availableRamGb <= data.ramGb,
+    {
+      message: "Available RAM cannot exceed installed System RAM.",
+      path: ["availableRamGb"],
+    }
+  );
 
 export function getRamOptionsForCompute(
   computeMode: AdvisorComputeMode
@@ -113,7 +161,7 @@ export function validateAdvisorSpec(
   req: Pick<
     AdvisorRequest,
     "task" | "computeMode" | "ramGb" | "vramGb" | "deploymentMode" | "dataSensitivity"
-  >
+  > & { readonly availableRamGb?: number | null }
 ): AdvisorSpecValidation {
   const errors: string[] = [];
   const warnings: string[] = [];
@@ -147,16 +195,29 @@ export function validateAdvisorSpec(
 
     // 3. Hardware × Memory Realism
     if (req.computeMode !== "cloud-gpu") {
-      if (req.ramGb < MIN_CUSTOM_MEMORY_GB || req.ramGb > MAX_CUSTOM_MEMORY_GB) {
+      if (
+        !Number.isInteger(req.ramGb) ||
+        req.ramGb < MIN_CUSTOM_RAM_GB ||
+        req.ramGb > MAX_CUSTOM_MEMORY_GB
+      ) {
         errors.push(
-          `System RAM must be between ${MIN_CUSTOM_MEMORY_GB} GB and ${MAX_CUSTOM_MEMORY_GB} GB (${req.ramGb} GB entered).`
+          `Enter a whole number between ${MIN_CUSTOM_RAM_GB} and ${MAX_CUSTOM_MEMORY_GB} GB for System RAM.`
         );
+      }
+      if (req.availableRamGb !== undefined && req.availableRamGb !== null) {
+        if (!Number.isFinite(req.availableRamGb) || req.availableRamGb <= 0) {
+          errors.push("Currently available System RAM must be greater than 0 GiB.");
+        } else if (req.availableRamGb > req.ramGb) {
+          errors.push(
+            `Available RAM cannot exceed installed System RAM (${req.ramGb} GiB).`
+          );
+        }
       }
     }
 
     if (req.computeMode === "cloud-gpu") {
       const vram = req.vramGb ?? 0;
-      if (vram < 15 || vram > MAX_CUSTOM_MEMORY_GB) {
+      if (!Number.isInteger(vram) || vram < 15 || vram > MAX_CUSTOM_MEMORY_GB) {
         errors.push(
           `Cloud datacenter GPUs start at 15 GB VRAM (T4) up to ${MAX_CUSTOM_MEMORY_GB} GB multi-GPU — ${vram} GB is not a valid cloud GPU tier.`
         );
@@ -165,9 +226,13 @@ export function validateAdvisorSpec(
 
     if (req.computeMode === "dedicated-gpu") {
       const vram = req.vramGb ?? 0;
-      if (vram < MIN_CUSTOM_MEMORY_GB || vram > MAX_CUSTOM_MEMORY_GB) {
+      if (
+        !Number.isInteger(vram) ||
+        vram < MIN_CUSTOM_VRAM_GB ||
+        vram > MAX_CUSTOM_MEMORY_GB
+      ) {
         errors.push(
-          `Dedicated GPU VRAM must be between ${MIN_CUSTOM_MEMORY_GB} GB and ${MAX_CUSTOM_MEMORY_GB} GB (${vram} GB entered).`
+          `Enter a whole number between ${MIN_CUSTOM_VRAM_GB} and ${MAX_CUSTOM_MEMORY_GB} GB for GPU VRAM.`
         );
       } else if (vram > 32) {
         warnings.push(

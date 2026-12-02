@@ -7,6 +7,7 @@ import {
   type AdvisorTaskId,
 } from "../advisor-engine";
 import {
+  advisorRequestSchema,
   APPLE_UNIFIED_RAM_OPTIONS,
   CLOUD_GPU_VRAM_OPTIONS,
   CPU_RAM_OPTIONS,
@@ -154,7 +155,7 @@ describe("Hardware & Memory Realism Validation", () => {
         dataSensitivity: "internal",
       });
       expect(res.valid).toBe(false);
-      expect(res.errors[0]).toMatch(/4 GB and 2048 GB/i);
+      expect(res.errors[0]).toMatch(/between 4 and 2048 GB/i);
     }
 
     const multiGpuRes = validateAdvisorSpec({
@@ -207,13 +208,20 @@ describe("Hardware & Memory Realism Validation", () => {
     expect(res.warnings.some((w) => /Under 8 GB VRAM/i.test(w))).toBe(true);
   });
 
-  it("offers accurate Apple Silicon unified memory tiers (no nonexistent 12 GB tier) while allowing 12 GB on PC CPU", () => {
-    const values = APPLE_UNIFIED_RAM_OPTIONS.map((o) => o.value);
-    expect(values).not.toContain(12);
-    expect(values).toContain(18);
-    expect(values).toContain(36);
-    expect(values).toContain(48);
-    expect(CPU_RAM_OPTIONS.map((o) => o.value)).toContain(12);
+  it("keeps hardware presets strictly physical (no 9 GB or 12 GB on Apple Silicon; exact CPU & GPU preset lists)", () => {
+    const appleVals = APPLE_UNIFIED_RAM_OPTIONS.map((o) => o.value);
+    expect(appleVals).not.toContain(12);
+    expect(appleVals).not.toContain(9);
+    expect(appleVals).toContain(18);
+    expect(appleVals).toContain(36);
+    expect(appleVals).toContain(48);
+    expect(appleVals).toContain(512);
+    expect(CPU_RAM_OPTIONS.map((o) => o.value)).toEqual([
+      8, 16, 24, 32, 48, 64, 128,
+    ]);
+    expect(DEDICATED_GPU_VRAM_OPTIONS.map((o) => o.value)).toEqual([
+      6, 8, 10, 12, 16, 24, 32,
+    ]);
   });
 });
 
@@ -838,6 +846,96 @@ describe("End-to-End Engine Edge Cases & Spec Verification", () => {
     });
     expect(hostedSpeed.recommendations[0]?.repoId).toBe(
       "Qwen/Qwen2.5-1.5B-Instruct-GGUF"
+    );
+  });
+
+  it("syncs Zod schema & spec-validator: accepts 9 GB custom RAM & 160 GB VRAM, rejects 0/-8/5000 and availableRamGb > ramGb", () => {
+    // 1. Valid custom 9 GB RAM + 160 GB multi-GPU VRAM pass both Zod & spec-validator
+    const validCustomRam = advisorRequestSchema.safeParse({
+      task: "chat",
+      deploymentMode: "local-offline",
+      computeMode: "cpu-only",
+      ramGb: 9,
+      availableRamGb: 7.5,
+      vramGb: null,
+      dataSensitivity: "internal",
+      priority: "balanced",
+    });
+    expect(validCustomRam.success).toBe(true);
+    expect(
+      validateAdvisorSpec({
+        task: "chat",
+        computeMode: "cpu-only",
+        ramGb: 9,
+        availableRamGb: 7.5,
+        vramGb: null,
+        deploymentMode: "local-offline",
+        dataSensitivity: "internal",
+      }).valid
+    ).toBe(true);
+
+    const validCustom160 = advisorRequestSchema.safeParse({
+      task: "chat",
+      deploymentMode: "private-cloud",
+      computeMode: "cloud-gpu",
+      ramGb: 64,
+      vramGb: 160,
+      dataSensitivity: "internal",
+      priority: "quality",
+    });
+    expect(validCustom160.success).toBe(true);
+
+    // 2. Out-of-bounds (0, -8, 5000) rejected by both Zod & spec-validator
+    for (const bad of [0, -8, 5000]) {
+      expect(
+        advisorRequestSchema.safeParse({
+          task: "chat",
+          deploymentMode: "local-offline",
+          computeMode: "cpu-only",
+          ramGb: bad,
+          vramGb: null,
+          dataSensitivity: "internal",
+          priority: "balanced",
+        }).success
+      ).toBe(false);
+
+      expect(
+        validateAdvisorSpec({
+          task: "chat",
+          computeMode: "cpu-only",
+          ramGb: bad,
+          vramGb: null,
+          deploymentMode: "local-offline",
+          dataSensitivity: "internal",
+        }).valid
+      ).toBe(false);
+    }
+
+    // 3. availableRamGb > installed ramGb rejected by both Zod & spec-validator
+    const overAvailableZod = advisorRequestSchema.safeParse({
+      task: "chat",
+      deploymentMode: "local-offline",
+      computeMode: "cpu-only",
+      ramGb: 16,
+      availableRamGb: 20,
+      vramGb: null,
+      dataSensitivity: "internal",
+      priority: "balanced",
+    });
+    expect(overAvailableZod.success).toBe(false);
+
+    const overAvailableSpec = validateAdvisorSpec({
+      task: "chat",
+      computeMode: "cpu-only",
+      ramGb: 16,
+      availableRamGb: 20,
+      vramGb: null,
+      deploymentMode: "local-offline",
+      dataSensitivity: "internal",
+    });
+    expect(overAvailableSpec.valid).toBe(false);
+    expect(overAvailableSpec.errors[0]).toMatch(
+      /Available RAM cannot exceed installed System RAM \(16 GiB\)/i
     );
   });
 });

@@ -36,7 +36,9 @@ export async function GET(request: Request): Promise<NextResponse> {
     return NextResponse.json(report, {
       status: 200,
       headers: {
-        "Cache-Control": "public, s-maxage=3600, stale-while-revalidate=600",
+        "Cache-Control": report.cacheMeta?.isStaleFallback
+          ? "no-store"
+          : "public, s-maxage=3600, stale-while-revalidate=600",
       },
     });
   } catch (error: unknown) {

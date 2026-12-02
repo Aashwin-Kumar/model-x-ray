@@ -117,8 +117,13 @@ export function ModelCompareModal({
 
   const altFp16Gb =
     altReport?.hardware.memory?.fp16Gb ?? alternative.fp16MemoryGb ?? null;
-  const altInt4Gb =
-    altReport?.hardware.memory?.int4Gb ?? alternative.int4MemoryGb ?? null;
+  const altUsableMemGb =
+    alternative.usableMemGb ??
+    alternative.requiredMemoryGb ??
+    altReport?.hardware.memory?.int4Gb ??
+    alternative.int4MemoryGb ??
+    null;
+  const altPrecisionTag = alternative.memoryPrecisionLabel ?? "Q4";
   const altContextTokens =
     altReport?.taxonomy.contextWindow?.tokens ?? alternative.maxContextTokens ?? null;
   const altLicenseName =
@@ -226,12 +231,12 @@ export function ModelCompareModal({
                     <span className="font-semibold">{fmtGb(altFp16Gb)}</span>{" "}
                     <span className="text-[var(--text-muted)]">({altFp16Label})</span>
                   </div>
-                  {altInt4Gb ? (
+                  {altUsableMemGb ? (
                     <div className="mt-0.5 text-xs">
                       <span className="font-semibold text-[var(--accent-text)]">
-                        {fmtGb(altInt4Gb)}
+                        {fmtGb(altUsableMemGb)}
                       </span>{" "}
-                      <span className="text-[var(--text-muted)]">(Q4)</span>
+                      <span className="text-[var(--text-muted)]">({altPrecisionTag})</span>
                     </div>
                   ) : null}
                 </td>

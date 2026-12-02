@@ -53,6 +53,14 @@ export function SiteFooter() {
                   Developer Guides &amp; Benchmarks
                 </Link>
               </li>
+              <li>
+                <Link
+                  href="/privacy"
+                  className="transition-colors hover:text-[var(--accent-text)]"
+                >
+                  Privacy Policy
+                </Link>
+              </li>
             </ul>
           </nav>
 

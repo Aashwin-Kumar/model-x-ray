@@ -1,34 +1,10 @@
 import { NextResponse } from "next/server";
-import { z } from "zod";
 import { runModelAdvisor } from "@/lib/advisor/advisor-engine";
+import { advisorRequestSchema } from "@/lib/advisor/spec-validator";
 import { AnalyzerError } from "@/lib/analyzer/types";
 
 export const runtime = "nodejs";
 export const maxDuration = 30;
-
-const advisorRequestSchema = z.object({
-  task: z.enum(["chat", "coding", "speech", "embeddings", "image"]),
-  secondaryTasks: z
-    .array(z.enum(["chat", "coding", "speech", "embeddings", "image"]))
-    .max(1)
-    .optional(),
-  useCase: z.string().max(240).optional(),
-  notes: z.string().max(500).optional(),
-  deploymentMode: z.enum(["local-offline", "private-cloud", "hosted-api"]),
-  computeMode: z.enum([
-    "cpu-only",
-    "apple-silicon",
-    "dedicated-gpu",
-    "cloud-gpu",
-  ]),
-  ramGb: z.number().int().min(4).max(2048),
-  vramGb: z.number().int().min(4).max(2048).nullable().optional(),
-  dataSensitivity: z.enum(["public", "internal", "confidential"]),
-  priority: z.enum(["balanced", "speed", "quality", "low-cost"]),
-  strictPrivacy: z.boolean().optional(),
-  originFilter: z.enum(["any", "us-eu", "exclude-regions"]).optional(),
-  excludedRegions: z.array(z.string().max(16)).max(12).optional(),
-});
 
 export async function POST(request: Request): Promise<NextResponse> {
   let rawBody: unknown;

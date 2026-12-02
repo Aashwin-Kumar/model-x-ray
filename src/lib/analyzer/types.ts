@@ -549,6 +549,13 @@ export interface ReadmeAnalysis {
   hasModelCard: boolean;
 }
 
+export type DeploymentTier = 1 | 2 | 3 | 4;
+
+export type SmartTrioRole =
+  | "Closest peer"
+  | "Lighter & faster"
+  | "Higher capacity";
+
 export interface RecommendedAlternative {
   readonly repoId: string;
   readonly modelName: string;
@@ -556,19 +563,26 @@ export interface RecommendedAlternative {
   readonly taskLabel: string;
   readonly parameterDisplay: string;
   readonly parameterBillions: number | null;
+  /** Normalized minimum usable memory footprint in GB (single source of truth across card & modal). */
+  readonly usableMemGb?: number | null;
   readonly requiredMemoryGb: number | null;
-  readonly memoryPrecisionLabel?: "Q4" | "BF16" | "FP16";
+  readonly memoryPrecisionLabel?: "1.58-bit" | "Q4" | "BF16" | "FP16";
   readonly fp16MemoryGb?: number | null;
   readonly int4MemoryGb?: number | null;
   readonly nativePrecision?: string | null;
   readonly maxContextTokens?: number | null;
   readonly downloads30d: number;
   readonly likes: number;
+  /** Single source of truth for whether a live hosted inference API endpoint exists. */
+  readonly hasLiveHostedApi?: boolean;
   readonly hostedInference: boolean;
   readonly licenseStatus: LicenseStatus;
   readonly licenseName?: string | null;
   readonly licenseBadge?: string;
   readonly gated?: boolean;
+  readonly comparisonRole?: SmartTrioRole;
+  readonly deploymentTier?: DeploymentTier;
+  readonly closenessScore?: number;
   readonly reason: string;
   readonly laptopLevel: CompatibilityLevel;
   readonly laptopLabel: string;
@@ -578,6 +592,12 @@ export interface ChatTemplateCapabilities {
   readonly toolCalling: boolean;
   readonly reasoning: boolean;
   readonly systemPrompt: boolean;
+}
+
+export interface ReportCacheMeta {
+  readonly source: "live" | "supabase";
+  readonly isStaleFallback: boolean;
+  readonly cachedAt?: string;
 }
 
 export interface ModelXRayReport {
@@ -607,6 +627,7 @@ export interface ModelXRayReport {
   alternatives: readonly RecommendedAlternative[];
   installation: readonly InstallationSnippet[];
   analyzedAt: string;
+  cacheMeta?: ReportCacheMeta;
 }
 
 export type DiscoveryCategoryId =

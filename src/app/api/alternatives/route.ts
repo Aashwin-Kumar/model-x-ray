@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { findSmartHardwareAlternatives } from "@/lib/analyzer/smart-alternatives";
+import {
+  findPeerAlternatives,
+  findSmartHardwareAlternatives,
+  type PeerCandidateProfile,
+} from "@/lib/analyzer/smart-alternatives";
 
 export const runtime = "nodejs";
 export const maxDuration = 20;
@@ -19,7 +23,45 @@ const hardwareSpecSchema = z.object({
   gpuCount: z.number().int().min(1).max(64).optional(),
 });
 
-const requestBodySchema = z.object({
+const peerProfileSchema = z.object({
+  model_id: z.string().min(1).max(200),
+  modelName: z.string().min(1).max(200),
+  author: z.string().min(1).max(120),
+  task: z.string().min(1).max(80),
+  taskLabel: z.string().min(1).max(120),
+  parameterDisplay: z.string().min(1).max(40),
+  params_b: z.number().nullable(),
+  disk_gb: z.number().nullable(),
+  min_ram_q4_gb: z.number().nullable(),
+  min_ram_fp16_gb: z.number().nullable(),
+  usableMemGb: z.number().nullable().optional(),
+  maxContextTokens: z.number().nullable().optional(),
+  license_tier: z.enum([
+    "commercial_friendly",
+    "conditional",
+    "restricted",
+    "unknown",
+  ]),
+  is_gated: z.boolean(),
+  is_verified_org: z.boolean(),
+  is_1bit: z.boolean(),
+  is_moe: z.boolean().optional(),
+  is_coding: z.boolean().optional(),
+  is_vision: z.boolean().optional(),
+  is_reasoning: z.boolean().optional(),
+  tool_calling: z.boolean().optional(),
+  hasLiveHostedApi: z.boolean(),
+  downloads_30d: z.number().min(0),
+  likes: z.number().min(0),
+});
+
+const peerRequestSchema = z.object({
+  mode: z.literal("peer"),
+  activeProfile: peerProfileSchema,
+});
+
+const hardwareRequestSchema = z.object({
+  mode: z.literal("hardware").optional(),
   currentRepoId: z.string().min(1).max(200),
   currentAuthor: z.string().min(1).max(100),
   pipelineTag: z.string().min(1).max(80),
@@ -44,6 +86,8 @@ const requestBodySchema = z.object({
   hardwareSpec: hardwareSpecSchema,
 });
 
+const requestBodySchema = z.union([peerRequestSchema, hardwareRequestSchema]);
+
 export async function POST(request: Request): Promise<NextResponse> {
   let rawBody: unknown;
   try {
@@ -61,7 +105,7 @@ export async function POST(request: Request): Promise<NextResponse> {
       {
         error: {
           message:
-            parsed.error.issues[0]?.message ?? "Invalid hardware specification.",
+            parsed.error.issues[0]?.message ?? "Invalid alternatives request.",
         },
       },
       { status: 400 }
@@ -69,6 +113,21 @@ export async function POST(request: Request): Promise<NextResponse> {
   }
 
   try {
+    if (parsed.data.mode === "peer") {
+      const alternatives = await findPeerAlternatives(
+        parsed.data.activeProfile as PeerCandidateProfile
+      );
+      return NextResponse.json(
+        { alternatives },
+        {
+          status: 200,
+          headers: {
+            "Cache-Control": "public, s-maxage=1800, stale-while-revalidate=600",
+          },
+        }
+      );
+    }
+
     const matches = await findSmartHardwareAlternatives(parsed.data);
     return NextResponse.json(
       { matches },
@@ -83,7 +142,7 @@ export async function POST(request: Request): Promise<NextResponse> {
     return NextResponse.json(
       {
         error: {
-          message: "Could not compute hardware-matched alternatives right now.",
+          message: "Could not compute peer alternatives right now.",
         },
       },
       { status: 502 }

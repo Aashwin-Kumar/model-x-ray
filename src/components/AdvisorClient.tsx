@@ -27,7 +27,8 @@ import {
   getRamOptionsForCompute,
   getVramOptionsForCompute,
   MAX_CUSTOM_MEMORY_GB,
-  MIN_CUSTOM_MEMORY_GB,
+  MIN_CUSTOM_RAM_GB,
+  MIN_CUSTOM_VRAM_GB,
   reconcileAdvisorState,
   validateAdvisorSpec,
 } from "@/lib/advisor/spec-validator";
@@ -479,11 +480,59 @@ export function AdvisorClient() {
       dataSensitivity === "confidential" ||
       strictPrivacy);
 
+  const customRamError = useMemo(() => {
+    if (!isCustomRam || !needsSystemRam) return null;
+    if (!/^\d+$/.test(customRamText)) {
+      return `Enter a whole number between ${MIN_CUSTOM_RAM_GB} and ${MAX_CUSTOM_MEMORY_GB} GB`;
+    }
+    const val = Number.parseInt(customRamText, 10);
+    if (
+      !Number.isInteger(val) ||
+      val < MIN_CUSTOM_RAM_GB ||
+      val > MAX_CUSTOM_MEMORY_GB
+    ) {
+      return `Enter a whole number between ${MIN_CUSTOM_RAM_GB} and ${MAX_CUSTOM_MEMORY_GB} GB`;
+    }
+    return null;
+  }, [isCustomRam, needsSystemRam, customRamText]);
+
+  const customVramError = useMemo(() => {
+    if (!isCustomVram || !needsVram) return null;
+    if (!/^\d+$/.test(customVramText)) {
+      return `Enter a whole number between ${MIN_CUSTOM_VRAM_GB} and ${MAX_CUSTOM_MEMORY_GB} GB`;
+    }
+    const val = Number.parseInt(customVramText, 10);
+    if (
+      !Number.isInteger(val) ||
+      val < MIN_CUSTOM_VRAM_GB ||
+      val > MAX_CUSTOM_MEMORY_GB
+    ) {
+      return `Enter a whole number between ${MIN_CUSTOM_VRAM_GB} and ${MAX_CUSTOM_MEMORY_GB} GB`;
+    }
+    return null;
+  }, [isCustomVram, needsVram, customVramText]);
+
+  const isNonStandardCustomRam =
+    isCustomRam &&
+    needsSystemRam &&
+    !customRamError &&
+    !ramOptions.some((o) => o.value === ramGb);
+
+  const canSubmit =
+    specValidation.valid && !customRamError && !customVramError;
+
+  const blockNonIntegerKeys = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (["e", "E", "+", "-", "."].includes(e.key)) {
+      e.preventDefault();
+    }
+  };
+
   const handleCustomRamChange = (raw: string) => {
-    setCustomRamText(raw);
-    const parsed = Number.parseInt(raw, 10);
-    if (Number.isFinite(parsed) && parsed > 0) {
-      setRamGb(parsed);
+    const cleaned = raw.replace(/\D/g, "").replace(/^0+/, "");
+    setCustomRamText(cleaned);
+    if (cleaned.length > 0) {
+      const parsed = Number.parseInt(cleaned, 10);
+      if (Number.isInteger(parsed)) setRamGb(parsed);
     }
   };
 
@@ -497,10 +546,11 @@ export function AdvisorClient() {
   };
 
   const handleCustomVramChange = (raw: string) => {
-    setCustomVramText(raw);
-    const parsed = Number.parseInt(raw, 10);
-    if (Number.isFinite(parsed) && parsed > 0) {
-      setVramGb(parsed);
+    const cleaned = raw.replace(/\D/g, "").replace(/^0+/, "");
+    setCustomVramText(cleaned);
+    if (cleaned.length > 0) {
+      const parsed = Number.parseInt(cleaned, 10);
+      if (Number.isInteger(parsed)) setVramGb(parsed);
     }
   };
 
@@ -778,15 +828,22 @@ export function AdvisorClient() {
                   </div>
 
                   {isCustomRam && needsSystemRam ? (
-                    <div className="mt-2 flex items-center overflow-hidden rounded-sm border border-[var(--accent-border)] bg-[var(--bg-surface)] focus-within:ring-1 focus-within:ring-[var(--accent)]">
+                    <div
+                      className={`mt-2 flex items-center overflow-hidden rounded-sm border bg-[var(--bg-surface)] focus-within:ring-1 ${
+                        customRamError
+                          ? "border-[#ff6b6b] focus-within:ring-[#ff6b6b]"
+                          : "border-[var(--accent-border)] focus-within:ring-[var(--accent)]"
+                      }`}
+                    >
                       <input
                         id="advisor-ram"
                         type="number"
                         inputMode="numeric"
-                        min={MIN_CUSTOM_MEMORY_GB}
+                        min={MIN_CUSTOM_RAM_GB}
                         max={MAX_CUSTOM_MEMORY_GB}
                         step={1}
                         value={customRamText}
+                        onKeyDown={blockNonIntegerKeys}
                         onChange={(e) => handleCustomRamChange(e.target.value)}
                         className="font-tech tabular-nums min-w-0 flex-1 bg-transparent py-2 pl-3 pr-2 text-sm font-medium text-[var(--text-primary)] focus:outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
                       />
@@ -850,15 +907,22 @@ export function AdvisorClient() {
                   </div>
 
                   {isCustomVram && needsVram ? (
-                    <div className="mt-2 flex items-center overflow-hidden rounded-sm border border-[var(--accent-border)] bg-[var(--bg-surface)] focus-within:ring-1 focus-within:ring-[var(--accent)]">
+                    <div
+                      className={`mt-2 flex items-center overflow-hidden rounded-sm border bg-[var(--bg-surface)] focus-within:ring-1 ${
+                        customVramError
+                          ? "border-[#ff6b6b] focus-within:ring-[#ff6b6b]"
+                          : "border-[var(--accent-border)] focus-within:ring-[var(--accent)]"
+                      }`}
+                    >
                       <input
                         id="advisor-vram"
                         type="number"
                         inputMode="numeric"
-                        min={MIN_CUSTOM_MEMORY_GB}
+                        min={MIN_CUSTOM_VRAM_GB}
                         max={MAX_CUSTOM_MEMORY_GB}
                         step={1}
                         value={customVramText}
+                        onKeyDown={blockNonIntegerKeys}
                         onChange={(e) => handleCustomVramChange(e.target.value)}
                         className="font-tech tabular-nums min-w-0 flex-1 bg-transparent py-2 pl-3 pr-2 text-sm font-medium text-[var(--text-primary)] focus:outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
                       />
@@ -904,16 +968,38 @@ export function AdvisorClient() {
                 </div>
               </div>
 
-              {isCustomVram && needsVram && (
+              {customRamError && (
+                <p role="alert" className="text-[11px] font-medium text-[#ff6b6b]">
+                  {customRamError}
+                </p>
+              )}
+              {customVramError && (
+                <p role="alert" className="text-[11px] font-medium text-[#ff6b6b]">
+                  {customVramError}
+                </p>
+              )}
+              {isCustomVram && needsVram && !customVramError && (
                 <p className="text-[11px] leading-snug text-[var(--text-muted)]">
                   Enter total VRAM across 1 or more GPUs (e.g., 160 for 2× H100).
                 </p>
               )}
-              {isCustomRam && needsSystemRam && (
+              {isNonStandardCustomRam && (
                 <p className="text-[11px] leading-snug text-[var(--text-muted)]">
-                  Enter total {computeMode === "apple-silicon" ? "Unified Memory" : "System RAM"} in GB (e.g., 48, 96, 512).
+                  Custom memory cap (e.g., VM, container, or usable RAM).
                 </p>
               )}
+              {isCustomRam &&
+                needsSystemRam &&
+                !customRamError &&
+                !isNonStandardCustomRam && (
+                  <p className="text-[11px] leading-snug text-[var(--text-muted)]">
+                    Enter total{" "}
+                    {computeMode === "apple-silicon"
+                      ? "Unified Memory"
+                      : "System RAM"}{" "}
+                    in GB (e.g., 48, 96, 512).
+                  </p>
+                )}
             </div>
           </div>
 
@@ -947,6 +1033,8 @@ export function AdvisorClient() {
                 ).map((d) => {
                   const active = deploymentMode === d.id;
                   const DeployIcon = d.Icon;
+                  const isDisabledOnCloud =
+                    computeMode === "cloud-gpu" && d.id === "local-offline";
                   const requiresSwitch =
                     !allowedDeployments.includes(d.id) ||
                     (d.id === "hosted-api" && dataSensitivity === "confidential");
@@ -954,13 +1042,16 @@ export function AdvisorClient() {
                     <button
                       key={d.id}
                       type="button"
+                      disabled={isDisabledOnCloud}
                       title={
-                        requiresSwitch
-                          ? "Will auto-adjust incompatible hardware or privacy setting"
-                          : undefined
+                        isDisabledOnCloud
+                          ? "Cloud GPUs cannot run Local / Offline — use Private Cloud or select local hardware"
+                          : requiresSwitch
+                            ? "Will auto-adjust incompatible hardware or privacy setting"
+                            : undefined
                       }
                       onClick={() => patchSpec({ deploymentMode: d.id })}
-                      className={`inline-flex items-center gap-1.5 rounded-sm border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                      className={`inline-flex items-center gap-1.5 rounded-sm border px-2.5 py-1.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
                         active
                           ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
                           : requiresSwitch
@@ -1210,7 +1301,7 @@ export function AdvisorClient() {
             <div className="lg:col-span-3">
               <button
                 type="submit"
-                disabled={isLoading || !specValidation.valid}
+                disabled={isLoading || !canSubmit}
                 className="font-tech inline-flex w-full items-center justify-center gap-2 rounded-sm bg-[var(--accent)] px-5 py-2.5 text-xs font-semibold uppercase tracking-[0.08em] text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-45"
               >
                 <span>{isLoading ? "Matching Models..." : "Run Match"}</span>

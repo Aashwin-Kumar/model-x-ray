@@ -274,7 +274,10 @@ export interface CompareMarkdownColumn {
   readonly modelName: string;
   readonly taskLabel?: string;
   readonly libraryName?: string | null;
+  readonly architecture?: string | null;
   readonly parameterDisplay: string;
+  readonly isMoE?: boolean;
+  readonly activeParameterBillions?: number | null;
   readonly nativePrecision: string | null;
   readonly fp16Gb: number | null;
   readonly int4Gb: number | null;
@@ -286,6 +289,7 @@ export interface CompareMarkdownColumn {
   readonly capabilities: readonly string[];
   readonly downloads30d?: number | null;
   readonly likes?: number | null;
+  readonly updatedLabel?: string | null;
   readonly hostedApiLabel?: string | null;
   readonly compatibility: CompatibilityReport | null;
 }
@@ -295,9 +299,17 @@ function fmtGbCell(val: number | null): string {
   return val < 1 ? `~${val.toFixed(2)} GB` : `~${val.toFixed(1).replace(/\.0$/, "")} GB`;
 }
 
+function fmtCompactCell(val: number | null | undefined): string {
+  if (val === null || val === undefined || !Number.isFinite(val)) return "—";
+  return new Intl.NumberFormat("en-US", {
+    notation: "compact",
+    maximumFractionDigits: 1,
+  }).format(val);
+}
+
 /**
- * Single-pass O(M × R) GitHub-Flavored Markdown comparison table generator
- * for pasting directly into GitHub PRs, Notion docs, or Slack.
+ * Single-pass O(M × R) GitHub-Flavored Markdown comparison brief & matrix
+ * for pasting directly into GitHub PRs, ADRs, Notion docs, Jira, or Slack.
  */
 export function formatShortlistAsMarkdown(
   columns: readonly CompareMarkdownColumn[],
@@ -306,12 +318,79 @@ export function formatShortlistAsMarkdown(
 ): string {
   if (columns.length === 0) return "";
   const lines: string[] = [];
+  const dateStamp = new Intl.DateTimeFormat("en-US", {
+    year: "numeric",
+    month: "short",
+    day: "2-digit",
+    timeZone: "UTC",
+  }).format(new Date());
+
   lines.push("## MODELXRAY Side-by-Side Comparison");
+  lines.push(
+    `> **Evaluated:** ${columns.length} candidate models · **Date:** ${dateStamp} (UTC)`
+  );
   if (hardwareLabel) {
-    lines.push(`**Target Hardware:** ${hardwareLabel}`);
+    lines.push(`> **Target Hardware:** ${hardwareLabel}`);
   }
   lines.push("");
 
+  // Executive Takeaways (helps devs, leads, and reviewers spot winners instantly)
+  const takeaways: string[] = [];
+  const withInt4 = columns.filter(
+    (c) => c.int4Gb !== null && Number.isFinite(c.int4Gb) && c.int4Gb > 0
+  );
+  if (withInt4.length >= 2) {
+    const lightest = [...withInt4].sort(
+      (a, b) => (a.int4Gb ?? 9999) - (b.int4Gb ?? 9999)
+    )[0]!;
+    takeaways.push(
+      `- **Lightest Memory Footprint (Q4):** \`${lightest.repoId}\` (${fmtGbCell(lightest.int4Gb)} Q4 / ${fmtGbCell(lightest.fp16Gb)} FP16)`
+    );
+  }
+  const withCtx = columns.filter(
+    (c) =>
+      c.maxContextTokens !== null &&
+      Number.isFinite(c.maxContextTokens) &&
+      c.maxContextTokens > 0
+  );
+  if (withCtx.length >= 2) {
+    const longest = [...withCtx].sort(
+      (a, b) => (b.maxContextTokens ?? 0) - (a.maxContextTokens ?? 0)
+    )[0]!;
+    takeaways.push(
+      `- **Longest Context Window:** \`${longest.repoId}\` (${longest.maxContextTokens!.toLocaleString("en-US")} tokens)`
+    );
+  }
+  const compatibleCols = columns.filter(
+    (c) => c.compatibility?.outcome === "compatible"
+  );
+  if (compatibleCols.length > 0) {
+    const fastest = [...compatibleCols].sort(
+      (a, b) =>
+        (b.compatibility?.bandwidthEstimate?.estimatedTokPerSec ?? 0) -
+        (a.compatibility?.bandwidthEstimate?.estimatedTokPerSec ?? 0)
+    )[0]!;
+    const speedNote = fastest.compatibility?.bandwidthEstimate
+      ? ` (~${fastest.compatibility.bandwidthEstimate.estimatedTokPerSec} tok/s est.)`
+      : "";
+    takeaways.push(
+      `- **Best Hardware Fit:** \`${fastest.repoId}\`${speedNote} — ${fastest.compatibility!.headline}`
+    );
+  }
+  const gatedRepos = columns.filter((c) => c.gated).map((c) => `\`${c.repoId}\``);
+  takeaways.push(
+    gatedRepos.length > 0
+      ? `- **Access / Governance:** ${gatedRepos.length} gated repo(s) require \`HF_TOKEN\` approval (${gatedRepos.join(", ")})`
+      : `- **Access / Governance:** All ${columns.length} models allow open weight downloads (no gated token required)`
+  );
+
+  if (takeaways.length > 0) {
+    lines.push("### Executive Takeaways");
+    lines.push(...takeaways);
+    lines.push("");
+  }
+
+  lines.push("### Specification Matrix");
   const header = ["Metric", ...columns.map((c) => `**${c.repoId}**`)];
   const sep = ["---", ...columns.map(() => "---")];
   lines.push(`| ${header.join(" | ")} |`);
@@ -319,23 +398,41 @@ export function formatShortlistAsMarkdown(
 
   const rows: Array<[string, ...string[]]> = [];
 
+  if (columns.some((c) => c.compatibility !== null)) {
+    rows.push([
+      "Hardware Verdict",
+      ...columns.map((c) => {
+        if (!c.compatibility) return "—";
+        const tok = c.compatibility.bandwidthEstimate
+          ? ` (~${c.compatibility.bandwidthEstimate.estimatedTokPerSec} tok/s)`
+          : "";
+        return `**${c.compatibility.outcomeLabel}**${tok} — ${c.compatibility.headline}`;
+      }),
+    ]);
+  }
+
   if (columns.some((c) => c.taskLabel)) {
     rows.push([
       "Task & Runtime",
-      ...columns.map((c) =>
-        c.libraryName ? `${c.taskLabel ?? "—"} (${c.libraryName})` : (c.taskLabel ?? "—")
-      ),
+      ...columns.map((c) => {
+        const meta = [c.libraryName, c.architecture].filter(Boolean).join(" · ");
+        return meta ? `${c.taskLabel ?? "—"} (${meta})` : (c.taskLabel ?? "—");
+      }),
     ]);
   }
 
   rows.push(
     [
       "Size & Precision",
-      ...columns.map((c) =>
-        c.nativePrecision
-          ? `${c.parameterDisplay} (${c.nativePrecision})`
-          : c.parameterDisplay
-      ),
+      ...columns.map((c) => {
+        const moe =
+          c.isMoE && c.activeParameterBillions
+            ? ` [${c.activeParameterBillions}B active]`
+            : "";
+        return c.nativePrecision
+          ? `${c.parameterDisplay}${moe} (${c.nativePrecision})`
+          : `${c.parameterDisplay}${moe}`;
+      }),
     ],
     [
       "Est. Memory (Q4 / FP16)",
@@ -354,7 +451,7 @@ export function formatShortlistAsMarkdown(
     rows.push([
       "Max Context",
       ...columns.map((c) =>
-        c.maxContextTokens ? `${c.maxContextTokens.toLocaleString()} tokens` : "—"
+        c.maxContextTokens ? `${c.maxContextTokens.toLocaleString("en-US")} tokens` : "—"
       ),
     ]);
   }
@@ -367,7 +464,7 @@ export function formatShortlistAsMarkdown(
     [
       "License & Access",
       ...columns.map((c) =>
-        c.gated ? `${c.licenseName} (Gated · HF_TOKEN)` : c.licenseName
+        c.gated ? `${c.licenseName} (Gated · HF_TOKEN)` : `${c.licenseName} (Open)`
       ),
     ]
   );
@@ -381,21 +478,36 @@ export function formatShortlistAsMarkdown(
     ]);
   }
 
-  if (columns.some((c) => c.compatibility !== null)) {
+  if (columns.some((c) => c.hostedApiLabel)) {
     rows.push([
-      "Hardware Verdict",
-      ...columns.map((c) => {
-        if (!c.compatibility) return "—";
-        const tok = c.compatibility.bandwidthEstimate
-          ? ` (~${c.compatibility.bandwidthEstimate.estimatedTokPerSec} tok/s)`
-          : "";
-        return `**${c.compatibility.outcomeLabel}**${tok} — ${c.compatibility.headline}`;
-      }),
+      "Deployment / API",
+      ...columns.map((c) => c.hostedApiLabel ?? "Local / self-hosted"),
+    ]);
+  }
+
+  if (columns.some((c) => c.downloads30d !== null && c.downloads30d !== undefined)) {
+    rows.push([
+      "Adoption (30d)",
+      ...columns.map((c) =>
+        c.downloads30d !== null && c.downloads30d !== undefined
+          ? `${fmtCompactCell(c.downloads30d)} dl · ${fmtCompactCell(c.likes ?? 0)} likes${c.updatedLabel ? ` (${c.updatedLabel})` : ""}`
+          : "—"
+      ),
     ]);
   }
 
   for (const row of rows) {
     lines.push(`| ${row.join(" | ")} |`);
+  }
+
+  lines.push("");
+  lines.push("### Verification Sources");
+  for (const c of columns) {
+    const encoded = c.repoId
+      .split("/")
+      .map((part) => encodeURIComponent(part))
+      .join("/");
+    lines.push(`- **${c.repoId}:** https://huggingface.co/${encoded}`);
   }
 
   if (shareUrl) {

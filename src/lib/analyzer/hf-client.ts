@@ -512,6 +512,46 @@ export interface HfModelListQuery {
 
 const hfModelListSchema = z.array(hfModelApiResponseSchema);
 
+const MODEL_INFO_CACHE = new SharedTtlCache<HfModelApiResponse | null>(
+  "hf-model-info",
+  200
+);
+
+/**
+ * Lightweight single-model metadata fetch for hydrating curated Advisor catalog entries
+ * with live downloads, likes, safetensors totals, license, and gated status.
+ */
+export async function fetchHfModelInfo(
+  repoId: string
+): Promise<HfModelApiResponse | null> {
+  const key = repoId.toLowerCase();
+  return MODEL_INFO_CACHE.getOrLoad(
+    key,
+    15 * 60 * 1000,
+    async () => {
+      try {
+        const encoded = repoId
+          .split("/")
+          .map((seg) => encodeURIComponent(seg))
+          .join("/");
+        const url = `${HF_BASE_URL}/api/models/${encoded}`;
+        const response = await fetchWithTimeout(
+          url,
+          8_000,
+          LIST_CACHE_REVALIDATE_SECONDS
+        );
+        if (!response.ok) return null;
+        const rawJson: unknown = await response.json();
+        const parsed = hfModelApiResponseSchema.safeParse(rawJson);
+        return parsed.success ? parsed.data : null;
+      } catch {
+        return null;
+      }
+    },
+    (val) => val !== null
+  );
+}
+
 export async function fetchHfModelList(
   query: HfModelListQuery
 ): Promise<readonly HfModelApiResponse[]> {

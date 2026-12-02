@@ -7,6 +7,7 @@ import {
   ArrowUpRight,
   Check,
   Copy,
+  FileText,
   Info,
   Link2,
   Lock,
@@ -41,6 +42,10 @@ import {
   type ShortlistEntry,
 } from "@/lib/shortlist-store";
 import { getModelPagePath } from "@/lib/seo/site-config";
+import {
+  buildCompareReportHtml,
+  openPrintableReportHtml,
+} from "@/lib/export-dossier";
 import { extractSlugFromPastedText } from "./SearchBar";
 
 function fmtGb(val: number | null): string {
@@ -452,13 +457,19 @@ export function CompareClient() {
           : "Local / self-hosted"
         : null;
 
+      const updatedLabel = fmtShortDate(report?.lastModified ?? null);
+
       const markdownCol: CompareMarkdownColumn = {
         repoId: report?.repoId ?? id,
         modelName,
         taskLabel: report?.taxonomy.taskLabel ?? snap?.taskLabel,
         libraryName: report?.libraryName ?? null,
+        architecture: report?.taxonomy.architecture ?? null,
         parameterDisplay:
           report?.hardware.parameterDisplay ?? snap?.parameterDisplay ?? "—",
+        isMoE: report?.hardware.isMoE ?? false,
+        activeParameterBillions:
+          report?.hardware.activeParameterBillions ?? null,
         nativePrecision:
           report?.hardware.nativePrecision ?? snap?.nativePrecision ?? null,
         fp16Gb: report?.hardware.memory?.fp16Gb ?? snap?.fp16Gb ?? null,
@@ -472,6 +483,7 @@ export function CompareClient() {
         capabilities: caps,
         downloads30d: report?.downloads ?? null,
         likes: report?.likes ?? null,
+        updatedLabel,
         hostedApiLabel,
         compatibility,
       };
@@ -485,7 +497,7 @@ export function CompareClient() {
         authorAvatarUrl: report?.authorAvatarUrl ?? snap?.authorAvatarUrl ?? null,
         architecture: report?.taxonomy.architecture ?? null,
         languages: report?.taxonomy.languages ?? [],
-        updatedLabel: fmtShortDate(report?.lastModified ?? null),
+        updatedLabel,
         prefersFp16,
         isLoading,
         isFailed,
@@ -629,6 +641,20 @@ export function CompareClient() {
     }
   };
 
+  const handleOpenPrintableReport = () => {
+    if (!canCompare) return;
+    const shareUrl =
+      typeof window !== "undefined" ? window.location.href : undefined;
+    const html = buildCompareReportHtml(
+      columns.map((c) => c.markdownCol),
+      {
+        hardwareLabel: hardwareBannerLabel,
+        shareUrl,
+      }
+    );
+    openPrintableReportHtml(html);
+  };
+
   const handleCopyShareLink = async () => {
     try {
       await navigator.clipboard.writeText(window.location.href);
@@ -668,16 +694,30 @@ export function CompareClient() {
               disabled={!canCompare}
               title={
                 canCompare
-                  ? "Copy GitHub-Flavored Markdown comparison table"
+                  ? "Open a formatted, print-ready / Save-as-PDF comparison brief for your team"
+                  : "Add at least 2 models to export a comparison report"
+              }
+              onClick={handleOpenPrintableReport}
+              className="font-tech inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2 text-xs font-semibold text-[var(--text-primary)] transition-colors hover:border-[var(--accent-border)] hover:text-[var(--accent-text)] disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <FileText className="h-3.5 w-3.5 text-[var(--accent-text)]" aria-hidden="true" />
+              <span>Export PDF Brief</span>
+            </button>
+            <button
+              type="button"
+              disabled={!canCompare}
+              title={
+                canCompare
+                  ? "Copy structured GitHub-Flavored Markdown brief & matrix (for PRs, Notion, Jira, Slack)"
                   : "Add at least 2 models to export a comparison table"
               }
               onClick={handleCopyMarkdown}
-              className="font-tech inline-flex min-w-[164px] cursor-pointer items-center justify-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2 text-xs font-semibold text-[var(--text-primary)] transition-colors hover:border-[var(--border-hover)] hover:bg-[var(--bg-elevated)] disabled:cursor-not-allowed disabled:opacity-45"
+              className="font-tech inline-flex min-w-[152px] cursor-pointer items-center justify-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2 text-xs font-semibold text-[var(--text-primary)] transition-colors hover:border-[var(--border-hover)] hover:bg-[var(--bg-elevated)] disabled:cursor-not-allowed disabled:opacity-45"
             >
               {copiedMarkdown ? (
                 <>
                   <Check className="h-3.5 w-3.5 text-[var(--accent-text)]" aria-hidden="true" />
-                  <span>Copied table</span>
+                  <span>Copied brief</span>
                 </>
               ) : (
                 <>

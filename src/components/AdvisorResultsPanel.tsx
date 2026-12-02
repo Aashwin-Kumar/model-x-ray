@@ -10,6 +10,7 @@ import {
   ChevronDown,
   ClipboardCheck,
   Columns2,
+  FileText,
   LayoutGrid,
   Lock,
   ShieldCheck,
@@ -22,6 +23,12 @@ import type {
   AdvisorRecommendation,
   AdvisorResponse,
 } from "@/lib/advisor/advisor-engine";
+import {
+  buildItApprovalHtml,
+  buildItApprovalMarkdown,
+  buildSafeOfflineCommand,
+  openPrintableReportHtml,
+} from "@/lib/export-dossier";
 import { getModelPagePath } from "@/lib/seo/site-config";
 import { buildComparePath } from "@/lib/shortlist-store";
 import { XRayMemoryBar } from "./XRayMemoryBar";
@@ -50,59 +57,6 @@ function shortFormat(format: string): string {
 
 function shortLicense(name: string): string {
   return name.replace(/\s+License\s*/i, " ").replace(/\s+/g, " ").trim();
-}
-
-function buildSafeOfflineCommand(rec: AdvisorRecommendation): string {
-  const revPin = rec.revision ? rec.revision.slice(0, 12) : "main";
-  const primaryBackend = rec.compatibleBackends[0] ?? "transformers";
-
-  if (primaryBackend === "vllm" || primaryBackend === "sglang") {
-    return [
-      `# 1. Pre-download pinned weights once (audit revision: ${revPin})`,
-      `huggingface-cli download ${rec.repoId} --revision ${revPin} --local-dir ./models/${rec.modelName}`,
-      `# 2. Run with zero outbound network access (--network none)`,
-      `docker run --rm --gpus all --network none -e HF_HUB_OFFLINE=1 -e DO_NOT_TRACK=1 \\`,
-      `  -v $(pwd)/models/${rec.modelName}:/model:ro vllm/vllm-openai:latest \\`,
-      `  --model /model --load-format safetensors`,
-    ].join("\n");
-  }
-
-  if (primaryBackend === "llama.cpp" || primaryBackend === "ollama") {
-    return [
-      `# 1. Download pinned GGUF weights once (revision: ${revPin})`,
-      `huggingface-cli download ${rec.repoId} --revision ${revPin} --include "*.gguf" --local-dir ./models/${rec.modelName}`,
-      `# 2. Run strictly offline on localhost only (zero telemetry)`,
-      `HF_HUB_OFFLINE=1 llama-server -m ./models/${rec.modelName}/*.gguf --host 127.0.0.1 --port 8080`,
-    ].join("\n");
-  }
-
-  return [
-    `# 1. Pre-download pinned safetensors once (revision: ${revPin})`,
-    `huggingface-cli download ${rec.repoId} --revision ${revPin} --local-dir ./models/${rec.modelName}`,
-    `# 2. Enforce offline-only, safetensors-only execution (no remote code)`,
-    `HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 python -c \\`,
-    `  "from transformers import AutoModel; AutoModel.from_pretrained('./models/${rec.modelName}', local_files_only=True, use_safetensors=True, trust_remote_code=False)"`,
-  ].join("\n");
-}
-
-function buildItApprovalSummary(rec: AdvisorRecommendation): string {
-  const originLine =
-    rec.origin.code === "UNKNOWN"
-      ? `${rec.author} (Community / Unverified Origin)`
-      : `${rec.author} — ${rec.origin.label} (${rec.origin.code}) · ${rec.origin.isOfficial ? "Official Publisher" : "Community Release"}`;
-  const formatLine = `${rec.modelFormat}${rec.requiresCustomCode ? " (requires custom code review)" : " (no trust_remote_code)"}`;
-  const networkLine =
-    rec.deploymentMethod === "Hosted Inference API"
-      ? `External Hosted API — prompts leave local network (Jurisdiction: ${rec.origin.label}).`
-      : "Zero outbound network calls when run locally (weights are static math tensors only).";
-
-  return [
-    `Model: ${rec.repoId}${rec.revision ? ` (pinned rev: ${rec.revision.slice(0, 12)})` : ""}`,
-    `Publisher & Origin: ${originLine}`,
-    `Licence: ${rec.licenseDisplayName} (${rec.licenseBadge})`,
-    `File Format: ${formatLine}`,
-    `Network Posture: ${networkLine}`,
-  ].join("\n");
 }
 
 interface AdvisorResultsPanelProps {
@@ -369,11 +323,14 @@ export function AdvisorResultsPanel({
                               (rec.totalSystemMemoryGb ?? rec.usableMemoryGb) -
                                 rec.usableMemoryGb
                             )}
-                            weights={
-                              rec.weightsMemoryGb ?? rec.requiredMemoryGb * 0.85
-                            }
+                            weights={rec.evaluatedFormat.weightsGb}
                             kvCache={
-                              rec.kvAndOverheadGb ?? rec.requiredMemoryGb * 0.15
+                              rec.kvAndOverheadGb ??
+                              Math.max(
+                                0.1,
+                                rec.evaluatedFormat.memoryGb -
+                                  rec.evaluatedFormat.weightsGb
+                              )
                             }
                             unit="GB"
                             compact
@@ -383,7 +340,7 @@ export function AdvisorResultsPanel({
                               {rec.plainEnglish.headroomLabel ?? "Fits hardware"}
                             </span>
                             <span className="font-tech shrink-0 tabular-nums text-[var(--text-muted)]">
-                              ~{rec.requiredMemoryGb}/{rec.usableMemoryGb} GB
+                              ~{rec.evaluatedFormat.memoryGb}/{rec.usableMemoryGb} GB
                             </span>
                           </div>
                         </>
@@ -401,13 +358,20 @@ export function AdvisorResultsPanel({
                       <dt className="text-[9px] uppercase tracking-wider text-[var(--text-muted)]">
                         Format
                       </dt>
-                      <dd className="mt-0.5 truncate font-medium text-[var(--text-primary)]">
-                        {shortFormat(rec.modelFormat)}
+                      <dd
+                        title={
+                          rec.evaluatedFormat.requiresQuantization
+                            ? `Evaluated at ${rec.evaluatedFormat.precisionLabel} from ${rec.evaluatedFormat.repoNativeFormat} repo`
+                            : rec.evaluatedFormat.precisionLabel
+                        }
+                        className="mt-0.5 truncate font-medium text-[var(--text-primary)]"
+                      >
+                        {rec.evaluatedFormat.precisionLabel}
                       </dd>
                     </div>
                     <div className="min-w-0 shrink-0 text-right">
                       <dt className="text-[9px] uppercase tracking-wider text-[var(--text-muted)]">
-                        Licence
+                        License
                       </dt>
                       <dd className="mt-0.5 truncate font-medium text-[var(--text-primary)]">
                         {shortLicense(rec.licenseDisplayName)}
@@ -509,9 +473,24 @@ export function AdvisorResultsPanel({
 
                 <button
                   type="button"
-                  onClick={() =>
-                    void handleCopy("it", buildItApprovalSummary(activePick))
-                  }
+                  onClick={() => {
+                    const xrayUrl =
+                      typeof window !== "undefined"
+                        ? new URL(
+                            getModelPagePath(activePick.repoId),
+                            window.location.origin
+                          ).toString()
+                        : undefined;
+                    void handleCopy(
+                      "it",
+                      buildItApprovalMarkdown(activePick, {
+                        appliedConstraints: result.appliedConstraints,
+                        rankLabel: getRankTag(activeIndex),
+                        xrayUrl,
+                      })
+                    );
+                  }}
+                  title="Copy structured Markdown Engineering & IT Approval Brief (with memory budget, security audit, trade-offs & offline runbook)"
                   className="font-tech inline-flex items-center gap-1.5 whitespace-nowrap rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-border)] hover:text-[var(--accent-text)]"
                 >
                   {copiedAction === "it" ? (
@@ -524,9 +503,35 @@ export function AdvisorResultsPanel({
                   )}
                   <span>
                     {copiedAction === "it"
-                      ? "IT Summary Copied"
-                      : "Copy IT Approval"}
+                      ? "IT Brief Copied"
+                      : "Copy IT Brief (MD)"}
                   </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const xrayUrl =
+                      typeof window !== "undefined"
+                        ? new URL(
+                            getModelPagePath(activePick.repoId),
+                            window.location.origin
+                          ).toString()
+                        : undefined;
+                    openPrintableReportHtml(
+                      buildItApprovalHtml(activePick, {
+                        result,
+                        computeMode,
+                        rankLabel: getRankTag(activeIndex),
+                        xrayUrl,
+                      })
+                    );
+                  }}
+                  title="Open formatted Engineering & IT Approval Dossier (Print or Save as PDF)"
+                  className="font-tech inline-flex items-center gap-1.5 whitespace-nowrap rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-border)] hover:text-[var(--accent-text)]"
+                >
+                  <FileText className="h-3.5 w-3.5 text-[var(--accent-text)]" aria-hidden="true" />
+                  <span>Export PDF Brief</span>
                 </button>
               </div>
             </div>
@@ -544,9 +549,10 @@ export function AdvisorResultsPanel({
                       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-tech text-xs tabular-nums text-[var(--text-secondary)]">
                         <span>
                           <strong className="font-semibold text-[var(--text-primary)]">
-                            ~{activePick.requiredMemoryGb} GB
+                            ~{activePick.evaluatedFormat.memoryGb} GB
                           </strong>{" "}
-                          of {activePick.usableMemoryGb} GB usable
+                          of {activePick.usableMemoryGb} GB usable (
+                          {activePick.evaluatedFormat.precisionLabel})
                         </span>
                         {activePick.estTokPerSec !== null && (
                           <span
@@ -648,6 +654,27 @@ export function AdvisorResultsPanel({
                       </dd>
                     </div>
                   </dl>
+
+                  {activePick.diskSpaceGb !== null && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+                      <span className="font-tech tabular-nums text-[var(--text-secondary)]">
+                        ~{activePick.diskSpaceGb} GB disk space needed
+                      </span>
+                      {activePick.diskSpaceGb >= 4 && (
+                        <span>
+                          Low on main drive space? Point{" "}
+                          <code className="font-tech text-[var(--text-primary)]">
+                            HF_HOME
+                          </code>{" "}
+                          or{" "}
+                          <code className="font-tech text-[var(--text-primary)]">
+                            OLLAMA_MODELS
+                          </code>{" "}
+                          to an external NVMe.
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -830,7 +857,7 @@ export function AdvisorResultsPanel({
                 <th className="px-4 py-3 font-medium">Origin &amp; Trust</th>
                 <th className="px-4 py-3 font-medium">Memory &amp; Speed</th>
                 <th className="px-4 py-3 font-medium">Format &amp; Runtimes</th>
-                <th className="px-4 py-3 font-medium">Deployment &amp; Licence</th>
+                <th className="px-4 py-3 font-medium">Deployment &amp; License</th>
                 <th className="whitespace-nowrap py-3 pl-4 pr-5 text-right font-medium">
                   Actions
                 </th>
@@ -961,8 +988,13 @@ export function AdvisorResultsPanel({
 
                       <td className="px-4 py-4 align-top">
                         <p className="font-tech font-semibold text-[var(--text-primary)]">
-                          {rec.modelFormat}
+                          {rec.evaluatedFormat.precisionLabel}
                         </p>
+                        {rec.evaluatedFormat.requiresQuantization && (
+                          <p className="font-tech text-[10px] text-[var(--text-muted)]">
+                            from {rec.evaluatedFormat.repoNativeFormat}
+                          </p>
+                        )}
                         <p className="font-tech mt-1 text-[11px] text-[var(--text-secondary)]">
                           {rec.compatibleBackends.length > 0
                             ? rec.compatibleBackends.join(", ")

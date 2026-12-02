@@ -683,6 +683,63 @@ export function HardwareSelector({
     }
   };
 
+  const effectiveInstalledForValidation = useMemo(() => {
+    if (!useCustomInstalled) return installedGiB;
+    if (!/^\d+$/.test(customInstalled.trim())) return null;
+    const parsed = Number.parseInt(customInstalled.trim(), 10);
+    return Number.isInteger(parsed) ? parsed : null;
+  }, [useCustomInstalled, customInstalled, installedGiB]);
+
+  const isVramPreset = activePreset?.memoryKind === "GPU VRAM";
+  const minCustomGiB = isVramPreset ? 4 : 2;
+  const maxCustomGiB = 2048;
+
+  const customInstalledError = useMemo(() => {
+    if (!useCustomInstalled) return null;
+    if (
+      effectiveInstalledForValidation === null ||
+      effectiveInstalledForValidation < minCustomGiB ||
+      effectiveInstalledForValidation > maxCustomGiB
+    ) {
+      return `Enter a whole number between ${minCustomGiB} and ${maxCustomGiB} GiB`;
+    }
+    return null;
+  }, [useCustomInstalled, effectiveInstalledForValidation, minCustomGiB]);
+
+  const availableMemoryError = useMemo(() => {
+    const trimmed = measuredAvailableInput.trim();
+    if (trimmed.length === 0) return null;
+    if (!/^\d+(\.\d)?$/.test(trimmed)) {
+      return "Enter a valid number (up to 1 decimal place, e.g. 11.5)";
+    }
+    const parsed = Number.parseFloat(trimmed);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      return "Currently available memory must be greater than 0 GiB.";
+    }
+    const installedLimit = effectiveInstalledForValidation ?? installedGiB;
+    if (parsed > installedLimit) {
+      return `Available RAM cannot exceed installed ${activePreset?.memoryKind ?? "System RAM"} (${installedLimit} GiB).`;
+    }
+    return null;
+  }, [
+    measuredAvailableInput,
+    effectiveInstalledForValidation,
+    installedGiB,
+    activePreset?.memoryKind,
+  ]);
+
+  const isNonStandardCustomInstalled =
+    useCustomInstalled &&
+    !customInstalledError &&
+    effectiveInstalledForValidation !== null &&
+    !(activePreset?.memoryOptionsGiB ?? []).includes(
+      effectiveInstalledForValidation
+    );
+
+  const hasStep2ValidationError = Boolean(
+    customInstalledError || availableMemoryError
+  );
+
   const handleRunCheck = (
     overrideVariantId?: string,
     overrideUnlockWired?: boolean,
@@ -1066,27 +1123,52 @@ export function HardwareSelector({
                     </button>
                   );
                 })}
-                <div className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 focus-within:border-[var(--accent-border)] focus-within:bg-[var(--bg-card)]">
+                <div
+                  className={`inline-flex items-center gap-1.5 rounded-lg border bg-[var(--bg-surface)] px-3 py-1.5 focus-within:bg-[var(--bg-card)] ${
+                    customInstalledError
+                      ? "border-[#ff6b6b]"
+                      : "border-[var(--border-subtle)] focus-within:border-[var(--accent-border)]"
+                  }`}
+                >
                   <input
                     type="number"
-                    min={2}
-                    max={4096}
+                    min={minCustomGiB}
+                    max={maxCustomGiB}
+                    step={1}
                     inputMode="numeric"
                     placeholder="Custom"
                     aria-label={`Custom installed ${activePreset.memoryKind} in GiB`}
                     value={customInstalled}
+                    onKeyDown={(e) => {
+                      if (["e", "E", "+", "-", "."].includes(e.key)) {
+                        e.preventDefault();
+                      }
+                    }}
                     onChange={(e) => {
-                      setCustomInstalled(e.target.value);
-                      setUseCustomInstalled(e.target.value.trim().length > 0);
+                      const cleaned = e.target.value
+                        .replace(/\D/g, "")
+                        .replace(/^0+/, "");
+                      setCustomInstalled(cleaned);
+                      setUseCustomInstalled(cleaned.length > 0);
                       setHighlightMemoryPicker(false);
                     }}
-                    className="w-16 bg-transparent text-sm font-semibold tabular-nums text-[var(--text-primary)] placeholder:font-normal placeholder:text-[var(--text-muted)] focus:outline-none"
+                    className="w-16 bg-transparent text-sm font-semibold tabular-nums text-[var(--text-primary)] placeholder:font-normal placeholder:text-[var(--text-muted)] focus:outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
                   />
                   <span className="text-xs font-semibold text-[var(--text-secondary)]">
                     GiB
                   </span>
                 </div>
               </div>
+              {customInstalledError && (
+                <p role="alert" className="text-xs font-medium text-[#ff6b6b]">
+                  {customInstalledError}
+                </p>
+              )}
+              {isNonStandardCustomInstalled && (
+                <p className="text-xs text-[var(--text-muted)]">
+                  Custom memory cap (e.g., VM, container, or usable RAM).
+                </p>
+              )}
             </div>
 
             <div className="space-y-2">
@@ -1124,23 +1206,38 @@ export function HardwareSelector({
                 <input
                   id="measured-available-memory"
                   type="number"
-                  min={1}
-                  max={4096}
-                  step="0.5"
+                  min={0.5}
+                  max={effectiveInstalledForValidation ?? installedGiB}
+                  step="0.1"
                   inputMode="decimal"
                   placeholder="Leave blank for a safe estimate"
                   value={measuredAvailableInput}
+                  onKeyDown={(e) => {
+                    if (["e", "E", "+", "-"].includes(e.key)) {
+                      e.preventDefault();
+                    }
+                  }}
                   onChange={(e) => setMeasuredAvailableInput(e.target.value)}
-                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2 text-sm font-medium tabular-nums text-[var(--text-primary)] placeholder:font-normal placeholder:text-[var(--text-muted)] focus:border-[var(--accent-border)] focus:bg-[var(--bg-card)] focus:outline-none"
+                  className={`w-full rounded-lg border bg-[var(--bg-surface)] px-3.5 py-2 text-sm font-medium tabular-nums text-[var(--text-primary)] placeholder:font-normal placeholder:text-[var(--text-muted)] focus:bg-[var(--bg-card)] focus:outline-none ${
+                    availableMemoryError
+                      ? "border-[#ff6b6b]"
+                      : "border-[var(--border-subtle)] focus:border-[var(--accent-border)]"
+                  }`}
                 />
                 <span className="shrink-0 text-xs font-semibold text-[var(--text-secondary)]">
                   GiB
                 </span>
               </div>
-              <p className="text-xs font-medium text-[var(--text-muted)]">
-                Not sure? Leave this empty and we&apos;ll make a safe estimate
-                for you.
-              </p>
+              {availableMemoryError ? (
+                <p role="alert" className="text-xs font-medium text-[#ff6b6b]">
+                  {availableMemoryError}
+                </p>
+              ) : (
+                <p className="text-xs font-medium text-[var(--text-muted)]">
+                  Not sure? Leave this empty and we&apos;ll make a safe estimate
+                  for you.
+                </p>
+              )}
             </div>
           </div>
 
@@ -1370,8 +1467,12 @@ export function HardwareSelector({
           <div className="pt-1">
             <button
               type="button"
-              onClick={() => handleRunCheck()}
-              className="inline-flex items-center justify-center gap-2 rounded-sm bg-[var(--accent)] px-6 py-2.5 text-sm font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
+              disabled={hasStep2ValidationError}
+              onClick={() => {
+                if (hasStep2ValidationError) return;
+                handleRunCheck();
+              }}
+              className="inline-flex items-center justify-center gap-2 rounded-sm bg-[var(--accent)] px-6 py-2.5 text-sm font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-45"
             >
               <span>Run X-Ray compatibility check</span>
               <ArrowRight className="h-4 w-4" aria-hidden="true" />

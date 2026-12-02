@@ -2,6 +2,10 @@ import { analyzeHardware } from "./hardware-engine";
 import { extractHostedInference, fetchHfModelList } from "./hf-client";
 import { analyzeLicense } from "./license-engine";
 import { SharedTtlCache } from "./server-cache";
+import {
+  findPeerAlternatives,
+  reportToPeerProfile,
+} from "./smart-alternatives";
 import { analyzeTaxonomy } from "./taxonomy-engine";
 import type {
   CompatibilityLevel,
@@ -210,15 +214,23 @@ export function looksLikeInstructCandidate(
 }
 
 /**
- * Finds up to 3 real alternative models from Hugging Face for the same task,
- * matching instruct/chat parity, filtering out legacy noise (like gpt2),
- * and attaching explicit precision labels and comparison specs.
+ * Finds up to 3 peer models for "Worth Comparing" (`SAME TASK ALTERNATIVES`)
+ * via the 3-Stage Peer-Matching Engine (Supabase-first `model_snapshots` query,
+ * hard deployment-tier + memory-band gates, 100-point closeness scoring, and
+ * intentional 3-slot Smart Trio selection).
  */
 export async function findRecommendedAlternatives(
   current: Pick<
     ModelXRayReport,
     "repoId" | "downloads" | "hardware" | "taxonomy" | "license" | "hostedInference"
   > & {
+    readonly author?: string;
+    readonly modelName?: string;
+    readonly likes?: number;
+    readonly gated?: boolean;
+    readonly tags?: readonly string[];
+    readonly origin?: ModelXRayReport["origin"];
+    readonly chatCapabilities?: ModelXRayReport["chatCapabilities"];
     readonly createdAt?: string | null;
     readonly hasChatTemplate?: boolean;
   }
@@ -232,114 +244,6 @@ export async function findRecommendedAlternatives(
     return [];
   }
 
-  const [trendingRaw, downloadsRaw] = await Promise.all([
-    fetchHfModelList({
-      sort: "trendingScore",
-      pipelineTag: pipeline,
-      limit: 20,
-    }),
-    fetchHfModelList({
-      sort: "downloads",
-      pipelineTag: pipeline,
-      limit: 24,
-    }),
-  ]);
-
-  // Merge trending first (modern, relevant) then top downloads, deduplicated
-  const seenIds = new Set<string>([current.repoId.toLowerCase()]);
-  const mergedCandidates = [];
-  for (const model of [...trendingRaw, ...downloadsRaw]) {
-    const key = model.id.toLowerCase();
-    if (seenIds.has(key)) continue;
-    seenIds.add(key);
-    mergedCandidates.push(model);
-  }
-
-  const isLlmTask = current.hardware.workloadFamily === "llm";
-  const currentCreatedMs = current.createdAt ? Date.parse(current.createdAt) : Number.NaN;
-  const isModernLlm =
-    isLlmTask && (!Number.isFinite(currentCreatedMs) || currentCreatedMs >= LEGACY_LLM_CUTOFF_MS);
-
-  const currentIsInstruct =
-    current.taxonomy.tuningStatus === "instruct" ||
-    Boolean(current.hasChatTemplate) ||
-    looksLikeInstructCandidate(current.repoId);
-
-  const filtered = mergedCandidates.filter(
-    (c) => !isLegacyOrNoiseCandidate(c.id, c.createdAt ?? null, isModernLlm)
-  );
-
-  // Prioritize instruct/chat parity when active model is instruct/chat
-  const prioritized = currentIsInstruct
-    ? [
-        ...filtered.filter((c) => looksLikeInstructCandidate(c.id, c.tags)),
-        ...filtered.filter((c) => !looksLikeInstructCandidate(c.id, c.tags)),
-      ]
-    : filtered;
-
-  const currentParams = current.hardware.parameterBillions;
-  const results: RecommendedAlternative[] = [];
-
-  for (const candidate of prioritized) {
-    const candidateHw = analyzeHardware(candidate.id, candidate, null);
-    const item = toDiscoveryItem(candidate);
-    const usesFp16Default = candidateHw.memory?.defaultEvalPrecision === "FP16";
-    const candidateRequiredGb = usesFp16Default
-      ? candidateHw.memory?.fp16Gb ?? null
-      : candidateHw.memory?.int4Gb ?? null;
-
-    const memoryPrecisionLabel: "Q4" | "BF16" | "FP16" = usesFp16Default
-      ? candidateHw.nativePrecision?.includes("BF16")
-        ? "BF16"
-        : "FP16"
-      : "Q4";
-
-    let reason = `Widely used ${item.taskLabel.toLowerCase()} alternative`;
-
-    if (
-      currentParams !== null &&
-      item.parameterBillions !== null &&
-      item.parameterBillions < currentParams * 0.65
-    ) {
-      reason = `Much lighter (${item.parameterDisplay}): requires ~${candidateRequiredGb ?? "?"} GB (${memoryPrecisionLabel}) instead, making local runs far easier`;
-    } else if (!current.hostedInference.available && item.hostedInference) {
-      reason = "Includes a live hosted API endpoint so you can run it without local GPU memory";
-    } else if (
-      current.license.status !== "allowed" &&
-      item.licenseStatus === "allowed"
-    ) {
-      reason = "Offers a permissive commercial-friendly license for the same task";
-    } else if (item.downloads30d > current.downloads * 1.5) {
-      reason = "Higher 30-day community adoption for this exact task";
-    }
-
-    results.push({
-      repoId: item.repoId,
-      modelName: item.modelName,
-      author: item.author,
-      taskLabel: item.taskLabel,
-      parameterDisplay: item.parameterDisplay,
-      parameterBillions: item.parameterBillions,
-      requiredMemoryGb: candidateRequiredGb,
-      memoryPrecisionLabel,
-      fp16MemoryGb: candidateHw.memory?.fp16Gb ?? null,
-      int4MemoryGb: candidateHw.memory?.int4Gb ?? null,
-      nativePrecision: candidateHw.nativePrecision,
-      maxContextTokens: null,
-      downloads30d: item.downloads30d,
-      likes: item.likes,
-      hostedInference: item.hostedInference,
-      licenseStatus: item.licenseStatus,
-      licenseName: item.licenseName,
-      licenseBadge: item.licenseBadge,
-      gated: Boolean(candidate.gated),
-      reason,
-      laptopLevel: item.tierVerdicts["standard-pc"].level,
-      laptopLabel: item.tierVerdicts["standard-pc"].label,
-    });
-
-    if (results.length >= 3) break;
-  }
-
-  return results;
+  const activeProfile = reportToPeerProfile(current);
+  return findPeerAlternatives(activeProfile);
 }

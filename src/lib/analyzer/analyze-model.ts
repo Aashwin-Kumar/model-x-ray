@@ -1,4 +1,10 @@
 import { resolveModelOrigin } from "../origin-engine";
+import {
+  CURRENT_SCHEMA_VERSION,
+  getSnapshot,
+  upsertReportSnapshot,
+  upsertUnderstandingSnapshot,
+} from "../snapshot-store";
 import { findRecommendedAlternatives } from "./discovery-engine";
 import { analyzeHardware } from "./hardware-engine";
 import {
@@ -125,110 +131,175 @@ export async function analyzeModel(
     `${cacheKey}:${options?.includeAi ? "ai" : "fast"}`,
     REPORT_CACHE_TTL_MS,
     async () => {
-      const [bundle, authorAvatarUrl] = await Promise.all([
-        fetchHfModelBundle(repoId),
-        fetchHfAuthorAvatar(repoId.split("/")[0] ?? ""),
-      ]);
-      const { metadata, config, readme } = bundle;
+      const snapshot = await getSnapshot(repoId);
 
-      const hardware = analyzeHardware(repoId, metadata, config);
-      const license = analyzeLicense(metadata);
-      const readmeAnalysis = parseReadme(readme);
-      const taxonomy = analyzeTaxonomy(
-        repoId,
-        metadata,
-        config,
-        hardware.parameterBillions,
-        readmeAnalysis.highlights
-      );
-      const hostedInference = extractHostedInference(metadata);
+      // Fresh Supabase hit: return immediately without hitting Hugging Face
+      if (snapshot?.isFresh && snapshot.row.report_payload) {
+        const mergedUnderstanding =
+          snapshot.row.understanding_payload ??
+          snapshot.row.report_payload.understanding;
 
-      const structuredBenchmarks = extractStructuredBenchmarks(metadata);
-      const benchmarks =
-        structuredBenchmarks.length > 0
-          ? structuredBenchmarks
-          : readmeAnalysis.benchmarks;
-
-      const hasGgufFiles = (metadata.siblings ?? []).some((s) =>
-        s.rfilename.toLowerCase().endsWith(".gguf")
-      );
-      const hasChatTemplate = Boolean(bundle.tokenizerConfig?.chat_template);
-      const chatCapabilities = detectChatTemplateCapabilities(
-        bundle.tokenizerConfig?.chat_template
-      );
-      const origin = resolveModelOrigin(
-        repoId,
-        metadata.cardData?.base_model ?? taxonomy.baseModel
-      );
-
-      const installation = buildInstallationSnippets(
-        repoId,
-        metadata.library_name ?? null,
-        taxonomy,
-        hardware,
-        hostedInference,
-        {
-          hasGgufFiles,
-          hasChatTemplate,
+        if (
+          !options?.includeAi ||
+          mergedUnderstanding.generatedBy !== "primary-source-synthesis"
+        ) {
+          const hydrated: ModelXRayReport = {
+            ...snapshot.row.report_payload,
+            understanding: mergedUnderstanding,
+            cacheMeta: {
+              source: "supabase",
+              isStaleFallback: false,
+              cachedAt: snapshot.row.fetched_at,
+            },
+          };
+          reportCache.set(cacheKey, hydrated, REPORT_CACHE_TTL_MS);
+          return hydrated;
         }
-      );
+      }
 
-      const [understanding, alternatives] = await Promise.all([
-        analyzeModelUnderstanding(repoId, bundle, hardware, taxonomy, license, {
-          skipAi: !options?.includeAi,
-        }),
-        findRecommendedAlternatives({
+      try {
+        const [bundle, authorAvatarUrl] = await Promise.all([
+          fetchHfModelBundle(repoId),
+          fetchHfAuthorAvatar(repoId.split("/")[0] ?? ""),
+        ]);
+        const { metadata, config, readme } = bundle;
+
+        const hardware = analyzeHardware(repoId, metadata, config);
+        const license = analyzeLicense(metadata);
+        const readmeAnalysis = parseReadme(readme);
+        const taxonomy = analyzeTaxonomy(
           repoId,
-          downloads: metadata.downloads ?? 0,
-          createdAt: metadata.createdAt ?? null,
-          hasChatTemplate,
-          hardware,
+          metadata,
+          config,
+          hardware.parameterBillions,
+          readmeAnalysis.highlights
+        );
+        const hostedInference = extractHostedInference(metadata);
+
+        const structuredBenchmarks = extractStructuredBenchmarks(metadata);
+        const benchmarks =
+          structuredBenchmarks.length > 0
+            ? structuredBenchmarks
+            : readmeAnalysis.benchmarks;
+
+        const hasGgufFiles = (metadata.siblings ?? []).some((s) =>
+          s.rfilename.toLowerCase().endsWith(".gguf")
+        );
+        const hasChatTemplate = Boolean(bundle.tokenizerConfig?.chat_template);
+        const chatCapabilities = detectChatTemplateCapabilities(
+          bundle.tokenizerConfig?.chat_template
+        );
+        const origin = resolveModelOrigin(
+          repoId,
+          metadata.cardData?.base_model ?? taxonomy.baseModel
+        );
+
+        const installation = buildInstallationSnippets(
+          repoId,
+          metadata.library_name ?? null,
           taxonomy,
-          license,
+          hardware,
           hostedInference,
-        }),
-      ]);
+          {
+            hasGgufFiles,
+            hasChatTemplate,
+          }
+        );
 
-      const [authorPart, modelPart] = repoId.includes("/")
-        ? [repoId.split("/")[0]!, repoId.split("/")[1]!]
-        : [metadata.author ?? "huggingface", repoId];
+        const [understanding, alternatives] = await Promise.all([
+          analyzeModelUnderstanding(repoId, bundle, hardware, taxonomy, license, {
+            skipAi: !options?.includeAi,
+          }),
+          findRecommendedAlternatives({
+            repoId,
+            author: metadata.author ?? (repoId.includes("/") ? repoId.split("/")[0]! : "huggingface"),
+            modelName: repoId.includes("/") ? repoId.split("/")[1]! : repoId,
+            downloads: metadata.downloads ?? 0,
+            likes: metadata.likes ?? 0,
+            gated: Boolean(metadata.gated),
+            tags: metadata.tags ?? [],
+            origin,
+            chatCapabilities,
+            createdAt: metadata.createdAt ?? null,
+            hasChatTemplate,
+            hardware,
+            taxonomy,
+            license,
+            hostedInference,
+          }),
+        ]);
 
-      const assembled: ModelXRayReport = {
-        repoId,
-        hubUrl: `https://huggingface.co/${repoId}`,
-        author: metadata.author ?? authorPart,
-        authorAvatarUrl,
-        modelName: modelPart,
-        downloads: metadata.downloads ?? 0,
-        downloadsAllTime: metadata.downloadsAllTime ?? null,
-        likes: metadata.likes ?? 0,
-        trendingScore: metadata.trendingScore ?? null,
-        createdAt: metadata.createdAt ?? null,
-        lastModified: metadata.lastModified ?? null,
-        libraryName: metadata.library_name ?? null,
-        gated:
-          metadata.gated === true ||
-          (typeof metadata.gated === "string" &&
-            metadata.gated.trim().length > 0 &&
-            metadata.gated.trim().toLowerCase() !== "false"),
-        origin,
-        chatCapabilities,
-        tags: metadata.tags ?? [],
-        hostedInference,
-        hardware,
-        license,
-        taxonomy,
-        readme: readmeAnalysis,
-        understanding,
-        benchmarks,
-        alternatives,
-        installation,
-        analyzedAt: new Date().toISOString(),
-      };
+        const [authorPart, modelPart] = repoId.includes("/")
+          ? [repoId.split("/")[0]!, repoId.split("/")[1]!]
+          : [metadata.author ?? "huggingface", repoId];
 
-      reportCache.set(cacheKey, assembled, REPORT_CACHE_TTL_MS);
-      return assembled;
-    }
+        const assembled: ModelXRayReport = {
+          repoId,
+          hubUrl: `https://huggingface.co/${repoId}`,
+          author: metadata.author ?? authorPart,
+          authorAvatarUrl,
+          modelName: modelPart,
+          downloads: metadata.downloads ?? 0,
+          downloadsAllTime: metadata.downloadsAllTime ?? null,
+          likes: metadata.likes ?? 0,
+          trendingScore: metadata.trendingScore ?? null,
+          createdAt: metadata.createdAt ?? null,
+          lastModified: metadata.lastModified ?? null,
+          libraryName: metadata.library_name ?? null,
+          gated:
+            metadata.gated === true ||
+            (typeof metadata.gated === "string" &&
+              metadata.gated.trim().length > 0 &&
+              metadata.gated.trim().toLowerCase() !== "false"),
+          origin,
+          chatCapabilities,
+          tags: metadata.tags ?? [],
+          hostedInference,
+          hardware,
+          license,
+          taxonomy,
+          readme: readmeAnalysis,
+          understanding,
+          benchmarks,
+          alternatives,
+          installation,
+          analyzedAt: new Date().toISOString(),
+          cacheMeta: {
+            source: "live",
+            isStaleFallback: false,
+          },
+        };
+
+        // Persist safely (strict try/catch + 3s timeout inside snapshot-store)
+        await upsertReportSnapshot(assembled);
+        if (
+          options?.includeAi &&
+          understanding.generatedBy !== "primary-source-synthesis"
+        ) {
+          await upsertUnderstandingSnapshot(repoId, understanding);
+        }
+
+        reportCache.set(cacheKey, assembled, REPORT_CACHE_TTL_MS);
+        return assembled;
+      } catch (error: unknown) {
+        // Zero-downtime fallback: serve stale Supabase snapshot if HF is unavailable
+        if (snapshot?.row?.report_payload) {
+          return {
+            ...snapshot.row.report_payload,
+            understanding:
+              snapshot.row.understanding_payload ??
+              snapshot.row.report_payload.understanding,
+            cacheMeta: {
+              source: "supabase",
+              isStaleFallback: true,
+              cachedAt: snapshot.row.fetched_at,
+            },
+          };
+        }
+        throw error;
+      }
+    },
+    (report) => !report.cacheMeta?.isStaleFallback
   );
 }
 
@@ -240,41 +311,76 @@ export async function analyzeModelUnderstandingOnly(
   rawInput: string
 ): Promise<ModelUnderstanding> {
   const repoId = normalizeModelInput(rawInput);
-  const bundle = await fetchHfModelBundle(repoId);
-  const { metadata, config, readme } = bundle;
-
-  const hardware = analyzeHardware(repoId, metadata, config);
-  const license = analyzeLicense(metadata);
-  const readmeAnalysis = parseReadme(readme);
-  const taxonomy = analyzeTaxonomy(
-    repoId,
-    metadata,
-    config,
-    hardware.parameterBillions,
-    readmeAnalysis.highlights
-  );
-
-  const understanding = await analyzeModelUnderstanding(
-    repoId,
-    bundle,
-    hardware,
-    taxonomy,
-    license,
-    { skipAi: false }
-  );
-
   const cacheKey = repoId.toLowerCase();
-  const existing = reportCache.get(cacheKey);
+
+  const snapshot = await getSnapshot(repoId);
+  const cachedUnderstanding = snapshot?.row?.understanding_payload ?? null;
+
+  // Fresh Supabase hit with matching schema version: zero LLM token cost
   if (
-    existing &&
-    understanding.generatedBy !== "primary-source-synthesis"
+    cachedUnderstanding &&
+    snapshot?.row.schema_version === CURRENT_SCHEMA_VERSION &&
+    snapshot.isFresh
   ) {
-    reportCache.set(
-      cacheKey,
-      { ...existing, understanding },
-      REPORT_CACHE_TTL_MS
-    );
+    const existing = reportCache.get(cacheKey);
+    if (existing) {
+      reportCache.set(
+        cacheKey,
+        { ...existing, understanding: cachedUnderstanding },
+        REPORT_CACHE_TTL_MS
+      );
+    }
+    return cachedUnderstanding;
   }
 
-  return understanding;
+  try {
+    const bundle = await fetchHfModelBundle(repoId);
+    const { metadata, config, readme } = bundle;
+
+    const hardware = analyzeHardware(repoId, metadata, config);
+    const license = analyzeLicense(metadata);
+    const readmeAnalysis = parseReadme(readme);
+    const taxonomy = analyzeTaxonomy(
+      repoId,
+      metadata,
+      config,
+      hardware.parameterBillions,
+      readmeAnalysis.highlights
+    );
+
+    const understanding = await analyzeModelUnderstanding(
+      repoId,
+      bundle,
+      hardware,
+      taxonomy,
+      license,
+      { skipAi: false }
+    );
+
+    if (understanding.generatedBy !== "primary-source-synthesis") {
+      await upsertUnderstandingSnapshot(repoId, understanding);
+      const existing = reportCache.get(cacheKey);
+      if (existing) {
+        reportCache.set(
+          cacheKey,
+          { ...existing, understanding },
+          REPORT_CACHE_TTL_MS
+        );
+      }
+      return understanding;
+    }
+
+    // LLM providers failed/unavailable: fall back to stale cached understanding if present
+    if (cachedUnderstanding) {
+      return cachedUnderstanding;
+    }
+
+    return understanding;
+  } catch (error: unknown) {
+    // HF or LLM failure: serve stale cached understanding rather than failing
+    if (cachedUnderstanding) {
+      return cachedUnderstanding;
+    }
+    throw error;
+  }
 }
