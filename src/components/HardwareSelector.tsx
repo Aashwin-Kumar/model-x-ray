@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ArrowRight,
+  ArrowUpRight,
   Check,
   ChevronDown,
   Copy,
@@ -14,8 +15,13 @@ import {
   X,
 } from "lucide-react";
 import {
+  formatDetectionBanner,
+  getBackendGuardrailWarning,
+  getVariantDisplayLabel,
   resolveCompatibleBackends,
+  resolveDeviceClass,
   type CompatibilityReport,
+  type DiagnosticStatus,
   type HardwareCheckInput,
   type KvCachePrecision,
   type ReserveMode,
@@ -451,6 +457,7 @@ export function HardwareSelector({
   const [detectedRendererBanner, setDetectedRendererBanner] = useState<
     string | null
   >(null);
+  const [detectedIsMobile, setDetectedIsMobile] = useState<boolean>(false);
   const [highlightMemoryPicker, setHighlightMemoryPicker] =
     useState<boolean>(false);
   const [copiedSysctl, setCopiedSysctl] = useState<boolean>(false);
@@ -584,6 +591,7 @@ export function HardwareSelector({
     setPickedPlatform(id);
     setSelectedVariantId("");
     setDetectedRendererBanner(null);
+    setDetectedIsMobile(false);
     setHighlightMemoryPicker(false);
     const presets = getPresetsForPlatform(id);
     const first = presets[0];
@@ -635,8 +643,12 @@ export function HardwareSelector({
       setGpuCount(1);
     }
 
+    setDetectedIsMobile(hint.isMobileDevice);
     setDetectedRendererBanner(
-      `Detected: ${hint.architectureLabel} — select your memory tier to continue`
+      formatDetectionBanner(
+        [hint.architectureLabel],
+        "select your memory tier to continue"
+      )
     );
     setHighlightMemoryPicker(true);
     navigateStage("ask-details", true);
@@ -744,6 +756,7 @@ export function HardwareSelector({
     overrideVariantId?: string,
     overrideUnlockWired?: boolean,
     overrides?: {
+      readonly backend?: InferenceBackendId;
       readonly contextTokens?: number;
       readonly kvPrecision?: KvCachePrecision;
       readonly reserveMode?: ReserveMode;
@@ -779,6 +792,7 @@ export function HardwareSelector({
         ? overrideUnlockWired
         : unlockWiredLimit;
 
+    const effectiveBackend = overrides?.backend ?? backend;
     const effectiveCtx = overrides?.contextTokens ?? contextTokens;
     const effectiveKvPrecision = overrides?.kvPrecision ?? kvPrecision;
     const effectiveReserveMode = overrides?.reserveMode ?? reserveMode;
@@ -797,7 +811,7 @@ export function HardwareSelector({
       contextTokens: effectiveCtx,
       kvPrecision: effectiveKvPrecision,
       batchSize: 1,
-      backend,
+      backend: effectiveBackend,
       variantId: nextVariantId,
       unlockWiredLimit: effectiveUnlock,
       reserveMode: effectiveReserveMode,
@@ -964,33 +978,39 @@ export function HardwareSelector({
             </div>
           )}
 
-          {/* Helpful 1-click rescue banner if a laptop user has an RTX / Radeon dGPU */}
+          {/* Helpful 1-click rescue banner (hidden for mobile GPUs where desktop GPU upsells are irrelevant) */}
           {pickedPlatform === "standard-pc" && (
-            <div className="flex flex-col justify-between gap-3 rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 sm:flex-row sm:items-center">
-              <p className="text-xs text-[var(--text-secondary)]">
-                Does this machine also have a dedicated{" "}
-                <span className="font-semibold text-[var(--text-primary)]">
-                  NVIDIA RTX
-                </span>
-                ,{" "}
-                <span className="font-semibold text-[var(--text-primary)]">
-                  AMD Radeon
-                </span>
-                , or{" "}
-                <span className="font-semibold text-[var(--text-primary)]">
-                  Strix Halo
-                </span>{" "}
-                GPU?
-              </p>
-              <button
-                type="button"
-                onClick={handleSwitchCpuToDedicatedGpu}
-                className="font-tech inline-flex w-fit shrink-0 items-center gap-1.5 rounded-sm bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)]"
-              >
-                <span>Use GPU + RAM</span>
-                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            </div>
+            detectedIsMobile ? (
+              <div className="rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-xs text-[var(--text-secondary)]">
+                Testing a different machine? Select target desktop hardware below.
+              </div>
+            ) : (
+              <div className="flex flex-col justify-between gap-3 rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 sm:flex-row sm:items-center">
+                <p className="text-xs text-[var(--text-secondary)]">
+                  Does this machine also have a dedicated{" "}
+                  <span className="font-semibold text-[var(--text-primary)]">
+                    NVIDIA RTX
+                  </span>
+                  ,{" "}
+                  <span className="font-semibold text-[var(--text-primary)]">
+                    AMD Radeon
+                  </span>
+                  , or{" "}
+                  <span className="font-semibold text-[var(--text-primary)]">
+                    Strix Halo
+                  </span>{" "}
+                  GPU?
+                </p>
+                <button
+                  type="button"
+                  onClick={handleSwitchCpuToDedicatedGpu}
+                  className="font-tech inline-flex w-fit shrink-0 items-center gap-1.5 rounded-sm bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)]"
+                >
+                  <span>Use GPU + RAM</span>
+                  <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            )
           )}
 
           {/* 1. Concrete Real Hardware Preset (Dynamic 6-Col Hairline Bento Grid — Zero Orphan Cells) */}
@@ -1360,6 +1380,35 @@ export function HardwareSelector({
                       )
                     )}
                   </div>
+                  {(() => {
+                    const step2Guardrail = getBackendGuardrailWarning(
+                      resolveDeviceClass(pickedPlatform, activePreset),
+                      backend,
+                      resolvedBackends?.compatible ?? activePreset.supportedBackends,
+                      workloadFamily
+                    );
+                    if (!step2Guardrail) return null;
+                    return (
+                      <div
+                        role="status"
+                        className="flex flex-col items-start justify-between gap-2.5 rounded-lg border border-[#f5b72a]/45 bg-[#f5b72a]/10 px-3.5 py-2.5 text-xs text-[#f5b72a] sm:flex-row sm:items-center"
+                      >
+                        <p className="leading-relaxed">
+                          {step2Guardrail.message}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBackend(step2Guardrail.recommendedBackend);
+                            setSelectedVariantId("");
+                          }}
+                          className="font-tech inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-xs border border-[#f5b72a]/50 bg-[var(--bg-card)] px-2.5 py-1 text-[11px] font-semibold text-[var(--text-primary)] transition-colors hover:border-[var(--accent-border)] hover:text-[var(--accent-text)]"
+                        >
+                          <span>Switch to {step2Guardrail.recommendedBackend}</span>
+                        </button>
+                      </div>
+                    );
+                  })()}
                   {resolvedBackends &&
                     resolvedBackends.excludedDeviceBackends.length > 0 && (
                       <p className="text-[11px] text-[var(--text-muted)]">
@@ -1558,17 +1607,49 @@ export function HardwareSelector({
                     : "space-y-3"
                 }
               >
-                <span
-                  className={`font-tech inline-flex items-center gap-2 rounded-xs border px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wider ${getOutcomeStyles(compatibility.outcome).pill
-                    }`}
-                >
-                  <span
-                    aria-hidden="true"
-                    className={`h-1.5 w-1.5 rounded-full ${getOutcomeStyles(compatibility.outcome).dot
-                      }`}
-                  />
-                  {compatibility.outcomeLabel}
-                </span>
+                {(() => {
+                  const statusStyles: Record<
+                    DiagnosticStatus,
+                    { readonly pill: string; readonly dot: string }
+                  > = {
+                    COMPATIBLE: {
+                      pill: "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]",
+                      dot: "bg-[var(--accent)]",
+                    },
+                    NEEDS_QUANTIZATION: {
+                      pill: "border-[#f5b72a]/50 bg-[#f5b72a]/12 text-[#f5b72a]",
+                      dot: "bg-[#f5b72a]",
+                    },
+                    BACKEND_UNSUPPORTED: {
+                      pill: "border-[#f5b72a]/50 bg-[#f5b72a]/12 text-[#f5b72a]",
+                      dot: "bg-[#f5b72a]",
+                    },
+                    SLOW_ON_HARDWARE: {
+                      pill: "border-[#f5b72a]/50 bg-[#f5b72a]/12 text-[#f5b72a]",
+                      dot: "bg-[#f5b72a]",
+                    },
+                    INSUFFICIENT_MEMORY: {
+                      pill: "border-[var(--oom-line)]/55 bg-[var(--oom-soft)] text-[var(--oom-text)]",
+                      dot: "bg-[var(--oom-line)]",
+                    },
+                    INSUFFICIENT_METADATA: {
+                      pill: "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]",
+                      dot: "bg-[var(--text-muted)]",
+                    },
+                  };
+                  const style = statusStyles[compatibility.diagnosticStatus];
+                  return (
+                    <span
+                      className={`font-tech inline-flex items-center gap-2 rounded-xs border px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wider ${style.pill}`}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={`h-1.5 w-1.5 rounded-full ${style.dot}`}
+                      />
+                      {compatibility.outcomeLabel}
+                    </span>
+                  );
+                })()}
 
                 <h3 className="text-2xl font-semibold tracking-tight text-[var(--text-primary)] sm:text-3xl">
                   {compatibility.headline}
@@ -1578,66 +1659,25 @@ export function HardwareSelector({
                   {compatibility.explanation}
                 </p>
 
-                {/* One-Click OOM Recovery Button */}
-                {(() => {
-                  const isOom =
-                    compatibility.outcome === "not-recommended" ||
-                    (compatibility.headroomBytes !== null &&
-                      compatibility.headroomBytes < 0);
-                  if (!isOom || meta.variants.length === 0) return null;
-
-                  const fixedOverhead =
-                    (compatibility.memory.kvCacheBytes ?? 0) +
-                    compatibility.memory.computeBufferBytes +
-                    compatibility.memory.runtimeOverheadBytes;
-
-                  const fittingCandidates = meta.variants
-                    .filter(
-                      (v) =>
-                        v.weightMemoryBytes !== null &&
-                        v.id !== compatibility.selectedVariant?.id &&
-                        v.weightMemoryBytes + fixedOverhead <=
-                          compatibility.memoryBudgetBytes
-                    )
-                    .sort((a, b) => {
-                      const aOff =
-                        a.provenance === "official-checkpoint" ? 1 : 0;
-                      const bOff =
-                        b.provenance === "official-checkpoint" ? 1 : 0;
-                      if (aOff !== bOff) return bOff - aOff;
-                      return (
-                        (b.weightMemoryBytes ?? 0) - (a.weightMemoryBytes ?? 0)
-                      );
-                    });
-
-                  const bestFix = fittingCandidates[0];
-                  if (!bestFix || bestFix.weightMemoryBytes === null) {
-                    return null;
-                  }
-
-                  const freeAfterFix = Math.max(
-                    0,
-                    compatibility.memoryBudgetBytes -
-                      (bestFix.weightMemoryBytes + fixedOverhead)
-                  );
-
+                {/* SSOT Validated Atomic Recovery CTA (Guaranteed to transition directly to COMPATIBLE) */}
+                {compatibility.recommendations.length > 0 && (() => {
+                  const bestFix = compatibility.recommendations[0]!;
                   return (
                     <div className="pt-1">
                       <button
                         type="button"
                         onClick={() => {
-                          setSelectedVariantId(bestFix.id);
-                          handleRunCheck(bestFix.id, undefined, {
+                          setBackend(bestFix.backend);
+                          setSelectedVariantId(bestFix.variantId);
+                          handleRunCheck(bestFix.variantId, undefined, {
+                            backend: bestFix.backend,
                             skipScroll: true,
                           });
                         }}
                         className="inline-flex cursor-pointer items-center gap-2 rounded-sm bg-[var(--accent)] px-4 py-2 text-xs font-semibold tabular-nums text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
                       >
                         <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                        <span>
-                          Switch to {bestFix.label} (fits with{" "}
-                          {formatGiB(freeAfterFix)} free)
-                        </span>
+                        <span>{bestFix.ctaLabel}</span>
                       </button>
                     </div>
                   );
@@ -1745,9 +1785,7 @@ export function HardwareSelector({
                 <div className="flex items-baseline justify-between gap-4 py-2.5">
                   <dt className="inline-flex items-center gap-2 text-[var(--text-secondary)]">
                     <RamModuleIcon className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-                    <span>
-                      Usable {compatibility.memoryKindLabel.toLowerCase()}
-                    </span>
+                    <span>Usable {compatibility.memoryKindLabel}</span>
                   </dt>
                   <dd className="font-tech text-right">
                     <span className="font-medium text-[var(--text-primary)]">
@@ -2243,13 +2281,29 @@ export function HardwareSelector({
             {/* Right Column: Official vs Theoretical Quantization Variants */}
             <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 sm:p-6 lg:col-span-5">
               <div className="flex items-center justify-between gap-2">
-                <h4 className="text-[11px] font-bold uppercase tracking-[0.08em] text-[var(--text-primary)]">
-                  Checkpoints &amp; Formats
-                </h4>
-                <span className="shrink-0 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 py-0.5 text-xs font-semibold tabular-nums text-[var(--text-secondary)]">
+                <div className="flex items-center gap-1.5">
+                  <h4 className="text-[11px] font-bold uppercase tracking-[0.08em] text-[var(--text-primary)]">
+                    Checkpoints &amp; Formats
+                  </h4>
+                  <InfoTooltip label="Checkpoints and formats" align="right">
+                    <p>
+                      <span className="font-bold text-[var(--text-primary)]">
+                        Same AI model, different compression sizes.
+                      </span>{" "}
+                      Picking 8-bit or 4-bit does not change the model&apos;s
+                      knowledge — it compresses the weights (like RAW vs. JPEG)
+                      so it fits in less memory.
+                    </p>
+                  </InfoTooltip>
+                </div>
+                <span className="shrink-0 whitespace-nowrap rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 py-0.5 text-xs font-semibold tabular-nums text-[var(--text-secondary)]">
                   {formatGiB(compatibility.memoryBudgetBytes)} budget
                 </span>
               </div>
+              <p className="mt-1.5 text-xs leading-relaxed text-[var(--text-muted)]">
+                Same model, smaller file sizes — click a format to preview its
+                memory fit.
+              </p>
 
               {meta.variants.length > 0 ? (() => {
                 const fixedOverhead =
@@ -2347,7 +2401,13 @@ export function HardwareSelector({
                         <div className="flex items-start justify-between gap-3">
                           <div className="min-w-0 flex-1">
                             <p className="flex items-center gap-2 break-words [overflow-wrap:anywhere] text-sm font-bold leading-snug text-[var(--text-primary)]">
-                              <span>{variant.label}</span>
+                              <span>
+                                {getVariantDisplayLabel(
+                                  variant,
+                                  compatibility.deviceClass,
+                                  compatibility.backend
+                                )}
+                              </span>
                               {isBestFit && (
                                 <span
                                   title="Best fit with ≥15% headroom"
@@ -2403,6 +2463,67 @@ export function HardwareSelector({
                         : `Show all ${meta.variants.length} checkpoints`}
                     </button>
                   )}
+
+                  {/* Clean Action Footer: Direct download link for the selected format */}
+                  {compatibility.selectedVariant && (() => {
+                    const sel = compatibility.selectedVariant;
+                    const selLabel = getVariantDisplayLabel(
+                      sel,
+                      compatibility.deviceClass,
+                      compatibility.backend
+                    );
+                    const isOfficial = sel.provenance === "official-checkpoint";
+
+                    let formatTag = "GGUF";
+                    if (
+                      compatibility.backend === "mlx" &&
+                      compatibility.deviceClass === "unified_memory"
+                    ) {
+                      formatTag = "MLX";
+                    } else if (
+                      compatibility.deviceClass === "dedicated_gpu" &&
+                      (compatibility.backend === "vllm" ||
+                        compatibility.backend === "sglang")
+                    ) {
+                      formatTag = sel.id === "theoretical-q8" ? "FP8" : "AWQ";
+                    }
+
+                    const encodedRepo = meta.repoId
+                      .split("/")
+                      .map((part) => encodeURIComponent(part))
+                      .join("/");
+                    const downloadHref = isOfficial
+                      ? `https://huggingface.co/${encodedRepo}/tree/main`
+                      : `https://huggingface.co/models?search=${encodeURIComponent(`${meta.modelName} ${formatTag}`)}`;
+
+                    return (
+                      <div className="flex flex-col justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3.5 py-2.5 text-xs sm:flex-row sm:items-center">
+                        <div className="min-w-0">
+                          <p className="font-semibold text-[var(--text-primary)]">
+                            Get {selLabel}
+                          </p>
+                          <p className="text-[11px] text-[var(--text-muted)]">
+                            {isOfficial
+                              ? "Included in this repository"
+                              : `Community ${formatTag} build or Ollama / llama.cpp`}
+                          </p>
+                        </div>
+                        <a
+                          href={downloadHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="font-tech inline-flex w-fit shrink-0 items-center gap-1 rounded-xs border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-text)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--accent-ink)]"
+                        >
+                          <span>
+                            {isOfficial
+                              ? "Open files"
+                              : `Find ${formatTag} on HF`}
+                          </span>
+                          <ArrowUpRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        </a>
+                      </div>
+                    );
+                  })()}
                 </div>
                 );
               })() : (

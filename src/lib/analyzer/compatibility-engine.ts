@@ -26,6 +26,223 @@ import {
 export type ReserveMode = "desktop" | "headless";
 export type KvCachePrecision = "fp16" | "q8" | "q4";
 
+export type DeviceClass =
+  | "cpu_only"
+  | "dedicated_gpu"
+  | "unified_memory"
+  | "mobile_arm";
+
+export type QuantFormat =
+  | "F16"
+  | "BF16"
+  | "Q8_0"
+  | "Q4_K_M"
+  | "FP8"
+  | "AWQ"
+  | "GPTQ"
+  | "NVFP4"
+  | "MLX_8BIT"
+  | "MLX_4BIT";
+
+export type DiagnosticStatus =
+  | "COMPATIBLE"
+  | "NEEDS_QUANTIZATION"
+  | "BACKEND_UNSUPPORTED"
+  | "SLOW_ON_HARDWARE"
+  | "INSUFFICIENT_MEMORY"
+  | "INSUFFICIENT_METADATA";
+
+export interface BackendGuardrailWarning {
+  readonly message: string;
+  readonly recommendedBackend: InferenceBackendId;
+}
+
+export interface DeviceCapabilityEntry {
+  readonly defaultBackend: InferenceBackendId;
+  readonly optimalBackends: readonly InferenceBackendId[];
+  readonly nonOptimalBackends: Partial<Record<InferenceBackendId, string>>;
+  readonly supportedQuantFormats: Partial<
+    Record<InferenceBackendId, readonly QuantFormat[]>
+  >;
+  readonly upgradeAdvice: string;
+}
+
+/**
+ * Single Source of Truth (SSOT) Capability Matrix mapping DeviceClass -> Backends -> QuantFormats.
+ * Hard rule: GPU-only formats (FP8, AWQ, GPTQ, NVFP4) are strictly excluded from `cpu_only` and `mobile_arm`.
+ */
+export const CAPABILITY_MATRIX: Readonly<
+  Record<DeviceClass, DeviceCapabilityEntry>
+> = {
+  cpu_only: {
+    defaultBackend: "llama.cpp",
+    optimalBackends: ["llama.cpp", "ollama"],
+    nonOptimalBackends: {
+      transformers:
+        "PyTorch transformers loads full-precision weights and runs poorly on CPU. Switch to llama.cpp for quantized CPU inference.",
+    },
+    supportedQuantFormats: {
+      "llama.cpp": ["Q8_0", "Q4_K_M", "F16"],
+      ollama: ["Q8_0", "Q4_K_M", "F16"],
+      transformers: ["F16", "BF16"],
+    },
+    upgradeAdvice:
+      "Consider a smaller model, a quantized checkpoint, or more System RAM.",
+  },
+  unified_memory: {
+    defaultBackend: "mlx",
+    optimalBackends: ["mlx", "llama.cpp", "ollama"],
+    nonOptimalBackends: {
+      transformers:
+        "PyTorch transformers loads full-precision weights without Metal/GGUF quantization. Use MLX or llama.cpp for faster local inference.",
+    },
+    supportedQuantFormats: {
+      mlx: ["MLX_8BIT", "MLX_4BIT", "BF16", "F16"],
+      "llama.cpp": ["Q8_0", "Q4_K_M", "F16"],
+      ollama: ["Q8_0", "Q4_K_M", "F16"],
+      transformers: ["BF16", "F16"],
+    },
+    upgradeAdvice:
+      "Consider a smaller model, a quantized checkpoint, or more System RAM.",
+  },
+  dedicated_gpu: {
+    defaultBackend: "vllm",
+    optimalBackends: ["vllm", "sglang", "tensorrt-llm", "llama.cpp", "ollama"],
+    nonOptimalBackends: {},
+    supportedQuantFormats: {
+      vllm: ["BF16", "F16", "FP8", "AWQ", "GPTQ", "NVFP4"],
+      sglang: ["BF16", "F16", "FP8", "AWQ", "GPTQ", "NVFP4"],
+      "tensorrt-llm": ["BF16", "F16", "FP8", "NVFP4"],
+      "llama.cpp": ["Q8_0", "Q4_K_M", "F16"],
+      ollama: ["Q8_0", "Q4_K_M", "F16"],
+      transformers: ["BF16", "F16", "AWQ", "GPTQ"],
+    },
+    upgradeAdvice:
+      "Consider a smaller model, a quantized checkpoint, or a larger GPU (more VRAM).",
+  },
+  mobile_arm: {
+    defaultBackend: "llama.cpp",
+    optimalBackends: ["llama.cpp", "mlx"],
+    nonOptimalBackends: {},
+    supportedQuantFormats: {
+      "llama.cpp": ["Q4_K_M", "Q8_0"],
+      mlx: ["MLX_4BIT", "MLX_8BIT"],
+    },
+    upgradeAdvice:
+      "Consider a smaller model, a quantized checkpoint, or more System RAM.",
+  },
+};
+
+export function resolveDeviceClass(
+  platformId: HardwareTierId,
+  preset?: Pick<RealDevicePreset, "id" | "memoryKind"> | null
+): DeviceClass {
+  if (preset?.id === "apple-iphone-pro") return "mobile_arm";
+  if (platformId === "apple-silicon" || preset?.memoryKind === "Unified Memory") {
+    return "unified_memory";
+  }
+  if (platformId === "standard-pc") return "cpu_only";
+  return "dedicated_gpu";
+}
+
+/**
+ * Returns a proactive inline runtime warning when a user manually selects a non-optimal
+ * backend for their DeviceClass (e.g. `transformers` on `cpu_only` for an LLM).
+ */
+export function getBackendGuardrailWarning(
+  deviceClass: DeviceClass,
+  backend: InferenceBackendId,
+  compatibleBackends: readonly InferenceBackendId[],
+  workloadFamily: WorkloadFamily = "llm"
+): BackendGuardrailWarning | null {
+  if (workloadFamily !== "llm") return null;
+  const entry = CAPABILITY_MATRIX[deviceClass];
+  const message = entry.nonOptimalBackends[backend];
+  if (!message) return null;
+
+  const recommended =
+    entry.optimalBackends.find((b) => compatibleBackends.includes(b)) ?? null;
+  if (!recommended || recommended === backend) return null;
+
+  return {
+    message,
+    recommendedBackend: recommended,
+  };
+}
+
+/**
+ * Dynamically derives a hardware-and-backend-accurate quantization label from CAPABILITY_MATRIX.
+ * Guarantees GPU-only formats (FP8, AWQ, GPTQ) NEVER leak onto `cpu_only` or `mobile_arm` targets.
+ */
+export function getVariantDisplayLabel(
+  variant: Pick<QuantizationVariant, "id" | "label" | "precisionFormat">,
+  deviceClass: DeviceClass,
+  backend: InferenceBackendId
+): string {
+  const supported =
+    CAPABILITY_MATRIX[deviceClass].supportedQuantFormats[backend] ?? [];
+
+  if (variant.id === "theoretical-q8") {
+    if (deviceClass === "cpu_only" || deviceClass === "mobile_arm") {
+      return "8-bit (Q8_0)";
+    }
+    if (supported.includes("MLX_8BIT")) return "8-bit (MLX)";
+    if (supported.includes("FP8") && !supported.includes("Q8_0")) {
+      return "8-bit (FP8)";
+    }
+    if (supported.includes("Q8_0")) return "8-bit (Q8_0)";
+    return "8-bit Quantized";
+  }
+
+  if (variant.id === "theoretical-q4") {
+    if (deviceClass === "cpu_only" || deviceClass === "mobile_arm") {
+      return "4-bit (Q4_K_M)";
+    }
+    if (supported.includes("MLX_4BIT")) return "4-bit (MLX)";
+    if (supported.includes("AWQ") && !supported.includes("Q4_K_M")) {
+      return "4-bit (AWQ / GPTQ)";
+    }
+    if (supported.includes("Q4_K_M")) return "4-bit (Q4_K_M)";
+    return "4-bit Quantized";
+  }
+
+  return variant.label;
+}
+
+/**
+ * Sanitizes hardware detection banner tokens so missing/empty/dash fields never produce
+ * stray commas or punctuation like `Detected: Mali-G68, —`.
+ */
+export function formatDetectionBanner(
+  tokens: readonly (string | null | undefined)[],
+  suffix?: string
+): string | null {
+  const cleanTokens = tokens
+    .map((t) => (typeof t === "string" ? t.trim() : ""))
+    .filter((t) => t.length > 0 && t !== "—" && t !== "-" && t.toLowerCase() !== "unknown");
+
+  if (cleanTokens.length === 0) return null;
+  const joined = cleanTokens.join(", ");
+  const cleanSuffix = suffix?.trim();
+  return cleanSuffix ? `Detected: ${joined} — ${cleanSuffix}` : `Detected: ${joined}`;
+}
+
+export interface AtomicRecommendation {
+  readonly backend: InferenceBackendId;
+  readonly variantId: string;
+  readonly quantLabel: string;
+  readonly headroomBytes: number;
+  readonly ctaLabel: string;
+  readonly switchesBackend: boolean;
+}
+
+export interface DiagnosticState {
+  readonly meta: VerifiedModelMetadata;
+  readonly workloadFamily: WorkloadFamily;
+  readonly input: HardwareCheckInput;
+  readonly gated?: boolean;
+}
+
 export interface HardwareCheckInput {
   readonly platformId: HardwareTierId;
   readonly devicePresetId: string;
@@ -100,6 +317,14 @@ export interface BandwidthThroughputEstimate {
 export interface CompatibilityReport {
   readonly outcome: CompatibilityOutcome;
   readonly outcomeLabel: string;
+  /** Structured SSOT diagnostic status enum (replaces generic NOT RECOMMENDED). */
+  readonly diagnosticStatus: DiagnosticStatus;
+  /** Classified hardware target for dynamic copy & capability rules. */
+  readonly deviceClass: DeviceClass;
+  /** Validated atomic recommendations guaranteed to transition directly to COMPATIBLE. */
+  readonly recommendations: readonly AtomicRecommendation[];
+  /** Proactive runtime warning when current backend is non-optimal for deviceClass. */
+  readonly backendGuardrail: BackendGuardrailWarning | null;
   readonly headline: string;
   readonly explanation: string;
   readonly deviceName: string;
@@ -542,7 +767,7 @@ export function extractVerifiedModelMetadata(
     const q8Meta = Math.round(totalParameters * 0.0625);
     variants.push({
       id: "theoretical-q8",
-      label: "8-bit Quantized (Q8_0 / FP8)",
+      label: "8-bit Quantized (Q8_0)",
       precisionFormat: "8-bit",
       provenance: "theoretical-estimate",
       provenanceLabel: "Theoretical estimate (not published in this repo)",
@@ -559,7 +784,7 @@ export function extractVerifiedModelMetadata(
     const q4Meta = Math.round(totalParameters * 0.0625);
     variants.push({
       id: "theoretical-q4",
-      label: "4-bit Quantized (Q4_K_M / AWQ)",
+      label: "4-bit Quantized (Q4_K_M)",
       precisionFormat: "4-bit",
       provenance: "theoretical-estimate",
       provenanceLabel: "Theoretical estimate (not published in this repo)",
@@ -962,14 +1187,15 @@ export function normalizeHardwareInputForModel(
 }
 
 /**
- * Full, transparent, byte-exact compatibility engine producing 3 clear outcomes
- * (`compatible`, `limited`, `not-recommended`, or `insufficient-metadata`) with zero fabricated tok/s.
+ * Full, transparent, byte-exact SSOT compatibility engine producing structured
+ * `DiagnosticStatus` verdicts + validated atomic `{ backend, variantId }` recommendations.
  */
 export function evaluateHardwareCompatibility(
   meta: VerifiedModelMetadata,
   workloadFamily: WorkloadFamily,
   input: HardwareCheckInput,
-  gated: boolean = false
+  gated: boolean = false,
+  _skipRecommendations: boolean = false
 ): CompatibilityReport {
   const preset: RealDevicePreset = findDevicePreset(input.devicePresetId) ?? {
     id: input.devicePresetId,
@@ -993,9 +1219,16 @@ export function evaluateHardwareCompatibility(
     supportsMultiGpu: input.platformId !== "standard-pc" && input.platformId !== "apple-silicon",
   };
 
+  const deviceClass = resolveDeviceClass(input.platformId, preset);
   const resolvedBackends = resolveCompatibleBackends(meta, workloadFamily, preset);
   const backend: InferenceBackendId =
     input.backend ?? resolvedBackends.defaultBackend;
+  const backendGuardrail = getBackendGuardrailWarning(
+    deviceClass,
+    backend,
+    resolvedBackends.compatible,
+    workloadFamily
+  );
   const gpuCount =
     preset.supportsMultiGpu && input.gpuCount && input.gpuCount > 1
       ? input.gpuCount
@@ -1088,6 +1321,10 @@ export function evaluateHardwareCompatibility(
     return {
       outcome: "insufficient-metadata",
       outcomeLabel: "Insufficient Metadata",
+      diagnosticStatus: "INSUFFICIENT_METADATA",
+      deviceClass,
+      recommendations: [],
+      backendGuardrail,
       headline: "Cannot verify compatibility: weight size unavailable",
       explanation:
         "This repository does not publish verifiable weight file sizes or parameter counts. We do not guess compatibility without primary model metadata.",
@@ -1149,6 +1386,11 @@ export function evaluateHardwareCompatibility(
   let backendNote: string | null = null;
   let requiresSoftwareDequant = false;
 
+  const selectedVariantLabel = getVariantDisplayLabel(
+    selectedVariant,
+    deviceClass,
+    backend
+  );
   if (selectedVariant.requiresNvfp4OrDequant) {
     if (backend === "llama.cpp" || backend === "mlx") {
       backendSupported = false;
@@ -1158,7 +1400,7 @@ export function evaluateHardwareCompatibility(
       backendNote = `${preset.name} does not have native Blackwell NVFP4 tensor cores; ${backend} requires software dequantization or an alternative quantized release.`;
     }
   } else if (!backendSupported) {
-    backendNote = `${backend} does not directly support the selected "${selectedVariant.label}" format.`;
+    backendNote = `${backend} does not directly support the selected "${selectedVariantLabel}" format.`;
   }
 
   // Exact byte components
@@ -1296,64 +1538,181 @@ export function evaluateHardwareCompatibility(
     }
   }
 
-  // Determine 3-Outcome Verdict + 4 Operational Capability Flags
-  let outcome: CompatibilityOutcome;
-  let outcomeLabel: string;
-  let headline: string;
-  let explanation: string;
-
+  // Determine Structured DiagnosticStatus + Validated Atomic Recommendations
   const canDownload = true; // Public or authenticated download always possible
   const canLoad = fitsPrimaryAtRequestedCtx || fitsOnlyWithReducedContext || canCpuOffload;
   const canRunInference = backendSupported && canLoad;
   const canRunAtRequestedContext =
     backendSupported && (fitsPrimaryAtRequestedCtx || canCpuOffload);
 
+  const isAlreadyCompatible =
+    canLoad && backendSupported && fitsPrimaryAtRequestedCtx && !requiresSoftwareDequant;
+
+  // Generate & simulate atomic `{ backend, variantId }` recommendations whenever not COMPATIBLE.
+  // INVARIANT: A candidate CTA is returned ONLY if simulating `{ ...input, backend, variantId }`
+  // produces `diagnosticStatus === "COMPATIBLE"`. Self-contradicting CTAs are impossible.
+  const recommendations: AtomicRecommendation[] = [];
+  if (!_skipRecommendations && !isAlreadyCompatible && meta.variants.length > 0) {
+    const capEntry = CAPABILITY_MATRIX[deviceClass];
+    const candidateBackends: InferenceBackendId[] = [];
+    const pushUniqueBackend = (b: InferenceBackendId) => {
+      if (resolvedBackends.compatible.includes(b) && !candidateBackends.includes(b)) {
+        candidateBackends.push(b);
+      }
+    };
+    // Prefer optimal device backends first (e.g. llama.cpp on cpu_only), then current backend
+    for (const opt of capEntry.optimalBackends) pushUniqueBackend(opt);
+    pushUniqueBackend(backend);
+    for (const c of resolvedBackends.compatible) pushUniqueBackend(c);
+
+    const validated: Array<{
+      readonly rec: AtomicRecommendation;
+      readonly priority: number;
+      readonly isOfficial: number;
+      readonly weightBytes: number;
+    }> = [];
+
+    const seenVariants = new Set<string>();
+
+    for (const candBackend of candidateBackends) {
+      for (const candVariant of meta.variants) {
+        if (candVariant.weightMemoryBytes === null) continue;
+        if (candBackend === backend && candVariant.id === selectedVariant.id) {
+          continue;
+        }
+        if (!candVariant.supportedBackends.includes(candBackend)) continue;
+
+        const simulated = evaluateHardwareCompatibility(
+          meta,
+          workloadFamily,
+          {
+            ...input,
+            backend: candBackend,
+            variantId: candVariant.id,
+          },
+          gated,
+          true
+        );
+
+        // HARD INVARIANT: Discard any candidate that does not land cleanly on COMPATIBLE
+        if (
+          simulated.diagnosticStatus !== "COMPATIBLE" ||
+          simulated.headroomBytes === null ||
+          simulated.headroomBytes < 0
+        ) {
+          continue;
+        }
+
+        const dedupKey = `${candVariant.id}`;
+        if (seenVariants.has(dedupKey)) continue;
+        seenVariants.add(dedupKey);
+
+        const quantLabel = getVariantDisplayLabel(
+          candVariant,
+          deviceClass,
+          candBackend
+        );
+        const switchesBackend = candBackend !== backend;
+        const ctaLabel = switchesBackend
+          ? `Switch to ${candBackend} + ${quantLabel} (fits with ${formatGiB(simulated.headroomBytes)} free)`
+          : `Switch to ${quantLabel} (fits with ${formatGiB(simulated.headroomBytes)} free)`;
+
+        const isOptimalBackend = capEntry.optimalBackends.includes(candBackend);
+        const priority =
+          (candBackend === backend && isOptimalBackend ? 3 : 0) +
+          (candBackend === capEntry.defaultBackend ? 2 : 0) +
+          (isOptimalBackend ? 1 : 0);
+
+        validated.push({
+          rec: {
+            backend: candBackend,
+            variantId: candVariant.id,
+            quantLabel,
+            headroomBytes: simulated.headroomBytes,
+            ctaLabel,
+            switchesBackend,
+          },
+          priority,
+          isOfficial: candVariant.provenance === "official-checkpoint" ? 1 : 0,
+          weightBytes: candVariant.weightMemoryBytes,
+        });
+      }
+    }
+
+    validated.sort(
+      (a, b) =>
+        b.priority - a.priority ||
+        b.isOfficial - a.isOfficial ||
+        b.weightBytes - a.weightBytes
+    );
+
+    for (const entry of validated.slice(0, 3)) {
+      recommendations.push(entry.rec);
+    }
+  }
+
+  const upgradeAdvice = CAPABILITY_MATRIX[deviceClass].upgradeAdvice;
+  const memoryKindDisplay = preset.memoryKind; // Standardized: "System RAM" | "Unified Memory" | "GPU VRAM"
+
+  let outcome: CompatibilityOutcome;
+  let outcomeLabel: string;
+  let diagnosticStatus: DiagnosticStatus;
+  let headline: string;
+  let explanation: string;
+
   if (!canLoad) {
     outcome = "not-recommended";
-    outcomeLabel = "Not Recommended";
     const shortage = totalInferenceBytes - budget.budgetBytes;
-    headline = `Exceeds available ${preset.memoryKind} by ${formatGiB(shortage)}`;
-    explanation = `Estimated inference memory (${formatGiB(totalInferenceBytes)}) exceeds your ${formatGiB(budget.budgetBytes)} ${preset.memoryKind.toLowerCase()} budget.${!backendSupported && backendNote ? ` In addition, ${backendNote}` : ""
-      }${selectedVariant.provenance === "official-checkpoint"
-        ? " Consider a smaller model, a converted quantized checkpoint, or a larger GPU."
-        : ""
-      }`;
+    if (recommendations.length > 0) {
+      diagnosticStatus = "NEEDS_QUANTIZATION";
+      outcomeLabel = "Needs Quantization";
+      headline = `Exceeds available ${memoryKindDisplay} by ${formatGiB(shortage)}`;
+      explanation = `Estimated inference memory (${formatGiB(totalInferenceBytes)}) exceeds your ${formatGiB(budget.budgetBytes)} ${memoryKindDisplay} budget.${!backendSupported && backendNote ? ` In addition, ${backendNote}` : ""} ${upgradeAdvice}`;
+    } else {
+      diagnosticStatus = "INSUFFICIENT_MEMORY";
+      outcomeLabel = "Insufficient Memory";
+      headline = `Exceeds available ${memoryKindDisplay} by ${formatGiB(shortage)}`;
+      explanation = `Estimated inference memory (${formatGiB(totalInferenceBytes)}) exceeds your ${formatGiB(budget.budgetBytes)} ${memoryKindDisplay} budget even at the lowest supported quantization.${!backendSupported && backendNote ? ` In addition, ${backendNote}` : ""} ${upgradeAdvice}`;
+    }
   } else if (!backendSupported) {
     outcome = "not-recommended";
-    outcomeLabel = "Not Recommended";
+    diagnosticStatus = "BACKEND_UNSUPPORTED";
+    outcomeLabel = "Backend Unsupported";
     headline = `Selected backend (${backend}) does not support this format`;
     explanation =
       backendNote ??
       `Switch to a supported inference backend (${selectedVariant.supportedBackends.join(", ")}) or use a converted checkpoint.`;
   } else if (fitsPrimaryAtRequestedCtx && !requiresSoftwareDequant) {
     outcome = "compatible";
+    diagnosticStatus = "COMPATIBLE";
     outcomeLabel = "Compatible";
     headline = `Compatible with ${gpuCount > 1 ? `${gpuCount}× ` : ""}${preset.name}`;
-    explanation = `Estimated inference memory (${formatGiB(totalInferenceBytes)}) fits within your ${formatGiB(budget.budgetBytes)} ${preset.memoryKind.toLowerCase()} budget with ${formatGiB(budget.budgetBytes - totalInferenceBytes)} remaining.`;
+    explanation = `Estimated inference memory (${formatGiB(totalInferenceBytes)}) fits within your ${formatGiB(budget.budgetBytes)} ${memoryKindDisplay} budget with ${formatGiB(budget.budgetBytes - totalInferenceBytes)} remaining.`;
   } else if (fitsPrimaryAtRequestedCtx && requiresSoftwareDequant) {
     outcome = "limited";
-    outcomeLabel = "Limited Performance";
+    diagnosticStatus = "SLOW_ON_HARDWARE";
+    outcomeLabel = "Slow on Hardware";
     headline = `Fits in memory, but ${preset.name} lacks native NVFP4 hardware`;
     explanation = `${backendNote ?? ""} Estimated memory (${formatGiB(totalInferenceBytes)}) fits within ${formatGiB(budget.budgetBytes)}, but running without native FP4 tensor cores reduces throughput.`;
   } else if (fitsOnlyWithReducedContext) {
     outcome = "limited";
+    diagnosticStatus = "SLOW_ON_HARDWARE";
     outcomeLabel = "Limited Performance";
     headline = `Fits only with reduced context length`;
-    explanation = `At ${contextTokens.toLocaleString()} tokens, total memory (${formatGiB(totalInferenceBytes)}) exceeds your ${formatGiB(budget.budgetBytes)} budget. Reducing context to ~${(maxSafeContextTokens ?? 1024).toLocaleString()} tokens allows it to fit.`;
+    explanation = `At ${contextTokens.toLocaleString()} tokens, total memory (${formatGiB(totalInferenceBytes)}) exceeds your ${formatGiB(budget.budgetBytes)} ${memoryKindDisplay} budget. Reducing context to ~${(maxSafeContextTokens ?? 1024).toLocaleString()} tokens allows it to fit.`;
   } else if (canCpuOffload && gpuResidentBytes !== null && cpuResidentBytes !== null) {
     outcome = "limited";
-    outcomeLabel = "Limited Performance";
+    diagnosticStatus = "SLOW_ON_HARDWARE";
+    outcomeLabel = "Slow on Hardware";
     headline = `Requires CPU + GPU offloading`;
     explanation = `Total inference memory (${formatGiB(totalInferenceBytes)}) exceeds ${formatGiB(budget.budgetBytes)} GPU VRAM. Splitting ~${formatGiB(gpuResidentBytes)} on GPU and ~${formatGiB(cpuResidentBytes)} in System RAM allows execution at reduced speed.`;
   } else {
     outcome = "not-recommended";
-    outcomeLabel = "Not Recommended";
+    diagnosticStatus = "INSUFFICIENT_MEMORY";
+    outcomeLabel = "Insufficient Memory";
     const shortage = totalInferenceBytes - budget.budgetBytes;
-    headline = `Exceeds available ${preset.memoryKind} by ${formatGiB(shortage)}`;
-    explanation = `Estimated inference memory (${formatGiB(totalInferenceBytes)}) exceeds your ${formatGiB(budget.budgetBytes)} ${preset.memoryKind.toLowerCase()} budget.${selectedVariant.provenance === "official-checkpoint"
-      ? " Consider a smaller model, a converted quantized checkpoint, or a larger GPU."
-      : ""
-      }`;
+    headline = `Exceeds available ${memoryKindDisplay} by ${formatGiB(shortage)}`;
+    explanation = `Estimated inference memory (${formatGiB(totalInferenceBytes)}) exceeds your ${formatGiB(budget.budgetBytes)} ${memoryKindDisplay} budget. ${upgradeAdvice}`;
   }
 
   if (selectedVariant.provenance === "theoretical-estimate") {
@@ -1410,6 +1769,10 @@ export function evaluateHardwareCompatibility(
   return {
     outcome,
     outcomeLabel,
+    diagnosticStatus,
+    deviceClass,
+    recommendations,
+    backendGuardrail,
     headline,
     explanation,
     deviceName: gpuCount > 1 ? `${gpuCount}× ${preset.name}` : preset.name,
@@ -1467,4 +1830,16 @@ export function evaluateHardwareCompatibility(
     assumptions,
     missingInformation,
   };
+}
+
+/**
+ * Unified SSOT entry point for evaluating any DiagnosticState into a structured CompatibilityReport.
+ */
+export function evaluateState(state: DiagnosticState): CompatibilityReport {
+  return evaluateHardwareCompatibility(
+    state.meta,
+    state.workloadFamily,
+    state.input,
+    state.gated ?? false
+  );
 }

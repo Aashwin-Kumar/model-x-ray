@@ -9,6 +9,14 @@ export interface DetectedLocalHardwareHint {
   readonly suggestedPresetId: string;
   readonly approximateRamGb: number | null;
   readonly memoryMasked: boolean;
+  readonly isMobileDevice: boolean;
+}
+
+export function isMobileGpuOrUa(rawRenderer: string, ua: string): boolean {
+  const combined = `${rawRenderer} ${ua}`;
+  return /\b(mali|adreno|powervr|immortalis|xclipse|apple mobile|iphone|ipad|android|mobile)\b/i.test(
+    combined
+  );
 }
 
 function classifyRendererString(
@@ -17,6 +25,7 @@ function classifyRendererString(
   approxRam: number | null
 ): DetectedLocalHardwareHint | null {
   const lower = `${rawRenderer} ${ua}`.toLowerCase();
+  const isMobile = isMobileGpuOrUa(rawRenderer, ua);
 
   // Clean ANGLE wrapper noise e.g. "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Direct3D11...)"
   const cleanLabel = rawRenderer
@@ -33,6 +42,20 @@ function classifyRendererString(
       suggestedPresetId: "apple-iphone-pro",
       approximateRamGb: 8,
       memoryMasked: true,
+      isMobileDevice: true,
+    };
+  }
+
+  // 1b. Mobile Android / ARM GPUs (Mali, Adreno, PowerVR, Immortalis, Xclipse)
+  if (/\b(mali|adreno|powervr|immortalis|xclipse)\b/i.test(lower) || /android/i.test(ua)) {
+    return {
+      architectureLabel: cleanLabel || "Mobile ARM GPU",
+      rendererSummary: cleanLabel || "Mobile ARM GPU",
+      platformId: "standard-pc",
+      suggestedPresetId: "cpu-snapdragon-arm",
+      approximateRamGb: approxRam,
+      memoryMasked: true,
+      isMobileDevice: true,
     };
   }
 
@@ -56,6 +79,7 @@ function classifyRendererString(
       suggestedPresetId: presetId,
       approximateRamGb: approxRam,
       memoryMasked: true,
+      isMobileDevice: isMobile,
     };
   }
 
@@ -77,6 +101,7 @@ function classifyRendererString(
       suggestedPresetId: presetId,
       approximateRamGb: approxRam,
       memoryMasked: true,
+      isMobileDevice: false,
     };
   }
 
@@ -89,6 +114,7 @@ function classifyRendererString(
       suggestedPresetId: "apu-amd-strix-halo",
       approximateRamGb: approxRam,
       memoryMasked: true,
+      isMobileDevice: false,
     };
   }
 
@@ -114,6 +140,7 @@ function classifyRendererString(
       suggestedPresetId: presetId,
       approximateRamGb: approxRam,
       memoryMasked: true,
+      isMobileDevice: false,
     };
   }
 
@@ -134,6 +161,7 @@ function classifyRendererString(
       suggestedPresetId: presetId,
       approximateRamGb: approxRam,
       memoryMasked: true,
+      isMobileDevice: false,
     };
   }
 
@@ -158,6 +186,7 @@ function classifyRendererString(
           : "cpu-intel-core",
       approximateRamGb: approxRam,
       memoryMasked: true,
+      isMobileDevice: isMobile,
     };
   }
 

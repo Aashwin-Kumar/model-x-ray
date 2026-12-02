@@ -267,30 +267,37 @@ export function XRayMemoryBar({
       {/* Compact Inline Swatch Legend with Bidirectional Cross-Highlighting */}
       <div
         onMouseLeave={() => setHoveredSegment(null)}
-        className="font-tech tabular-nums flex flex-wrap items-center gap-x-3 gap-y-1.5 pt-0.5 text-[11px] leading-snug text-[var(--text-secondary)]"
+        className="font-tech tabular-nums flex flex-wrap items-center gap-x-3 gap-y-2 pt-0.5 text-[11px] leading-snug text-[var(--text-secondary)]"
       >
         {safeOs > 0 && (
-          <span
+          <div
             onMouseEnter={() => setHoveredSegment("os")}
-            className={`inline-flex cursor-default items-center gap-1.5 ${legendStateClass("os")}`}
+            className={`flex min-w-0 cursor-default ${
+              onToggleReserveMode && reserveMode
+                ? "w-full flex-col items-start gap-2 sm:w-auto sm:flex-row sm:items-center sm:gap-2"
+                : "inline-flex items-center gap-1.5"
+            } ${legendStateClass("os")}`}
           >
-            <span className="mxr-os-hatch inline-block h-2.5 w-2.5 shrink-0 border border-[var(--border-hover)]" />
-            <span>
-              {osLabel}{" "}
-              <span className="text-[var(--text-primary)]">
-                {fmt(safeOs)} {unit}
+            <span className="inline-flex min-w-0 items-center gap-1.5">
+              <span className="mxr-os-hatch inline-block h-2.5 w-2.5 shrink-0 border border-[var(--border-hover)]" />
+              <span className="min-w-0">
+                <span className="sm:hidden">OS reserve:</span>
+                <span className="hidden sm:inline">{osLabel}</span>{" "}
+                <span className="whitespace-nowrap text-[var(--text-primary)]">
+                  {fmt(safeOs)} {unit}
+                </span>
               </span>
             </span>
             {onToggleReserveMode && reserveMode && (
               <span
                 role="group"
                 aria-label="OS reserve profile"
-                className="ml-1 inline-flex items-center overflow-hidden rounded-xs border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[10px]"
+                className="inline-flex shrink-0 items-center overflow-hidden rounded-xs border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[10px]"
               >
                 <button
                   type="button"
                   onClick={() => onToggleReserveMode("desktop")}
-                  className={`cursor-pointer px-1.5 py-0.5 font-semibold transition-colors ${
+                  className={`cursor-pointer whitespace-nowrap px-2 py-0.5 font-semibold transition-colors ${
                     reserveMode === "desktop"
                       ? "bg-[var(--accent-soft)] text-[var(--accent-text)]"
                       : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -301,7 +308,7 @@ export function XRayMemoryBar({
                 <button
                   type="button"
                   onClick={() => onToggleReserveMode("headless")}
-                  className={`cursor-pointer border-l border-[var(--border-subtle)] px-1.5 py-0.5 font-semibold transition-colors ${
+                  className={`cursor-pointer whitespace-nowrap border-l border-[var(--border-subtle)] px-2 py-0.5 font-semibold transition-colors ${
                     reserveMode === "headless"
                       ? "bg-[var(--accent-soft)] text-[var(--accent-text)]"
                       : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -311,7 +318,7 @@ export function XRayMemoryBar({
                 </button>
               </span>
             )}
-          </span>
+          </div>
         )}
 
         <span
@@ -321,7 +328,7 @@ export function XRayMemoryBar({
           <span className="inline-block h-2.5 w-2.5 shrink-0 bg-[var(--accent)]" />
           <span>
             Weights{" "}
-            <span className="font-medium text-[var(--text-primary)]">
+            <span className="whitespace-nowrap font-medium text-[var(--text-primary)]">
               {fmt(safeWeights)} {unit}
             </span>
           </span>
@@ -335,7 +342,7 @@ export function XRayMemoryBar({
             <span className="inline-block h-2.5 w-2.5 shrink-0 bg-[var(--kv-segment)]" />
             <span>
               {kvLabel}{" "}
-              <span className="text-[var(--text-primary)]">
+              <span className="whitespace-nowrap text-[var(--text-primary)]">
                 {fmt(safeKv)} {unit}
               </span>
             </span>
@@ -350,7 +357,7 @@ export function XRayMemoryBar({
             <span className="inline-block h-2.5 w-2.5 shrink-0 bg-[var(--buf-segment)]" />
             <span>
               Buffers{" "}
-              <span className="text-[var(--text-primary)]">
+              <span className="whitespace-nowrap text-[var(--text-primary)]">
                 {fmt(safeBuf)} {unit}
               </span>
             </span>
@@ -363,7 +370,7 @@ export function XRayMemoryBar({
             className={`inline-flex cursor-default items-center gap-1.5 text-[var(--oom-text)] ${legendStateClass("overflow")}`}
           >
             <span className="mxr-overflow-stripes inline-block h-2.5 w-2.5 shrink-0 border border-[var(--oom-line)]" />
-            <span className="font-semibold">
+            <span className="whitespace-nowrap font-semibold">
               +{fmt(overflowAmount)} {unit} over {fmt(safeInstalled)} {unit} cap
             </span>
           </span>
@@ -373,7 +380,7 @@ export function XRayMemoryBar({
             className={`inline-flex cursor-default items-center gap-1.5 text-[var(--text-muted)] ${legendStateClass("free")}`}
           >
             <span className="inline-block h-2.5 w-2.5 shrink-0 border border-[var(--border-subtle)] bg-[var(--bg-canvas)]" />
-            <span>
+            <span className="whitespace-nowrap">
               {fmt(freeHeadroom)} {unit} free
             </span>
           </span>
