@@ -501,4 +501,54 @@ describe("compatibility-engine (15 required engineering scenarios)", () => {
       macUnlocked.installedMemoryBytes
     );
   });
+
+  it("Batch 3: Headless reserve mode lowers OS reserve and increases usable budget", () => {
+    const meta = extractVerifiedModelMetadata(
+      MISTRAL_7B_META.id,
+      MISTRAL_7B_META,
+      MISTRAL_7B_CONFIG
+    );
+    const desktop = evaluateHardwareCompatibility(meta, "llm", {
+      platformId: "standard-pc",
+      devicePresetId: "cpu-intel-core",
+      installedMemoryGiB: 16,
+      backend: "llama.cpp",
+      reserveMode: "desktop",
+    });
+    const headless = evaluateHardwareCompatibility(meta, "llm", {
+      platformId: "standard-pc",
+      devicePresetId: "cpu-intel-core",
+      installedMemoryGiB: 16,
+      backend: "llama.cpp",
+      reserveMode: "headless",
+    });
+
+    expect(desktop.reserveMode).toBe("desktop");
+    expect(headless.reserveMode).toBe("headless");
+    expect(headless.osReservedBytes).toBeLessThan(desktop.osReservedBytes);
+    expect(headless.memoryBudgetBytes).toBeGreaterThan(desktop.memoryBudgetBytes);
+    expect(headless.osReservedBytes + headless.memoryBudgetBytes).toBe(
+      headless.installedMemoryBytes
+    );
+  });
+
+  it("Batch 3: Bandwidth-bound decode estimate includes transparent formula math", () => {
+    const meta = extractVerifiedModelMetadata(
+      MISTRAL_7B_META.id,
+      MISTRAL_7B_META,
+      MISTRAL_7B_CONFIG
+    );
+    const res = evaluateHardwareCompatibility(meta, "llm", {
+      platformId: "gaming-gpu",
+      devicePresetId: "gpu-rtx-4090-24",
+      installedMemoryGiB: 24,
+      backend: "vllm",
+    });
+
+    expect(res.bandwidthEstimate).not.toBeNull();
+    expect(res.bandwidthEstimate!.estimatedTokPerSec).toBeGreaterThan(0);
+    expect(res.bandwidthEstimate!.formulaText).toContain("GB/s");
+    expect(res.bandwidthEstimate!.formulaText).toContain("GiB active weights");
+    expect(res.bandwidthEstimate!.formulaText).toContain("tok/s");
+  });
 });

@@ -17,10 +17,14 @@ import type {
 import {
   BYTES_PER_GIB,
   BYTES_PER_MIB,
+  bytesToGiB,
   formatGBDecimal,
   formatGiB,
   gibToBytes,
 } from "./units";
+
+export type ReserveMode = "desktop" | "headless";
+export type KvCachePrecision = "fp16" | "q8" | "q4";
 
 export interface HardwareCheckInput {
   readonly platformId: HardwareTierId;
@@ -34,6 +38,8 @@ export interface HardwareCheckInput {
   readonly gpuCount?: number;
   /** Target inference context length in tokens (e.g. 4096, 8192, 16384, 32768). */
   readonly contextTokens?: number;
+  /** KV-cache quantization precision: fp16 (2B), q8 (1B), or q4 (0.5B). Defaults to fp16. */
+  readonly kvPrecision?: KvCachePrecision;
   /** Target inference batch size (default 1). */
   readonly batchSize?: number;
   /** Selected inference backend (defaults to device's primary backend). */
@@ -42,6 +48,8 @@ export interface HardwareCheckInput {
   readonly variantId?: string;
   /** Power-user override for macOS Metal / Unified APU wired memory limit (~88-90% ceiling). */
   readonly unlockWiredLimit?: boolean;
+  /** OS/driver reserve assumption: desktop (GUI/compositor) vs headless/dedicated server baseline. */
+  readonly reserveMode?: ReserveMode;
 }
 
 export interface MemoryBreakdownItem {
@@ -81,6 +89,14 @@ export interface BenchmarkPerformanceResult {
   readonly provenance: string | null;
 }
 
+export interface BandwidthThroughputEstimate {
+  readonly estimatedTokPerSec: number;
+  readonly bandwidthGBps: number;
+  readonly activeWeightGiB: number;
+  readonly efficiencyFactor: number;
+  readonly formulaText: string;
+}
+
 export interface CompatibilityReport {
   readonly outcome: CompatibilityOutcome;
   readonly outcomeLabel: string;
@@ -95,6 +111,7 @@ export interface CompatibilityReport {
   readonly backendNote: string | null;
   readonly selectedVariant: QuantizationVariant | null;
   readonly contextTokensUsed: number;
+  readonly kvPrecisionUsed: KvCachePrecision;
   readonly maxSafeContextTokens: number | null;
   readonly batchSizeUsed: number;
   /** Memory pool accounting (explicitly separated, in exact bytes). */
@@ -103,6 +120,7 @@ export interface CompatibilityReport {
   readonly measuredAvailableBytes: number | null;
   readonly memoryBudgetBytes: number;
   readonly osReservedBytes: number;
+  readonly reserveMode: ReserveMode;
   readonly wiredLimitUnlocked: boolean;
   readonly memoryBudgetSource: "user-measured" | "conservative-estimate";
   readonly memoryBudgetNote: string;
@@ -110,6 +128,7 @@ export interface CompatibilityReport {
   readonly memory: MemoryCalculationResult;
   readonly capabilities: OperationalCapabilities;
   readonly performance: BenchmarkPerformanceResult;
+  readonly bandwidthEstimate: BandwidthThroughputEstimate | null;
   readonly assumptions: readonly string[];
   readonly missingInformation: readonly string[];
 }
@@ -325,7 +344,7 @@ export function extractVerifiedModelMetadata(
 
   const totalParameters =
     typeof metadata.safetensors?.total === "number" &&
-    metadata.safetensors.total > 0
+      metadata.safetensors.total > 0
       ? metadata.safetensors.total
       : null;
 
@@ -465,11 +484,10 @@ export function extractVerifiedModelMetadata(
       quantizationOverheadBytes: quantOverhead,
       supportedBackends: backends,
       requiresNvfp4OrDequant: nativeInfo.isNvfp4,
-      note: `Measured ${formatGiB(primaryBytes)} (${formatGBDecimal(primaryBytes)}) across ${primaryShardCount} shard${primaryShardCount === 1 ? "" : "s"}${
-        auxiliaryBytes > 0
-          ? ` (+ ${formatGiB(auxiliaryBytes)} optional auxiliary head)`
-          : ""
-      }.`,
+      note: `Measured ${formatGiB(primaryBytes)} (${formatGBDecimal(primaryBytes)}) across ${primaryShardCount} shard${primaryShardCount === 1 ? "" : "s"}${auxiliaryBytes > 0
+        ? ` (+ ${formatGiB(auxiliaryBytes)} optional auxiliary head)`
+        : ""
+        }.`,
     });
   }
 
@@ -577,7 +595,8 @@ export function calculateExactKvCacheBytes(
   meta: VerifiedModelMetadata,
   workloadFamily: WorkloadFamily,
   contextTokens: number,
-  batchSize: number = 1
+  batchSize: number = 1,
+  kvPrecision: KvCachePrecision = "fp16"
 ): { bytes: number | null; basis: DataBasis; note: string } {
   if (workloadFamily !== "llm") {
     return {
@@ -599,7 +618,12 @@ export function calculateExactKvCacheBytes(
     };
   }
 
-  const bytesPerTokenPerLayer = 2 * meta.numKeyValueHeads * meta.headDim * 2; // K+V in FP16
+  const bytesPerElem =
+    kvPrecision === "q4" ? 0.5 : kvPrecision === "q8" ? 1 : 2;
+  const kvPrecisionLabel =
+    kvPrecision === "q4" ? "Q4" : kvPrecision === "q8" ? "Q8" : "FP16";
+  const bytesPerTokenPerLayer =
+    2 * meta.numKeyValueHeads * meta.headDim * bytesPerElem; // K+V
   const effectiveCtx = Math.max(1, contextTokens);
   const safeBatch = Math.max(1, batchSize);
 
@@ -612,10 +636,11 @@ export function calculateExactKvCacheBytes(
     const globalLayers = Math.max(0, meta.numLayers - localLayers);
 
     const localCtx = Math.min(effectiveCtx, meta.slidingWindowSize);
-    const baseBytes =
+    const baseBytes = Math.round(
       (localLayers * localCtx + globalLayers * effectiveCtx) *
       bytesPerTokenPerLayer *
-      safeBatch;
+      safeBatch
+    );
 
     // Looped transformer: core layers execute multiple passes per token
     const passMultiplier =
@@ -623,29 +648,29 @@ export function calculateExactKvCacheBytes(
     const loopedBytes =
       passMultiplier > 1 && meta.loopCoreLayers
         ? Math.round(
-            baseBytes *
-              (1 +
-                ((passMultiplier - 1) * meta.loopCoreLayers) /
-                  Math.max(1, meta.numLayers))
-          )
+          baseBytes *
+          (1 +
+            ((passMultiplier - 1) * meta.loopCoreLayers) /
+            Math.max(1, meta.numLayers))
+        )
         : baseBytes;
 
     return {
       bytes: loopedBytes,
       basis: "estimated",
-      note: `Hybrid sliding-window attention (${localLayers} local layers capped at ${meta.slidingWindowSize.toLocaleString()} tokens, ${globalLayers} global layers at ${effectiveCtx.toLocaleString()} tokens${
-        passMultiplier > 1 ? `, ${passMultiplier}× looped core passes` : ""
-      }; FP16 KV, batch ${safeBatch}).`,
+      note: `Hybrid sliding-window attention (${localLayers} local layers capped at ${meta.slidingWindowSize.toLocaleString()} tokens, ${globalLayers} global layers at ${effectiveCtx.toLocaleString()} tokens${passMultiplier > 1 ? `, ${passMultiplier}× looped core passes` : ""
+        }; ${kvPrecisionLabel} KV, batch ${safeBatch}).`,
     };
   }
 
   // Standard Transformer / GQA
-  const bytes =
-    meta.numLayers * bytesPerTokenPerLayer * effectiveCtx * safeBatch;
+  const bytes = Math.round(
+    meta.numLayers * bytesPerTokenPerLayer * effectiveCtx * safeBatch
+  );
   return {
     bytes,
     basis: "sourced",
-    note: `Calculated from config.json: ${meta.numLayers} layers × ${meta.numKeyValueHeads} KV heads × ${meta.headDim} head_dim × 2 (K/V) × 2B (FP16) × ${effectiveCtx.toLocaleString()} tokens (batch ${safeBatch}).`,
+    note: `Calculated from config.json: ${meta.numLayers} layers × ${meta.numKeyValueHeads} KV heads × ${meta.headDim} head_dim × 2 (K/V) × ${bytesPerElem}B (${kvPrecisionLabel}) × ${effectiveCtx.toLocaleString()} tokens (batch ${safeBatch}).`,
   };
 }
 
@@ -661,6 +686,7 @@ function resolveMemoryBudget(
   measuredAvailableBytes: number | null;
   budgetBytes: number;
   osReservedBytes: number;
+  reserveMode: ReserveMode;
   wiredLimitUnlocked: boolean;
   source: "user-measured" | "conservative-estimate";
   note: string;
@@ -671,6 +697,8 @@ function resolveMemoryBudget(
       : 1;
   const totalInstalledGiB = input.installedMemoryGiB * gpuCount;
   const installedBytes = gibToBytes(totalInstalledGiB);
+  const reserveMode: ReserveMode =
+    input.reserveMode === "headless" ? "headless" : "desktop";
 
   if (
     typeof input.measuredAvailableGiB === "number" &&
@@ -684,6 +712,7 @@ function resolveMemoryBudget(
       measuredAvailableBytes: measuredBytes,
       budgetBytes: measuredBytes,
       osReservedBytes: Math.max(0, installedBytes - measuredBytes),
+      reserveMode,
       wiredLimitUnlocked: false,
       source: "user-measured",
       note: `Using your measured available ${preset.memoryKind} (${formatGiB(measuredBytes)} of ${formatGiB(installedBytes)} installed).`,
@@ -701,6 +730,20 @@ function resolveMemoryBudget(
   if (preset.id === "apple-iphone-pro") {
     // iOS Jetsam process memory limit caps background+foreground app footprint aggressively (~55%)
     reserveGiB = Math.max(3.4, totalInstalledGiB * 0.44);
+  } else if (reserveMode === "headless") {
+    // Minimal headless/dedicated runtime baseline (no desktop compositor / display buffers)
+    if (input.platformId === "standard-pc") {
+      reserveGiB = Math.max(1.0, Math.min(1.8, totalInstalledGiB * 0.08));
+    } else if (
+      input.platformId === "apple-silicon" ||
+      preset.memoryKind === "Unified Memory"
+    ) {
+      reserveGiB = Math.max(1.2, Math.min(3.0, totalInstalledGiB * 0.08));
+    } else if (input.platformId === "gaming-gpu") {
+      reserveGiB = 0.35 * gpuCount;
+    } else {
+      reserveGiB = 0.5 * gpuCount;
+    }
   } else if (canUnlockUnified) {
     // Raised wired limit (macOS sysctl iogpu.wired_limit_mb / Linux GTT UMA ~89-90% ceiling)
     reserveGiB = Math.max(1.8, Math.min(6.0, totalInstalledGiB * 0.1));
@@ -732,11 +775,15 @@ function resolveMemoryBudget(
     measuredAvailableBytes: null,
     budgetBytes,
     osReservedBytes,
+    reserveMode,
     wiredLimitUnlocked: canUnlockUnified,
     source: "conservative-estimate",
-    note: canUnlockUnified
-      ? `Raised unified wired-memory ceiling active: reserving ~${reserveGiB.toFixed(1)} GiB for core OS kernel from ${formatGiB(installedBytes)} installed.`
-      : `Conservative estimate reserving ~${reserveGiB.toFixed(1)} GiB for OS/driver overhead from ${formatGiB(installedBytes)} installed. Enter your actual available ${preset.memoryKind} for an exact check.`,
+    note:
+      reserveMode === "headless"
+        ? `Headless / dedicated reserve active: reserving ~${reserveGiB.toFixed(1)} GiB minimal OS/driver baseline from ${formatGiB(installedBytes)} installed.`
+        : canUnlockUnified
+          ? `Raised unified wired-memory ceiling active: reserving ~${reserveGiB.toFixed(1)} GiB for core OS kernel from ${formatGiB(installedBytes)} installed.`
+          : `Conservative estimate reserving ~${reserveGiB.toFixed(1)} GiB for OS/driver overhead from ${formatGiB(installedBytes)} installed. Enter your actual available ${preset.memoryKind} for an exact check.`,
   };
 }
 
@@ -782,6 +829,10 @@ export function evaluateHardwareCompatibility(
       ? Math.round(preset.peakBandwidthGBps * (gpuCount > 1 ? gpuCount * 0.85 : 1))
       : null;
   const contextTokens = Math.max(512, input.contextTokens ?? 4096);
+  const kvPrecision: KvCachePrecision =
+    input.kvPrecision === "q8" || input.kvPrecision === "q4"
+      ? input.kvPrecision
+      : "fp16";
   const batchSize = Math.max(1, input.batchSize ?? 1);
 
   const budget = resolveMemoryBudget(preset, input);
@@ -800,7 +851,8 @@ export function evaluateHardwareCompatibility(
       meta,
       workloadFamily,
       contextTokens,
-      batchSize
+      batchSize,
+      kvPrecision
     );
     const estOverheadWithoutWeights =
       (preKv.bytes ?? 0) +
@@ -873,6 +925,7 @@ export function evaluateHardwareCompatibility(
       backendNote: null,
       selectedVariant: null,
       contextTokensUsed: contextTokens,
+      kvPrecisionUsed: kvPrecision,
       maxSafeContextTokens: null,
       batchSizeUsed: batchSize,
       memoryKindLabel: preset.memoryKind,
@@ -880,6 +933,7 @@ export function evaluateHardwareCompatibility(
       measuredAvailableBytes: budget.measuredAvailableBytes,
       memoryBudgetBytes: budget.budgetBytes,
       osReservedBytes: budget.osReservedBytes,
+      reserveMode: budget.reserveMode,
       wiredLimitUnlocked: budget.wiredLimitUnlocked,
       memoryBudgetSource: budget.source,
       memoryBudgetNote: budget.note,
@@ -908,6 +962,7 @@ export function evaluateHardwareCompatibility(
         canRunAtRequestedContext: false,
       },
       performance,
+      bandwidthEstimate: null,
       assumptions,
       missingInformation,
     };
@@ -936,7 +991,8 @@ export function evaluateHardwareCompatibility(
     meta,
     workloadFamily,
     contextTokens,
-    batchSize
+    batchSize,
+    kvPrecision
   );
   if (kv.bytes === null) {
     missingInformation.push(kv.note);
@@ -1015,7 +1071,13 @@ export function evaluateHardwareCompatibility(
 
   // Evaluate fit: Primary memory vs Reduced Context vs CPU Offloading (no double counting!)
   const fitsPrimaryAtRequestedCtx = totalInferenceBytes <= budget.budgetBytes;
-  const minCtxKv = calculateExactKvCacheBytes(meta, workloadFamily, 1024, 1);
+  const minCtxKv = calculateExactKvCacheBytes(
+    meta,
+    workloadFamily,
+    1024,
+    1,
+    kvPrecision
+  );
   const minTotalBytes =
     weightBytes + (minCtxKv.bytes ?? 0) + computeBufferBytes + runtimeOverheadBytes;
   const fitsOnlyWithReducedContext =
@@ -1075,13 +1137,11 @@ export function evaluateHardwareCompatibility(
     outcomeLabel = "Not Recommended";
     const shortage = totalInferenceBytes - budget.budgetBytes;
     headline = `Exceeds available ${preset.memoryKind} by ${formatGiB(shortage)}`;
-    explanation = `Estimated inference memory (${formatGiB(totalInferenceBytes)}) exceeds your ${formatGiB(budget.budgetBytes)} ${preset.memoryKind.toLowerCase()} budget.${
-      !backendSupported && backendNote ? ` In addition, ${backendNote}` : ""
-    }${
-      selectedVariant.provenance === "official-checkpoint"
+    explanation = `Estimated inference memory (${formatGiB(totalInferenceBytes)}) exceeds your ${formatGiB(budget.budgetBytes)} ${preset.memoryKind.toLowerCase()} budget.${!backendSupported && backendNote ? ` In addition, ${backendNote}` : ""
+      }${selectedVariant.provenance === "official-checkpoint"
         ? " Consider a smaller model, a converted quantized checkpoint, or a larger GPU."
         : ""
-    }`;
+      }`;
   } else if (!backendSupported) {
     outcome = "not-recommended";
     outcomeLabel = "Not Recommended";
@@ -1114,11 +1174,10 @@ export function evaluateHardwareCompatibility(
     outcomeLabel = "Not Recommended";
     const shortage = totalInferenceBytes - budget.budgetBytes;
     headline = `Exceeds available ${preset.memoryKind} by ${formatGiB(shortage)}`;
-    explanation = `Estimated inference memory (${formatGiB(totalInferenceBytes)}) exceeds your ${formatGiB(budget.budgetBytes)} ${preset.memoryKind.toLowerCase()} budget.${
-      selectedVariant.provenance === "official-checkpoint"
-        ? " Consider a smaller model, a converted quantized checkpoint, or a larger GPU."
-        : ""
-    }`;
+    explanation = `Estimated inference memory (${formatGiB(totalInferenceBytes)}) exceeds your ${formatGiB(budget.budgetBytes)} ${preset.memoryKind.toLowerCase()} budget.${selectedVariant.provenance === "official-checkpoint"
+      ? " Consider a smaller model, a converted quantized checkpoint, or a larger GPU."
+      : ""
+      }`;
   }
 
   if (selectedVariant.provenance === "theoretical-estimate") {
@@ -1137,6 +1196,41 @@ export function evaluateHardwareCompatibility(
     );
   }
 
+  let bandwidthEstimate: BandwidthThroughputEstimate | null = null;
+  if (
+    workloadFamily === "llm" &&
+    canRunInference &&
+    effectiveBandwidthGBps !== null &&
+    weightBytes > 0
+  ) {
+    const activeRatio =
+      meta.activeParameters &&
+        meta.totalParameters &&
+        meta.activeParameters < meta.totalParameters
+        ? meta.activeParameters / meta.totalParameters
+        : 1;
+    const activeWeightBytes = weightBytes * activeRatio;
+    const activeWeightGiB = Math.max(0.1, bytesToGiB(activeWeightBytes, 1));
+    const activeWeightGB = Math.max(0.1, activeWeightBytes / 1_000_000_000);
+    const efficiencyFactor = canCpuOffload
+      ? 0.25
+      : requiresSoftwareDequant
+        ? 0.45
+        : 0.72;
+    const estimatedTokPerSec = Math.max(
+      1,
+      Math.round((effectiveBandwidthGBps / activeWeightGB) * efficiencyFactor)
+    );
+    const effPct = Math.round(efficiencyFactor * 100);
+    bandwidthEstimate = {
+      estimatedTokPerSec,
+      bandwidthGBps: effectiveBandwidthGBps,
+      activeWeightGiB,
+      efficiencyFactor,
+      formulaText: `${effectiveBandwidthGBps} GB/s ÷ ${activeWeightGiB} GiB active weights × ~${effPct}% bus efficiency ≈ ${estimatedTokPerSec} tok/s (bandwidth-bound memory reads per token${canCpuOffload ? ", reduced by PCIe/RAM offload" : ""}).`,
+    };
+  }
+
   return {
     outcome,
     outcomeLabel,
@@ -1151,6 +1245,7 @@ export function evaluateHardwareCompatibility(
     backendNote,
     selectedVariant,
     contextTokensUsed: contextTokens,
+    kvPrecisionUsed: kvPrecision,
     maxSafeContextTokens,
     batchSizeUsed: batchSize,
     memoryKindLabel: preset.memoryKind,
@@ -1158,6 +1253,7 @@ export function evaluateHardwareCompatibility(
     measuredAvailableBytes: budget.measuredAvailableBytes,
     memoryBudgetBytes: budget.budgetBytes,
     osReservedBytes: budget.osReservedBytes,
+    reserveMode: budget.reserveMode,
     wiredLimitUnlocked: budget.wiredLimitUnlocked,
     memoryBudgetSource: budget.source,
     memoryBudgetNote: budget.note,
@@ -1191,6 +1287,7 @@ export function evaluateHardwareCompatibility(
       canRunAtRequestedContext,
     },
     performance,
+    bandwidthEstimate,
     assumptions,
     missingInformation,
   };

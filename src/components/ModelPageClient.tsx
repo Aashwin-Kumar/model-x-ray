@@ -4,6 +4,11 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { HardwareCheckInput } from "@/lib/analyzer/compatibility-engine";
 import type { ModelUnderstanding, ModelXRayReport } from "@/lib/analyzer/types";
+import {
+  resolveInitialHardwareInput,
+  saveHardwareProfile,
+  syncHardwareToBrowserUrl,
+} from "@/lib/hardware-persistence";
 import { trackSeoEvent } from "@/lib/seo/analytics";
 import { getModelPagePath } from "@/lib/seo/site-config";
 import {
@@ -84,12 +89,30 @@ export function ModelPageClient({ initialReport }: ModelPageClientProps) {
     };
   }, [initialReport]);
 
+  // Restore hardware profile on mount (priority: URL query params > localStorage)
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const resolved = resolveInitialHardwareInput(params);
+    if (resolved) {
+      setHardwareInput(resolved);
+      syncHardwareToBrowserUrl(resolved);
+    }
+  }, [initialReport.repoId]);
+
   const handleApplyHardwareInput = (input: HardwareCheckInput) => {
+    saveHardwareProfile(input);
     setHardwareInput(input);
+    syncHardwareToBrowserUrl(input);
     trackSeoEvent("hardware_compatibility_checked", {
       repo_id: report.repoId,
       platform: input.platformId,
     });
+  };
+
+  const handleClearHardwareInput = () => {
+    setHardwareInput(null);
+    syncHardwareToBrowserUrl(null);
   };
 
   return (
@@ -99,7 +122,7 @@ export function ModelPageClient({ initialReport }: ModelPageClientProps) {
       onDismissAiNotice={() => setAiStatus("idle")}
       hardwareInput={hardwareInput}
       onApplyHardwareInput={handleApplyHardwareInput}
-      onClearHardwareInput={() => setHardwareInput(null)}
+      onClearHardwareInput={handleClearHardwareInput}
       onSelectModel={(repoId) => router.push(getModelPagePath(repoId))}
     />
   );

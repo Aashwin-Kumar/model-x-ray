@@ -395,6 +395,23 @@ export const REAL_DEVICE_PRESETS: readonly RealDevicePreset[] = [
 
   // --- Cloud / Pro GPU ---
   {
+    id: "cloud-colab-t4-15",
+    platformId: "workstation-cloud",
+    name: "Google Colab Free (NVIDIA T4 · 15 GiB)",
+    detail: "Popular free-tier cloud testing target (Turing · 320 GB/s)",
+    architecture: "nvidia-turing",
+    defaultMemoryGiB: 15,
+    memoryOptionsGiB: [15],
+    memoryKind: "GPU VRAM",
+    peakBandwidthGBps: 320,
+    formFactorTag: "Colab Free Tier · Turing GDDR6",
+    supportsNativeFp8: false,
+    supportsNativeNvfp4: false,
+    defaultBackend: "transformers",
+    supportedBackends: ["transformers", "llama.cpp", "vllm"],
+    supportsMultiGpu: false,
+  },
+  {
     id: "cloud-l4-24",
     platformId: "workstation-cloud",
     name: "NVIDIA L4 / A10G (24 GiB)",

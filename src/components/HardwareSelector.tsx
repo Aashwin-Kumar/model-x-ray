@@ -7,6 +7,7 @@ import {
   ChevronDown,
   Copy,
   Info,
+  Link2,
   RotateCcw,
   ScanLine,
   Sparkles,
@@ -15,6 +16,8 @@ import {
 import type {
   CompatibilityReport,
   HardwareCheckInput,
+  KvCachePrecision,
+  ReserveMode,
 } from "@/lib/analyzer/compatibility-engine";
 import {
   findDevicePreset,
@@ -46,7 +49,7 @@ import {
   ServerRackIcon,
   SolidStateDriveIcon,
 } from "./HardwareIcons";
-import { detectLocalHardwareInBrowser } from "./XRayHardwareSchematics";
+import { detectLocalHardwareInBrowserAsync } from "./XRayHardwareSchematics";
 import { XRayMemoryBar } from "./XRayMemoryBar";
 
 const SYSTEM_TYPES: ReadonlyArray<{
@@ -260,6 +263,73 @@ function InfoTooltip({ label, align = "left", children }: InfoTooltipProps) {
   );
 }
 
+/**
+ * Hover + tap tooltip for transparent bandwidth-bound tok/s math.
+ */
+function TokPerSecTooltip({
+  tokPerSec,
+  formulaText,
+}: {
+  readonly tokPerSec: number;
+  readonly formulaText: string;
+}) {
+  const [pinned, setPinned] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const ref = useRef<HTMLSpanElement | null>(null);
+  const isOpen = pinned || hovered;
+
+  useEffect(() => {
+    if (!pinned) return;
+    const handleOutside = (e: MouseEvent | TouchEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) {
+        setPinned(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setPinned(false);
+    };
+    document.addEventListener("mousedown", handleOutside);
+    document.addEventListener("touchstart", handleOutside);
+    document.addEventListener("keydown", handleEsc);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      document.removeEventListener("touchstart", handleOutside);
+      document.removeEventListener("keydown", handleEsc);
+    };
+  }, [pinned]);
+
+  return (
+    <span
+      ref={ref}
+      className="relative inline-flex items-center"
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+    >
+      <button
+        type="button"
+        onClick={() => setPinned((p) => !p)}
+        aria-expanded={isOpen}
+        className="font-tech tabular-nums cursor-help border-b border-dotted border-[var(--text-muted)] font-medium text-[var(--accent-text)] transition-colors hover:border-[var(--accent)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+      >
+        ~{tokPerSec} tok/s
+      </button>
+      {isOpen && (
+        <span
+          role="tooltip"
+          className="absolute bottom-full right-0 z-30 mb-2 w-72 max-w-[calc(100vw-3rem)] rounded-lg border border-[var(--border-hover)] bg-[var(--bg-elevated)] p-3 text-left font-sans text-xs font-normal leading-relaxed text-[var(--text-secondary)] shadow-xl"
+        >
+          <span className="font-tech mb-1 block text-[10px] font-semibold uppercase tracking-wider text-[var(--text-primary)]">
+            Bandwidth-bound decode formula
+          </span>
+          <span className="font-tech tabular-nums text-[11px] text-[var(--text-secondary)]">
+            {formulaText}
+          </span>
+        </span>
+      )}
+    </span>
+  );
+}
+
 const BACKEND_PLAIN_GUIDE: Record<InferenceBackendId, { name: string; desc: string }> = {
   mlx: {
     name: "MLX",
@@ -357,6 +427,10 @@ export function HardwareSelector({
   const [contextTokens, setContextTokens] = useState<number>(
     checkInput?.contextTokens ?? 4096
   );
+  const [kvPrecision, setKvPrecision] = useState<KvCachePrecision>(
+    checkInput?.kvPrecision ?? "fp16"
+  );
+  const [copiedShareLink, setCopiedShareLink] = useState<boolean>(false);
   const [backend, setBackend] = useState<InferenceBackendId>(
     checkInput?.backend ?? "llama.cpp"
   );
@@ -366,9 +440,14 @@ export function HardwareSelector({
   const [unlockWiredLimit, setUnlockWiredLimit] = useState<boolean>(
     checkInput?.unlockWiredLimit ?? false
   );
+  const [reserveMode, setReserveMode] = useState<ReserveMode>(
+    checkInput?.reserveMode ?? "desktop"
+  );
   const [detectedRendererBanner, setDetectedRendererBanner] = useState<
     string | null
   >(null);
+  const [highlightMemoryPicker, setHighlightMemoryPicker] =
+    useState<boolean>(false);
   const [copiedSysctl, setCopiedSysctl] = useState<boolean>(false);
   const [copiedStorageEnv, setCopiedStorageEnv] = useState<boolean>(false);
   const [showAllVariants, setShowAllVariants] = useState<boolean>(false);
@@ -452,16 +531,38 @@ export function HardwareSelector({
     };
   }, [compatibility, pickedPlatform]);
 
+  // Sync external hardware profile hydration (URL params or localStorage) into wizard state
+  useEffect(() => {
+    if (!checkInput) return;
+    setPickedPlatform(checkInput.platformId);
+    setPresetId(checkInput.devicePresetId);
+    setInstalledGiB(checkInput.installedMemoryGiB);
+    if (checkInput.backend) setBackend(checkInput.backend);
+    if (checkInput.contextTokens) setContextTokens(checkInput.contextTokens);
+    setKvPrecision(checkInput.kvPrecision ?? "fp16");
+    if (checkInput.pcSystemRamGiB) setPcSystemRamGiB(checkInput.pcSystemRamGiB);
+    if (checkInput.gpuCount) setGpuCount(checkInput.gpuCount);
+    setUnlockWiredLimit(Boolean(checkInput.unlockWiredLimit));
+    setReserveMode(checkInput.reserveMode ?? "desktop");
+    setSelectedVariantId(checkInput.variantId ?? "");
+    setUseCustomInstalled(false);
+    setCustomInstalled("");
+    if (compatibility && stage === "pick-system") {
+      setStage("results");
+    }
+  }, [checkInput, compatibility, stage]);
+
   // Reset manual variant override whenever switching to a different model
   useEffect(() => {
-    setSelectedVariantId("");
+    setSelectedVariantId(checkInput?.variantId ?? "");
     setShowAllVariants(false);
-  }, [meta.repoId]);
+  }, [meta.repoId, checkInput?.variantId]);
 
   const handleChoosePlatform = (id: HardwareTierId) => {
     setPickedPlatform(id);
     setSelectedVariantId("");
     setDetectedRendererBanner(null);
+    setHighlightMemoryPicker(false);
     const presets = getPresetsForPlatform(id);
     const first = presets[0];
     if (first) {
@@ -477,11 +578,11 @@ export function HardwareSelector({
     navigateStage("ask-details", true);
   };
 
-  const handleAutoDetectDevice = () => {
-    const hint = detectLocalHardwareInBrowser();
+  const handleAutoDetectDevice = async () => {
+    const hint = await detectLocalHardwareInBrowserAsync();
     if (!hint) {
       setDetectedRendererBanner(
-        "Browser masked GPU hardware strings — choose your architecture below."
+        "Browser privacy settings masked your GPU — select your hardware category below."
       );
       return;
     }
@@ -496,6 +597,7 @@ export function HardwareSelector({
       setPresetId(matchedPreset.id);
       const nextMem =
         hint.approximateRamGb &&
+          matchedPreset.memoryKind !== "Unified Memory" &&
           matchedPreset.memoryKind !== "GPU VRAM" &&
           matchedPreset.memoryOptionsGiB.includes(hint.approximateRamGb)
           ? hint.approximateRamGb
@@ -508,8 +610,9 @@ export function HardwareSelector({
     }
 
     setDetectedRendererBanner(
-      `Detected local renderer: ${hint.rendererSummary} · confirm exact memory capacity below (browsers mask exact VRAM/RAM size).`
+      `Detected: ${hint.architectureLabel} — select your memory tier to continue`
     );
+    setHighlightMemoryPicker(true);
     navigateStage("ask-details", true);
   };
 
@@ -552,7 +655,13 @@ export function HardwareSelector({
 
   const handleRunCheck = (
     overrideVariantId?: string,
-    overrideUnlockWired?: boolean
+    overrideUnlockWired?: boolean,
+    overrides?: {
+      readonly contextTokens?: number;
+      readonly kvPrecision?: KvCachePrecision;
+      readonly reserveMode?: ReserveMode;
+      readonly skipScroll?: boolean;
+    }
   ) => {
     if (!pickedPlatform || !activePreset) return;
 
@@ -583,6 +692,10 @@ export function HardwareSelector({
         ? overrideUnlockWired
         : unlockWiredLimit;
 
+    const effectiveCtx = overrides?.contextTokens ?? contextTokens;
+    const effectiveKvPrecision = overrides?.kvPrecision ?? kvPrecision;
+    const effectiveReserveMode = overrides?.reserveMode ?? reserveMode;
+
     onApplyInput({
       platformId: pickedPlatform,
       devicePresetId: activePreset.id,
@@ -594,13 +707,23 @@ export function HardwareSelector({
           ? pcSystemRamGiB
           : null,
       gpuCount: activePreset.supportsMultiGpu ? gpuCount : 1,
-      contextTokens,
+      contextTokens: effectiveCtx,
+      kvPrecision: effectiveKvPrecision,
       batchSize: 1,
       backend,
       variantId: nextVariantId,
       unlockWiredLimit: effectiveUnlock,
+      reserveMode: effectiveReserveMode,
     });
-    navigateStage("results", stage !== "results");
+
+    if (overrides?.skipScroll) {
+      if (stage !== "results") {
+        setStage("results");
+        syncStageHistory("results", false);
+      }
+    } else {
+      navigateStage("results", stage !== "results");
+    }
   };
 
   const handleReset = () => {
@@ -633,7 +756,7 @@ export function HardwareSelector({
 
             <button
               type="button"
-              onClick={handleAutoDetectDevice}
+              onClick={() => void handleAutoDetectDevice()}
               className="font-tech inline-flex w-fit shrink-0 items-center gap-2 rounded-sm border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3.5 py-2 text-xs font-medium text-[var(--accent-text)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--accent-ink)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
             >
               <ScanLine className="h-3.5 w-3.5" aria-hidden="true" />
@@ -735,15 +858,19 @@ export function HardwareSelector({
           </div>
 
           {detectedRendererBanner && (
-            <div className="flex items-center justify-between gap-3 border-l-2 border-[var(--accent)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-xs">
-              <p className="font-tech text-[var(--text-secondary)]">
-                {detectedRendererBanner}
+            <div className="flex items-center justify-between gap-3 rounded-md bg-[var(--accent-soft)] px-3.5 py-2 text-xs text-[var(--accent-text)]">
+              <p className="font-tech flex items-center gap-2 font-medium">
+                <ScanLine className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{detectedRendererBanner}</span>
               </p>
               <button
                 type="button"
-                onClick={() => setDetectedRendererBanner(null)}
+                onClick={() => {
+                  setDetectedRendererBanner(null);
+                  setHighlightMemoryPicker(false);
+                }}
                 aria-label="Dismiss detection banner"
-                className="shrink-0 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                className="shrink-0 opacity-75 transition-opacity hover:opacity-100"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
@@ -844,36 +971,49 @@ export function HardwareSelector({
 
           {/* 2. Installed Memory (GiB) + Optional Measured Available Memory */}
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-            <div className="space-y-2.5">
-              <div className="flex items-center gap-1.5">
-                <RamModuleIcon className="h-4 w-4 shrink-0 text-[var(--accent-text)]" />
-                <label className="block text-sm font-semibold text-[var(--text-primary)]">
-                  Installed {activePreset.memoryKind} (GiB)
-                </label>
-                <InfoTooltip label={`Installed ${activePreset.memoryKind}`}>
-                  {pickedPlatform === "apple-silicon" ? (
-                    <p>
-                      This is the total RAM in your Mac. Choose the amount your
-                      Mac has, such as 8 GB, 16 GB or 32 GB. You can find this
-                      under{" "}
-                      <span className="font-semibold text-[var(--text-primary)]">
-                        Apple menu → About This Mac
-                      </span>
-                      .
-                    </p>
-                  ) : pickedPlatform === "standard-pc" ? (
-                    <p>
-                      This is the total RAM in your computer (for example, 8 GB,
-                      16 GB or 32 GB). On Windows you can check this in Settings
-                      → System → About.
-                    </p>
-                  ) : (
-                    <p>
-                      This is the total memory on your graphics card (VRAM),
-                      such as 8 GB, 12 GB or 24 GB.
-                    </p>
-                  )}
-                </InfoTooltip>
+            <div
+              className={`space-y-2.5 transition-all duration-200 ${
+                highlightMemoryPicker
+                  ? "rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] p-3.5"
+                  : ""
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <RamModuleIcon className="h-4 w-4 shrink-0 text-[var(--accent-text)]" />
+                  <label className="block text-sm font-semibold text-[var(--text-primary)]">
+                    Installed {activePreset.memoryKind} (GiB)
+                  </label>
+                  <InfoTooltip label={`Installed ${activePreset.memoryKind}`}>
+                    {pickedPlatform === "apple-silicon" ? (
+                      <p>
+                        This is the total RAM in your Mac. Choose the amount your
+                        Mac has, such as 8 GB, 16 GB or 32 GB. You can find this
+                        under{" "}
+                        <span className="font-semibold text-[var(--text-primary)]">
+                          Apple menu → About This Mac
+                        </span>
+                        .
+                      </p>
+                    ) : pickedPlatform === "standard-pc" ? (
+                      <p>
+                        This is the total RAM in your computer (for example, 8 GB,
+                        16 GB or 32 GB). On Windows you can check this in Settings
+                        → System → About.
+                      </p>
+                    ) : (
+                      <p>
+                        This is the total memory on your graphics card (VRAM),
+                        such as 8 GB, 12 GB or 24 GB.
+                      </p>
+                    )}
+                  </InfoTooltip>
+                </div>
+                {highlightMemoryPicker && (
+                  <span className="font-tech text-[10px] font-semibold uppercase tracking-wider text-[var(--accent-text)]">
+                    Select your memory
+                  </span>
+                )}
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 {activePreset.memoryOptionsGiB.map((gib) => {
@@ -885,6 +1025,7 @@ export function HardwareSelector({
                       onClick={() => {
                         setUseCustomInstalled(false);
                         setInstalledGiB(gib);
+                        setHighlightMemoryPicker(false);
                       }}
                       className={`rounded-lg border px-4 py-1.5 text-sm font-semibold tabular-nums transition-colors ${active
                         ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
@@ -907,6 +1048,7 @@ export function HardwareSelector({
                     onChange={(e) => {
                       setCustomInstalled(e.target.value);
                       setUseCustomInstalled(e.target.value.trim().length > 0);
+                      setHighlightMemoryPicker(false);
                     }}
                     className="w-16 bg-transparent text-sm font-semibold tabular-nums text-[var(--text-primary)] placeholder:font-normal placeholder:text-[var(--text-muted)] focus:outline-none"
                   />
@@ -1203,18 +1345,43 @@ export function HardwareSelector({
               </p>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(window.location.href);
+                    setCopiedShareLink(true);
+                    setTimeout(() => setCopiedShareLink(false), 1500);
+                  } catch {
+                    setCopiedShareLink(false);
+                  }
+                }}
+                className="font-tech inline-flex min-w-[106px] cursor-pointer items-center justify-center gap-1.5 rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-border)] hover:text-[var(--accent-text)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
+              >
+                {copiedShareLink ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-[var(--accent-text)]" aria-hidden="true" />
+                    <span>Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Link2 className="h-3.5 w-3.5 text-[var(--text-secondary)]" aria-hidden="true" />
+                    <span>Share link</span>
+                  </>
+                )}
+              </button>
               <button
                 type="button"
                 onClick={() => navigateStage("ask-details", true)}
-                className="font-tech rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-hover)]"
+                className="font-tech cursor-pointer rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-hover)]"
               >
                 Edit specs
               </button>
               <button
                 type="button"
                 onClick={handleReset}
-                className="font-tech inline-flex items-center gap-1 rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-hover)] hover:text-[var(--text-primary)]"
+                className="font-tech inline-flex cursor-pointer items-center gap-1 rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-hover)] hover:text-[var(--text-primary)]"
               >
                 <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Change device</span>
@@ -1252,6 +1419,71 @@ export function HardwareSelector({
                   {compatibility.explanation}
                 </p>
 
+                {/* One-Click OOM Recovery Button */}
+                {(() => {
+                  const isOom =
+                    compatibility.outcome === "not-recommended" ||
+                    (compatibility.headroomBytes !== null &&
+                      compatibility.headroomBytes < 0);
+                  if (!isOom || meta.variants.length === 0) return null;
+
+                  const fixedOverhead =
+                    (compatibility.memory.kvCacheBytes ?? 0) +
+                    compatibility.memory.computeBufferBytes +
+                    compatibility.memory.runtimeOverheadBytes;
+
+                  const fittingCandidates = meta.variants
+                    .filter(
+                      (v) =>
+                        v.weightMemoryBytes !== null &&
+                        v.id !== compatibility.selectedVariant?.id &&
+                        v.weightMemoryBytes + fixedOverhead <=
+                          compatibility.memoryBudgetBytes
+                    )
+                    .sort((a, b) => {
+                      const aOff =
+                        a.provenance === "official-checkpoint" ? 1 : 0;
+                      const bOff =
+                        b.provenance === "official-checkpoint" ? 1 : 0;
+                      if (aOff !== bOff) return bOff - aOff;
+                      return (
+                        (b.weightMemoryBytes ?? 0) - (a.weightMemoryBytes ?? 0)
+                      );
+                    });
+
+                  const bestFix = fittingCandidates[0];
+                  if (!bestFix || bestFix.weightMemoryBytes === null) {
+                    return null;
+                  }
+
+                  const freeAfterFix = Math.max(
+                    0,
+                    compatibility.memoryBudgetBytes -
+                      (bestFix.weightMemoryBytes + fixedOverhead)
+                  );
+
+                  return (
+                    <div className="pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedVariantId(bestFix.id);
+                          handleRunCheck(bestFix.id, undefined, {
+                            skipScroll: true,
+                          });
+                        }}
+                        className="inline-flex cursor-pointer items-center gap-2 rounded-sm bg-[var(--accent)] px-4 py-2 text-xs font-semibold tabular-nums text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
+                      >
+                        <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>
+                          Switch to {bestFix.label} (fits with{" "}
+                          {formatGiB(freeAfterFix)} free)
+                        </span>
+                      </button>
+                    </div>
+                  );
+                })()}
+
                 {/* Calibrated 4-Segment Full-RAM X-Ray Ruler */}
                 {compatibility.memory.totalInferenceBytes !== null &&
                   compatibility.installedMemoryBytes > 0 && (() => {
@@ -1281,6 +1513,10 @@ export function HardwareSelector({
                         ? `${Math.round(compatibility.contextTokensUsed / 1024)}K`
                         : `${compatibility.contextTokensUsed}`;
 
+                    const canToggleReserve =
+                      compatibility.memoryBudgetSource !== "user-measured" &&
+                      activePreset?.id !== "apple-iphone-pro";
+
                     return (
                       <div className="pt-2">
                         <XRayMemoryBar
@@ -1297,7 +1533,21 @@ export function HardwareSelector({
                                 ? "macOS & apps"
                                 : "OS/driver reserve"
                           }
-                          kvLabel={`KV at ${ctxShort}`}
+                          kvLabel={`KV at ${ctxShort}${compatibility.kvPrecisionUsed !== "fp16" ? ` (${compatibility.kvPrecisionUsed.toUpperCase()})` : ""}`}
+                          reserveMode={
+                            canToggleReserve ? compatibility.reserveMode : undefined
+                          }
+                          onToggleReserveMode={
+                            canToggleReserve
+                              ? (nextMode) => {
+                                  setReserveMode(nextMode);
+                                  handleRunCheck(undefined, undefined, {
+                                    reserveMode: nextMode,
+                                    skipScroll: true,
+                                  });
+                                }
+                              : undefined
+                          }
                         />
                       </div>
                     );
@@ -1405,29 +1655,198 @@ export function HardwareSelector({
                     </div>
                   )}
 
+                {compatibility.bandwidthEstimate && (
+                  <div className="flex items-baseline justify-between gap-4 py-2.5">
+                    <dt className="inline-flex items-center gap-2 text-[var(--text-secondary)]">
+                      <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+                      <span>Est. decode speed</span>
+                    </dt>
+                    <dd className="font-tech text-right">
+                      <TokPerSecTooltip
+                        tokPerSec={compatibility.bandwidthEstimate.estimatedTokPerSec}
+                        formulaText={compatibility.bandwidthEstimate.formulaText}
+                      />{" "}
+                      <span className="text-[var(--text-muted)]">
+                        · bandwidth-bound
+                      </span>
+                    </dd>
+                  </div>
+                )}
+
                 {workloadFamily === "llm" &&
-                  compatibility.maxSafeContextTokens !== null &&
-                  compatibility.maxSafeContextTokens > 0 && (
-                    <div className="flex items-baseline justify-between gap-4 py-2.5">
-                      <dt className="inline-flex items-center gap-2 text-[var(--text-secondary)]">
-                        <IntegratedCircuitIcon className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-                        <span>Max fitting context</span>
-                      </dt>
-                      <dd className="font-tech text-right">
-                        <span className="font-medium text-[var(--text-primary)]">
-                          ~
-                          {compatibility.maxSafeContextTokens >= 1000
-                            ? `${Math.round(compatibility.maxSafeContextTokens / 1000)}k`
-                            : compatibility.maxSafeContextTokens}{" "}
-                          tokens
-                        </span>{" "}
-                        <span className="text-[var(--text-muted)]">
-                          within {formatGiB(compatibility.memoryBudgetBytes)}{" "}
-                          ceiling
-                        </span>
-                      </dd>
+                  compatibility.memory.kvCacheBytes !== null &&
+                  compatibility.memory.kvCacheBytes > 0 && (() => {
+                  const modelMaxCtx = meta.maxContextTokens ?? 65_536;
+                  const sliderMax = Math.max(
+                    32_768,
+                    Math.min(modelMaxCtx, 131_072)
+                  );
+                  const sliderMin = 1024;
+                  const currentCtx = Math.min(
+                    sliderMax,
+                    Math.max(sliderMin, compatibility.contextTokensUsed)
+                  );
+                  const cliffTokens = compatibility.maxSafeContextTokens;
+                  const showCliffMarker =
+                    cliffTokens !== null &&
+                    cliffTokens > sliderMin &&
+                    cliffTokens < sliderMax;
+                  const cliffPct = showCliffMarker
+                    ? Math.min(
+                        100,
+                        Math.max(
+                          0,
+                          ((cliffTokens - sliderMin) /
+                            (sliderMax - sliderMin)) *
+                            100
+                        )
+                      )
+                    : null;
+                  const quickSteps = [4096, 8192, 16384, 32768, 65536].filter(
+                    (s) => s <= sliderMax
+                  );
+
+                  return (
+                    <div className="space-y-2.5 py-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2.5">
+                          <dt className="inline-flex items-center gap-2 text-[var(--text-secondary)]">
+                            <IntegratedCircuitIcon className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                            <span>Context length</span>
+                          </dt>
+                          {/* KV-Cache Quantization Segmented Pill */}
+                          <span
+                            role="group"
+                            aria-label="KV cache precision"
+                            className="font-tech inline-flex items-center overflow-hidden rounded-xs border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[10px]"
+                          >
+                            <span className="border-r border-[var(--border-subtle)] px-1.5 py-0.5 text-[var(--text-muted)]">
+                              KV
+                            </span>
+                            {(["fp16", "q8", "q4"] as const).map((prec, idx) => {
+                              const active = compatibility.kvPrecisionUsed === prec;
+                              return (
+                                <button
+                                  key={prec}
+                                  type="button"
+                                  onClick={() => {
+                                    setKvPrecision(prec);
+                                    handleRunCheck(undefined, undefined, {
+                                      kvPrecision: prec,
+                                      skipScroll: true,
+                                    });
+                                  }}
+                                  className={`cursor-pointer px-1.5 py-0.5 font-semibold uppercase transition-colors ${
+                                    idx > 0 ? "border-l border-[var(--border-subtle)]" : ""
+                                  } ${
+                                    active
+                                      ? "bg-[var(--accent-soft)] text-[var(--accent-text)]"
+                                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                  }`}
+                                >
+                                  {prec}
+                                </button>
+                              );
+                            })}
+                          </span>
+                        </div>
+                        <dd className="font-tech text-right">
+                          <span className="font-medium text-[var(--text-primary)]">
+                            {currentCtx >= 1024
+                              ? `${Math.round(currentCtx / 1024)}K`
+                              : currentCtx}{" "}
+                            active
+                          </span>
+                          {cliffTokens !== null && cliffTokens > 0 && (
+                            <span className="text-[var(--text-muted)]">
+                              {" "}
+                              · max ~
+                              {cliffTokens >= 1000
+                                ? `${Math.round(cliffTokens / 1000)}k`
+                                : cliffTokens}{" "}
+                              tokens
+                            </span>
+                          )}
+                        </dd>
+                      </div>
+
+                      {/* Interactive Context Slider with OOM Cliff Tick */}
+                      <div className="space-y-1.5">
+                        <div className="relative flex items-center pt-1">
+                          <input
+                            type="range"
+                            min={sliderMin}
+                            max={sliderMax}
+                            step={1024}
+                            aria-label="Adjust target context length"
+                            value={currentCtx}
+                            onChange={(e) => {
+                              const nextCtx = Number.parseInt(
+                                e.target.value,
+                                10
+                              );
+                              if (!Number.isFinite(nextCtx)) return;
+                              setContextTokens(nextCtx);
+                              handleRunCheck(undefined, undefined, {
+                                contextTokens: nextCtx,
+                                skipScroll: true,
+                              });
+                            }}
+                            className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-[var(--border-subtle)] accent-[var(--accent)]"
+                          />
+                          {cliffPct !== null && cliffTokens !== null && (
+                            <span
+                              title={`OOM cliff: ~${Math.round(cliffTokens / 1000)}k tokens`}
+                              className="pointer-events-none absolute top-0.5 h-3.5 w-0.5 -translate-x-1/2 rounded-full bg-[var(--oom-line)]"
+                              style={{ left: `${cliffPct}%` }}
+                            />
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1">
+                            {quickSteps.map((stepCtx) => {
+                              const active = currentCtx === stepCtx;
+                              const overCliff =
+                                cliffTokens !== null && stepCtx > cliffTokens;
+                              return (
+                                <button
+                                  key={stepCtx}
+                                  type="button"
+                                  onClick={() => {
+                                    setContextTokens(stepCtx);
+                                    handleRunCheck(undefined, undefined, {
+                                      contextTokens: stepCtx,
+                                      skipScroll: true,
+                                    });
+                                  }}
+                                  className={`font-tech cursor-pointer rounded-xs border px-2 py-0.5 text-[10px] font-semibold tabular-nums transition-colors ${
+                                    active
+                                      ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
+                                      : overCliff
+                                        ? "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--oom-text)] hover:border-[var(--oom-line)]"
+                                        : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-hover)] hover:text-[var(--text-primary)]"
+                                  }`}
+                                >
+                                  {stepCtx / 1024}K
+                                </button>
+                              );
+                            })}
+                          </div>
+                          {showCliffMarker && cliffTokens !== null && (
+                            <span className="font-tech inline-flex items-center gap-1 text-[10px] font-medium text-[var(--oom-text)]">
+                              <span
+                                aria-hidden="true"
+                                className="inline-block h-2 w-0.5 rounded-full bg-[var(--oom-line)]"
+                              />
+                              OOM cliff ~{Math.round(cliffTokens / 1000)}k
+                            </span>
+                          )}
+                        </div>
+                      </div>
                     </div>
-                  )}
+                  );
+                })()}
 
                 {compatibility.memory.checkpointStorageBytes !== null && (
                   <div className="flex items-baseline justify-between gap-4 py-2.5">
@@ -1605,9 +2024,11 @@ export function HardwareSelector({
               </div>
 
               {/* Honest Performance Benchmark Disclosure */}
-              <p className="font-tech tabular-nums text-[11px] text-[var(--text-muted)]">
-                {compatibility.performance.displayText}
-              </p>
+              {!compatibility.bandwidthEstimate && (
+                <p className="font-tech tabular-nums text-[11px] text-[var(--text-muted)]">
+                  {compatibility.performance.displayText}
+                </p>
+              )}
 
               {/* Expandable Transparent Memory Breakdown */}
               {compatibility.memory.items.length > 0 && (
@@ -1671,7 +2092,31 @@ export function HardwareSelector({
                 </span>
               </div>
 
-              {meta.variants.length > 0 ? (
+              {meta.variants.length > 0 ? (() => {
+                const fixedOverhead =
+                  (compatibility.memory.kvCacheBytes ?? 0) +
+                  compatibility.memory.computeBufferBytes +
+                  compatibility.memory.runtimeOverheadBytes;
+                const headroomCeiling = compatibility.memoryBudgetBytes * 0.85;
+                const bestFitCandidates = meta.variants
+                  .filter(
+                    (v) =>
+                      v.weightMemoryBytes !== null &&
+                      v.weightMemoryBytes + fixedOverhead <= headroomCeiling
+                  )
+                  .sort((a, b) => {
+                    const aOff =
+                      a.provenance === "official-checkpoint" ? 1 : 0;
+                    const bOff =
+                      b.provenance === "official-checkpoint" ? 1 : 0;
+                    if (aOff !== bOff) return bOff - aOff;
+                    return (
+                      (b.weightMemoryBytes ?? 0) - (a.weightMemoryBytes ?? 0)
+                    );
+                  });
+                const bestFitVariantId = bestFitCandidates[0]?.id ?? null;
+
+                return (
                 <div className="mt-4 space-y-3">
                   {(showAllVariants
                     ? meta.variants
@@ -1679,6 +2124,7 @@ export function HardwareSelector({
                   ).map((variant) => {
                     const isSelected =
                       compatibility.selectedVariant?.id === variant.id;
+                    const isBestFit = variant.id === bestFitVariantId;
                     const weightBytes = variant.weightMemoryBytes ?? 0;
                     const estTotalWithOverhead =
                       weightBytes +
@@ -1730,17 +2176,26 @@ export function HardwareSelector({
                         type="button"
                         onClick={() => {
                           setSelectedVariantId(variant.id);
-                          handleRunCheck(variant.id);
+                          handleRunCheck(variant.id, undefined, {
+                            skipScroll: true,
+                          });
                         }}
-                        className={`block w-full rounded-xl border p-3.5 text-left transition-colors ${isSelected
+                        className={`block w-full cursor-pointer rounded-xl border p-3.5 text-left transition-colors ${isSelected
                           ? "border-[var(--accent-border)] bg-[var(--bg-card)]"
                           : "border-[var(--border-subtle)] bg-[var(--bg-card)]/65 hover:border-[var(--border-hover)] hover:bg-[var(--bg-card)]"
                           }`}
                       >
                         <div className="flex items-start justify-between gap-3">
                           <div className="min-w-0 flex-1">
-                            <p className="break-words [overflow-wrap:anywhere] text-sm font-bold leading-snug text-[var(--text-primary)]">
-                              {variant.label}
+                            <p className="flex items-center gap-2 break-words [overflow-wrap:anywhere] text-sm font-bold leading-snug text-[var(--text-primary)]">
+                              <span>{variant.label}</span>
+                              {isBestFit && (
+                                <span
+                                  title="Best fit with ≥15% headroom"
+                                  aria-label="Best fit with at least 15 percent headroom"
+                                  className="inline-block h-2 w-2 shrink-0 rounded-full bg-[var(--accent)]"
+                                />
+                              )}
                             </p>
                             <p className="mt-1 text-[11px] font-medium text-[var(--text-muted)]">
                               {fitsViaOffload
@@ -1762,7 +2217,7 @@ export function HardwareSelector({
 
                         <div className="mt-2.5 h-2 w-full overflow-hidden rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
                           <div
-                            className={`h-full transition-all duration-300 ${!fits && !fitsViaOffload
+                            className={`h-full transition-[width] duration-150 ease-out ${!fits && !fitsViaOffload
                               ? "bg-[var(--text-muted)]"
                               : fitsViaOffload
                                 ? "bg-[var(--accent)]/55"
@@ -1790,7 +2245,8 @@ export function HardwareSelector({
                     </button>
                   )}
                 </div>
-              ) : (
+                );
+              })() : (
                 <p className="mt-3 text-xs font-medium leading-relaxed text-[var(--text-secondary)]">
                   No verified weight checkpoints were listed in this repository.
                 </p>

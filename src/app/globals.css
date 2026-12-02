@@ -35,6 +35,9 @@
   --code-border: #222a24;
   --warn-soft: rgba(245, 183, 42, 0.12);
   --warn-text: #f5b72a;
+  --oom-line: #ef4444;
+  --oom-text: #f87171;
+  --oom-soft: rgba(239, 68, 68, 0.14);
 }
 
 [data-theme="light"] {
@@ -64,6 +67,9 @@
   --code-border: #283029;
   --warn-soft: rgba(217, 145, 0, 0.14);
   --warn-text: #8c5a00;
+  --oom-line: #dc2626;
+  --oom-text: #b91c1c;
+  --oom-soft: rgba(220, 38, 38, 0.1);
 }
 
 body {
@@ -154,10 +160,10 @@ body {
 .mxr-overflow-stripes {
   background-image: repeating-linear-gradient(
     -45deg,
-    rgba(245, 183, 42, 0.3) 0px,
-    rgba(245, 183, 42, 0.3) 6px,
-    rgba(245, 183, 42, 0.08) 6px,
-    rgba(245, 183, 42, 0.08) 12px
+    rgba(239, 68, 68, 0.34) 0px,
+    rgba(239, 68, 68, 0.34) 6px,
+    rgba(245, 158, 11, 0.14) 6px,
+    rgba(245, 158, 11, 0.14) 12px
   );
   background-size: 24px 24px;
   animation: mxr-stripe-shift 1.8s linear infinite;

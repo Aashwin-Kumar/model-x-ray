@@ -137,6 +137,46 @@ export function patchCachedReportUnderstanding(
   });
 }
 
+export interface RecentCachedModel {
+  readonly repoId: string;
+  readonly modelName: string;
+  readonly author: string;
+  readonly parameterDisplay: string;
+  readonly taskLabel: string;
+}
+
+/**
+ * Returns the most recently inspected models from the client localStorage report cache.
+ */
+export function getRecentCachedModels(limit: number = 5): readonly RecentCachedModel[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(REPORT_INDEX_KEY);
+    if (!raw) return [];
+    const keys = JSON.parse(raw) as unknown;
+    if (!Array.isArray(keys)) return [];
+
+    const recent: RecentCachedModel[] = [];
+    for (const key of keys) {
+      if (typeof key !== "string" || !key) continue;
+      const entry = readStorage<ModelXRayReport>(`${STORAGE_PREFIX}report:${key}`);
+      if (!entry) continue;
+      const r = entry.value;
+      recent.push({
+        repoId: r.repoId,
+        modelName: r.modelName,
+        author: r.author,
+        parameterDisplay: r.hardware.parameterDisplay,
+        taskLabel: r.taxonomy.taskLabel,
+      });
+      if (recent.length >= limit) break;
+    }
+    return recent;
+  } catch {
+    return [];
+  }
+}
+
 export function getCachedDiscoveryFeed(): DiscoveryFeed | null {
   if (memoryDiscovery && memoryDiscovery.expiresAt > Date.now()) {
     return memoryDiscovery.value;

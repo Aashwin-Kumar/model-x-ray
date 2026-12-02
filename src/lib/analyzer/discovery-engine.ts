@@ -168,15 +168,60 @@ export async function fetchDiscoveryFeed(): Promise<DiscoveryFeed> {
   );
 }
 
+const LEGACY_OR_NOISE_REPO_REGEX =
+  /^(openai-community\/)?gpt2(-|$)|distilgpt2|tiny-random|test-model|dummy|dialo-?gpt|facebook\/opt-125m|bigscience\/bloom-560m|eleutherai\/pythia-70m|trl-internal-testing/i;
+
+const INSTRUCT_OR_CHAT_REGEX =
+  /(instruct|chat|-it\b|_it\b|assistant|rlhf|dpo|sft|coder|r1\b|qwen3|llama-3.*instruct|mistral.*instruct|gemma.*it)/i;
+
+const LEGACY_LLM_CUTOFF_MS = Date.parse("2023-01-01T00:00:00Z");
+
+export function isLegacyOrNoiseCandidate(
+  repoId: string,
+  createdAt: string | null | undefined,
+  isModernLlm: boolean
+): boolean {
+  if (LEGACY_OR_NOISE_REPO_REGEX.test(repoId)) {
+    return true;
+  }
+  if (isModernLlm && createdAt) {
+    const ts = Date.parse(createdAt);
+    if (Number.isFinite(ts) && ts < LEGACY_LLM_CUTOFF_MS) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function looksLikeInstructCandidate(
+  repoId: string,
+  tags?: readonly string[]
+): boolean {
+  if (INSTRUCT_OR_CHAT_REGEX.test(repoId)) return true;
+  if (
+    tags?.some((t) => {
+      const lower = t.toLowerCase();
+      return lower === "conversational" || lower === "chat" || lower === "instruct";
+    })
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Finds up to 3 real alternative models from Hugging Face for the same task,
- * explaining why each alternative is worth considering.
+ * matching instruct/chat parity, filtering out legacy noise (like gpt2),
+ * and attaching explicit precision labels and comparison specs.
  */
 export async function findRecommendedAlternatives(
   current: Pick<
     ModelXRayReport,
     "repoId" | "downloads" | "hardware" | "taxonomy" | "license" | "hostedInference"
-  >
+  > & {
+    readonly createdAt?: string | null;
+    readonly hasChatTemplate?: boolean;
+  }
 ): Promise<readonly RecommendedAlternative[]> {
   const pipeline =
     current.taxonomy.pipelineTag !== "unknown"
@@ -187,24 +232,67 @@ export async function findRecommendedAlternatives(
     return [];
   }
 
-  const candidatesRaw = await fetchHfModelList({
-    sort: "downloads",
-    pipelineTag: pipeline,
-    limit: 16,
-  });
+  const [trendingRaw, downloadsRaw] = await Promise.all([
+    fetchHfModelList({
+      sort: "trendingScore",
+      pipelineTag: pipeline,
+      limit: 20,
+    }),
+    fetchHfModelList({
+      sort: "downloads",
+      pipelineTag: pipeline,
+      limit: 24,
+    }),
+  ]);
+
+  // Merge trending first (modern, relevant) then top downloads, deduplicated
+  const seenIds = new Set<string>([current.repoId.toLowerCase()]);
+  const mergedCandidates = [];
+  for (const model of [...trendingRaw, ...downloadsRaw]) {
+    const key = model.id.toLowerCase();
+    if (seenIds.has(key)) continue;
+    seenIds.add(key);
+    mergedCandidates.push(model);
+  }
+
+  const isLlmTask = current.hardware.workloadFamily === "llm";
+  const currentCreatedMs = current.createdAt ? Date.parse(current.createdAt) : Number.NaN;
+  const isModernLlm =
+    isLlmTask && (!Number.isFinite(currentCreatedMs) || currentCreatedMs >= LEGACY_LLM_CUTOFF_MS);
+
+  const currentIsInstruct =
+    current.taxonomy.tuningStatus === "instruct" ||
+    Boolean(current.hasChatTemplate) ||
+    looksLikeInstructCandidate(current.repoId);
+
+  const filtered = mergedCandidates.filter(
+    (c) => !isLegacyOrNoiseCandidate(c.id, c.createdAt ?? null, isModernLlm)
+  );
+
+  // Prioritize instruct/chat parity when active model is instruct/chat
+  const prioritized = currentIsInstruct
+    ? [
+        ...filtered.filter((c) => looksLikeInstructCandidate(c.id, c.tags)),
+        ...filtered.filter((c) => !looksLikeInstructCandidate(c.id, c.tags)),
+      ]
+    : filtered;
 
   const currentParams = current.hardware.parameterBillions;
   const results: RecommendedAlternative[] = [];
 
-  for (const candidate of candidatesRaw) {
-    if (candidate.id.toLowerCase() === current.repoId.toLowerCase()) continue;
-
+  for (const candidate of prioritized) {
     const candidateHw = analyzeHardware(candidate.id, candidate, null);
     const item = toDiscoveryItem(candidate);
-    const candidateRequiredGb =
-      candidateHw.memory?.defaultEvalPrecision === "FP16"
-        ? candidateHw.memory.fp16Gb
-        : candidateHw.memory?.int4Gb ?? null;
+    const usesFp16Default = candidateHw.memory?.defaultEvalPrecision === "FP16";
+    const candidateRequiredGb = usesFp16Default
+      ? candidateHw.memory?.fp16Gb ?? null
+      : candidateHw.memory?.int4Gb ?? null;
+
+    const memoryPrecisionLabel: "Q4" | "BF16" | "FP16" = usesFp16Default
+      ? candidateHw.nativePrecision?.includes("BF16")
+        ? "BF16"
+        : "FP16"
+      : "Q4";
 
     let reason = `Widely used ${item.taskLabel.toLowerCase()} alternative`;
 
@@ -213,7 +301,7 @@ export async function findRecommendedAlternatives(
       item.parameterBillions !== null &&
       item.parameterBillions < currentParams * 0.65
     ) {
-      reason = `Much lighter (${item.parameterDisplay}): requires ~${candidateRequiredGb ?? "?"} GB instead, making local runs far easier`;
+      reason = `Much lighter (${item.parameterDisplay}): requires ~${candidateRequiredGb ?? "?"} GB (${memoryPrecisionLabel}) instead, making local runs far easier`;
     } else if (!current.hostedInference.available && item.hostedInference) {
       reason = "Includes a live hosted API endpoint so you can run it without local GPU memory";
     } else if (
@@ -233,10 +321,18 @@ export async function findRecommendedAlternatives(
       parameterDisplay: item.parameterDisplay,
       parameterBillions: item.parameterBillions,
       requiredMemoryGb: candidateRequiredGb,
+      memoryPrecisionLabel,
+      fp16MemoryGb: candidateHw.memory?.fp16Gb ?? null,
+      int4MemoryGb: candidateHw.memory?.int4Gb ?? null,
+      nativePrecision: candidateHw.nativePrecision,
+      maxContextTokens: null,
       downloads30d: item.downloads30d,
       likes: item.likes,
       hostedInference: item.hostedInference,
       licenseStatus: item.licenseStatus,
+      licenseName: item.licenseName,
+      licenseBadge: item.licenseBadge,
+      gated: Boolean(candidate.gated),
       reason,
       laptopLevel: item.tierVerdicts["standard-pc"].level,
       laptopLabel: item.tierVerdicts["standard-pc"].label,

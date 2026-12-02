@@ -3,22 +3,168 @@
 import type { HardwareTierId } from "@/lib/analyzer/types";
 
 export interface DetectedLocalHardwareHint {
+  readonly architectureLabel: string;
   readonly rendererSummary: string;
   readonly platformId: HardwareTierId;
   readonly suggestedPresetId: string;
   readonly approximateRamGb: number | null;
+  readonly memoryMasked: boolean;
 }
 
-/**
- * 100% client-side, zero-telemetry WebGL/WebGPU hardware hint detector.
- * Reads GPU renderer metadata exposed locally by the browser to pre-select the user's
- * platform & preset without sending a single byte over the network.
- */
-export function detectLocalHardwareInBrowser(): DetectedLocalHardwareHint | null {
-  if (typeof window === "undefined" || typeof document === "undefined") {
-    return null;
+function classifyRendererString(
+  rawRenderer: string,
+  ua: string,
+  approxRam: number | null
+): DetectedLocalHardwareHint | null {
+  const lower = `${rawRenderer} ${ua}`.toLowerCase();
+
+  // Clean ANGLE wrapper noise e.g. "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Direct3D11...)"
+  const cleanLabel = rawRenderer
+    .replace(/^ANGLE\s*\(([^,]+,\s*)?/i, "")
+    .replace(/\s*(Direct3D11|OpenGL|Metal|Vulkan|vs_\d.*|\)$).*$/i, "")
+    .trim();
+
+  // 1. Mobile iOS / iPadOS check
+  if (/iphone|ipad/i.test(ua)) {
+    return {
+      architectureLabel: "Apple Mobile",
+      rendererSummary: cleanLabel || "Apple Mobile GPU",
+      platformId: "apple-silicon",
+      suggestedPresetId: "apple-iphone-pro",
+      approximateRamGb: 8,
+      memoryMasked: true,
+    };
   }
 
+  // 2. Apple Silicon Mac
+  if (
+    lower.includes("apple m") ||
+    lower.includes("apple gpu") ||
+    (lower.includes("macintosh") && lower.includes("apple"))
+  ) {
+    const presetId = lower.includes("ultra")
+      ? "apple-m-ultra"
+      : lower.includes("max")
+        ? "apple-m-max"
+        : lower.includes("pro")
+          ? "apple-m-pro"
+          : "apple-m-base";
+    return {
+      architectureLabel: "Apple Silicon",
+      rendererSummary: cleanLabel || "Apple Silicon GPU",
+      platformId: "apple-silicon",
+      suggestedPresetId: presetId,
+      approximateRamGb: approxRam,
+      memoryMasked: true,
+    };
+  }
+
+  // 3. Datacenter / Workstation NVIDIA
+  if (/\b(b200|h200|h100|a100|l40s|rtx 6000|a10g|nvidia l4)\b/i.test(lower)) {
+    const presetId = lower.includes("b200")
+      ? "cloud-b200-192"
+      : lower.includes("h200")
+        ? "cloud-h200-141"
+        : lower.includes("h100") || lower.includes("a100")
+          ? "cloud-h100-80"
+          : lower.includes("l40s") || lower.includes("6000")
+            ? "cloud-l40s-48"
+            : "cloud-l4-24";
+    return {
+      architectureLabel: "NVIDIA Datacenter GPU",
+      rendererSummary: cleanLabel || "NVIDIA Datacenter GPU",
+      platformId: "workstation-cloud",
+      suggestedPresetId: presetId,
+      approximateRamGb: approxRam,
+      memoryMasked: true,
+    };
+  }
+
+  // 4. AMD Strix Halo Unified APU
+  if (/\b(8060s|8050s|ryzen ai max)\b/i.test(lower)) {
+    return {
+      architectureLabel: "AMD Strix Halo",
+      rendererSummary: cleanLabel || "AMD Ryzen AI Max (Strix Halo)",
+      platformId: "gaming-gpu",
+      suggestedPresetId: "apu-amd-strix-halo",
+      approximateRamGb: approxRam,
+      memoryMasked: true,
+    };
+  }
+
+  // 5. Consumer NVIDIA GeForce RTX / GTX
+  if (/\b(rtx|geforce|nvidia)\b/i.test(lower)) {
+    const presetId = lower.includes("5090")
+      ? "gpu-rtx-5090-32"
+      : lower.includes("4090") || lower.includes("3090")
+        ? "gpu-rtx-4090-24"
+        : /\b(4080|5080|5070 ti|4070 ti)\b/i.test(lower)
+          ? "gpu-rtx-4080-16"
+          : /\b(4070|5070|3060)\b/i.test(lower)
+            ? "gpu-rtx-4070-12"
+            : /\b(4060|5060|3070|3080)\b/i.test(lower)
+              ? "gpu-rtx-4060-8"
+              : /\b(4050|3050|2050)\b/i.test(lower)
+                ? "gpu-rtx-4050-6"
+                : "gpu-rtx-4060-8";
+    return {
+      architectureLabel: cleanLabel || "NVIDIA GeForce",
+      rendererSummary: cleanLabel || "NVIDIA GeForce GPU",
+      platformId: "gaming-gpu",
+      suggestedPresetId: presetId,
+      approximateRamGb: approxRam,
+      memoryMasked: true,
+    };
+  }
+
+  // 6. Discrete AMD Radeon RX
+  if (
+    /\bradeon\s*rx\b/i.test(lower) ||
+    /\b(7900|7800|7700|7600|6800|6700|9070)\b/i.test(lower)
+  ) {
+    const presetId = lower.includes("7900")
+      ? "gpu-amd-7900xtx-24"
+      : /\b(7800|7700|6800|6700|9070)\b/i.test(lower)
+        ? "gpu-amd-rx7800xt-16"
+        : "gpu-amd-rx7600-8";
+    return {
+      architectureLabel: cleanLabel || "AMD Radeon RX",
+      rendererSummary: cleanLabel || "AMD Radeon GPU",
+      platformId: "gaming-gpu",
+      suggestedPresetId: presetId,
+      approximateRamGb: approxRam,
+      memoryMasked: true,
+    };
+  }
+
+  // 7. Integrated / CPU fallback
+  if (cleanLabel || approxRam) {
+    const isArm = /snapdragon|qualcomm|arm64/i.test(lower);
+    const isAmd = /amd|radeon/i.test(lower);
+    return {
+      architectureLabel: cleanLabel
+        ? cleanLabel
+        : isArm
+          ? "ARM / Snapdragon"
+          : isAmd
+            ? "AMD Ryzen CPU"
+            : "Intel / System RAM",
+      rendererSummary: cleanLabel || "Integrated Graphics (System RAM)",
+      platformId: "standard-pc",
+      suggestedPresetId: isArm
+        ? "cpu-snapdragon-arm"
+        : isAmd
+          ? "cpu-amd-ryzen"
+          : "cpu-intel-core",
+      approximateRamGb: approxRam,
+      memoryMasked: true,
+    };
+  }
+
+  return null;
+}
+
+function readWebGlRendererString(): string {
   let rawRenderer = "";
   try {
     const canvas = document.createElement("canvas");
@@ -40,137 +186,79 @@ export function detectLocalHardwareInBrowser(): DetectedLocalHardwareHint | null
   } catch {
     // Ignore restricted canvas contexts
   }
+  return rawRenderer;
+}
 
+/**
+ * 100% client-side, zero-telemetry WebGL hardware hint detector.
+ * Reads GPU renderer metadata exposed locally by the browser to pre-select the user's
+ * platform & preset without sending a single byte over the network.
+ */
+export function detectLocalHardwareInBrowser(): DetectedLocalHardwareHint | null {
+  if (typeof window === "undefined" || typeof document === "undefined") {
+    return null;
+  }
+
+  const rawRenderer = readWebGlRendererString();
   const navWithMem = navigator as Navigator & { deviceMemory?: number };
   const approxRam =
     typeof navWithMem.deviceMemory === "number" && navWithMem.deviceMemory >= 2
       ? navWithMem.deviceMemory
       : null;
 
-  const ua = navigator.userAgent || "";
-  const lower = `${rawRenderer} ${ua}`.toLowerCase();
+  return classifyRendererString(rawRenderer, navigator.userAgent || "", approxRam);
+}
 
-  // Clean ANGLE wrapper noise e.g. "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Direct3D11...)"
-  const cleanLabel = rawRenderer
-    .replace(/^ANGLE\s*\(([^,]+,\s*)?/i, "")
-    .replace(/\s*(Direct3D11|OpenGL|Metal|Vulkan|vs_\d.*|\)$).*$/i, "")
-    .trim();
-
-  // 1. Mobile iOS / iPadOS check
-  if (/iphone|ipad/i.test(ua)) {
-    return {
-      rendererSummary: cleanLabel || "Apple Mobile GPU",
-      platformId: "apple-silicon",
-      suggestedPresetId: "apple-iphone-pro",
-      approximateRamGb: 8,
-    };
+/**
+ * Async enhancement that also probes WebGPU adapter.info when available,
+ * gracefully falling back to WebGL if WebGPU is unavailable or masked.
+ */
+export async function detectLocalHardwareInBrowserAsync(): Promise<DetectedLocalHardwareHint | null> {
+  if (typeof window === "undefined" || typeof document === "undefined") {
+    return null;
   }
 
-  // 2. Apple Silicon Mac
-  if (
-    lower.includes("apple m") ||
-    (lower.includes("macintosh") && lower.includes("apple"))
-  ) {
-    const presetId = lower.includes("ultra")
-      ? "apple-m-ultra"
-      : lower.includes("max")
-        ? "apple-m-max"
-        : lower.includes("pro")
-          ? "apple-m-pro"
-          : "apple-m-base";
-    return {
-      rendererSummary: cleanLabel || "Apple Silicon GPU",
-      platformId: "apple-silicon",
-      suggestedPresetId: presetId,
-      approximateRamGb: approxRam,
-    };
+  let webGpuSummary = "";
+  try {
+    const navGpu = (
+      navigator as Navigator & {
+        gpu?: {
+          requestAdapter?: () => Promise<{
+            info?: {
+              description?: string;
+              vendor?: string;
+              architecture?: string;
+            };
+          } | null>;
+        };
+      }
+    ).gpu;
+
+    if (navGpu?.requestAdapter) {
+      const adapter = await navGpu.requestAdapter();
+      const info = adapter?.info;
+      if (info) {
+        webGpuSummary = [info.description, info.vendor, info.architecture]
+          .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+          .join(" ")
+          .trim();
+      }
+    }
+  } catch {
+    // Ignore restricted WebGPU contexts
   }
 
-  // 3. Datacenter / Workstation NVIDIA
-  if (/\b(b200|h200|h100|a100|l40s|rtx 6000|a10g|nvidia l4)\b/i.test(lower)) {
-    const presetId = lower.includes("b200")
-      ? "cloud-b200-192"
-      : lower.includes("h200")
-        ? "cloud-h200-141"
-        : lower.includes("h100") || lower.includes("a100")
-          ? "cloud-h100-80"
-          : lower.includes("l40s") || lower.includes("6000")
-            ? "cloud-l40s-48"
-            : "cloud-l4-24";
-    return {
-      rendererSummary: cleanLabel || "NVIDIA Datacenter GPU",
-      platformId: "workstation-cloud",
-      suggestedPresetId: presetId,
-      approximateRamGb: approxRam,
-    };
-  }
+  const webGlRenderer = readWebGlRendererString();
+  const combinedRenderer = webGlRenderer || webGpuSummary;
+  const navWithMem = navigator as Navigator & { deviceMemory?: number };
+  const approxRam =
+    typeof navWithMem.deviceMemory === "number" && navWithMem.deviceMemory >= 2
+      ? navWithMem.deviceMemory
+      : null;
 
-  // 4. AMD Strix Halo Unified APU
-  if (/\b(8060s|8050s|ryzen ai max)\b/i.test(lower)) {
-    return {
-      rendererSummary: cleanLabel || "AMD Ryzen AI Max (Strix Halo)",
-      platformId: "gaming-gpu",
-      suggestedPresetId: "apu-amd-strix-halo",
-      approximateRamGb: approxRam,
-    };
-  }
-
-  // 5. Consumer NVIDIA GeForce RTX / GTX
-  if (/\b(rtx|geforce|nvidia)\b/i.test(lower)) {
-    const presetId = lower.includes("5090")
-      ? "gpu-rtx-5090-32"
-      : lower.includes("4090") || lower.includes("3090")
-        ? "gpu-rtx-4090-24"
-        : /\b(4080|5080|5070 ti|4070 ti)\b/i.test(lower)
-          ? "gpu-rtx-4080-16"
-          : /\b(4070|5070|3060)\b/i.test(lower)
-            ? "gpu-rtx-4070-12"
-            : /\b(4060|5060|3070|3080)\b/i.test(lower)
-              ? "gpu-rtx-4060-8"
-              : /\b(4050|3050|2050)\b/i.test(lower)
-                ? "gpu-rtx-4050-6"
-                : "gpu-rtx-4060-8";
-    return {
-      rendererSummary: cleanLabel || "NVIDIA GeForce GPU",
-      platformId: "gaming-gpu",
-      suggestedPresetId: presetId,
-      approximateRamGb: approxRam,
-    };
-  }
-
-  // 6. Discrete AMD Radeon RX
-  if (
-    /\bradeon\s*rx\b/i.test(lower) ||
-    /\b(7900|7800|7700|7600|6800|6700|9070)\b/i.test(lower)
-  ) {
-    const presetId = lower.includes("7900")
-      ? "gpu-amd-7900xtx-24"
-      : /\b(7800|7700|6800|6700|9070)\b/i.test(lower)
-        ? "gpu-amd-rx7800xt-16"
-        : "gpu-amd-rx7600-8";
-    return {
-      rendererSummary: cleanLabel || "AMD Radeon GPU",
-      platformId: "gaming-gpu",
-      suggestedPresetId: presetId,
-      approximateRamGb: approxRam,
-    };
-  }
-
-  // 7. Integrated / CPU fallback
-  if (cleanLabel || approxRam) {
-    const isArm = /snapdragon|qualcomm|arm64/i.test(lower);
-    const isAmd = /amd|radeon/i.test(lower);
-    return {
-      rendererSummary: cleanLabel || "Integrated Graphics (System RAM)",
-      platformId: "standard-pc",
-      suggestedPresetId: isArm
-        ? "cpu-snapdragon-arm"
-        : isAmd
-          ? "cpu-amd-ryzen"
-          : "cpu-intel-core",
-      approximateRamGb: approxRam,
-    };
-  }
-
-  return null;
+  return classifyRendererString(
+    combinedRenderer,
+    navigator.userAgent || "",
+    approxRam
+  );
 }

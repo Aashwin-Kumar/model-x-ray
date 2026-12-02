@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { OriginProfile } from "../origin-engine";
 
 export type HardwareTierId =
   | "standard-pc"
@@ -389,6 +390,7 @@ export interface InstallationSnippet {
   readonly language: "bash" | "python";
   readonly code: string;
   readonly note: string;
+  readonly requiresGgufConversion?: boolean;
 }
 
 export interface MemoryPrecisionOption {
@@ -555,13 +557,27 @@ export interface RecommendedAlternative {
   readonly parameterDisplay: string;
   readonly parameterBillions: number | null;
   readonly requiredMemoryGb: number | null;
+  readonly memoryPrecisionLabel?: "Q4" | "BF16" | "FP16";
+  readonly fp16MemoryGb?: number | null;
+  readonly int4MemoryGb?: number | null;
+  readonly nativePrecision?: string | null;
+  readonly maxContextTokens?: number | null;
   readonly downloads30d: number;
   readonly likes: number;
   readonly hostedInference: boolean;
   readonly licenseStatus: LicenseStatus;
+  readonly licenseName?: string | null;
+  readonly licenseBadge?: string;
+  readonly gated?: boolean;
   readonly reason: string;
   readonly laptopLevel: CompatibilityLevel;
   readonly laptopLabel: string;
+}
+
+export interface ChatTemplateCapabilities {
+  readonly toolCalling: boolean;
+  readonly reasoning: boolean;
+  readonly systemPrompt: boolean;
 }
 
 export interface ModelXRayReport {
@@ -578,6 +594,8 @@ export interface ModelXRayReport {
   lastModified: string | null;
   libraryName: string | null;
   gated: boolean;
+  origin?: OriginProfile;
+  chatCapabilities?: ChatTemplateCapabilities;
   tags: readonly string[];
   hostedInference: HostedInferenceInfo;
   hardware: HardwareAnalysis;

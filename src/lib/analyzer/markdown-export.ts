@@ -3,7 +3,10 @@ import type { ModelXRayReport } from "./types";
 /**
  * Formats a ModelXRayReport into clean GitHub-Flavored Markdown for clipboard export.
  */
-export function formatReportAsMarkdown(report: ModelXRayReport): string {
+export function formatReportAsMarkdown(
+  report: ModelXRayReport,
+  shareUrl?: string
+): string {
   const lines: string[] = [];
 
   lines.push(`# Model X-Ray: ${report.repoId}`);
@@ -84,5 +87,9 @@ export function formatReportAsMarkdown(report: ModelXRayReport): string {
   }
 
   lines.push(`_Generated deterministically by Model X-Ray on ${report.analyzedAt}_`);
+  if (shareUrl) {
+    lines.push("");
+    lines.push(`**Interactive Verdict:** ${shareUrl}`);
+  }
   return lines.join("\n");
 }

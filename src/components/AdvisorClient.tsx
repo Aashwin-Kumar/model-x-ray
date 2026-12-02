@@ -620,9 +620,18 @@ export function AdvisorClient() {
                               ~{topPick.requiredMemoryGb} GB
                             </span>{" "}
                             of {topPick.usableMemoryGb} GB usable
-                            {topPick.estTokPerSec
-                              ? ` · est. ${topPick.estTokPerSec} tok/s`
-                              : ""}
+                            {topPick.estTokPerSec ? (
+                              <>
+                                {" "}
+                                ·{" "}
+                                <span
+                                  title={`Bandwidth-bound decode estimate: memory bus bandwidth ÷ ~${topPick.weightsMemoryGb ?? topPick.requiredMemoryGb} GB active weights ≈ ${topPick.estTokPerSec} tok/s`}
+                                  className="cursor-help border-b border-dotted border-[var(--text-muted)] tabular-nums"
+                                >
+                                  est. {topPick.estTokPerSec} tok/s
+                                </span>
+                              </>
+                            ) : null}
                             {topPick.safeContextTokens
                               ? ` · ~${Math.round(topPick.safeContextTokens / 1000)}k max ctx`
                               : ""}
@@ -676,10 +685,17 @@ export function AdvisorClient() {
                           </span>
                         </p>
                         <p className="text-xs text-[var(--accent-text)]">
-                          {topPick.estTokPerSec
-                            ? `est. ${topPick.estTokPerSec} tok/s`
-                            : extractSpeedNote(topPick.hardwareSummary) ??
-                              "Verified memory fit"}
+                          {topPick.estTokPerSec ? (
+                            <span
+                              title={`Bandwidth-bound decode estimate: memory bus bandwidth ÷ ~${topPick.weightsMemoryGb ?? topPick.requiredMemoryGb} GB active weights ≈ ${topPick.estTokPerSec} tok/s`}
+                              className="cursor-help border-b border-dotted border-[var(--accent-border)] tabular-nums"
+                            >
+                              est. {topPick.estTokPerSec} tok/s
+                            </span>
+                          ) : (
+                            extractSpeedNote(topPick.hardwareSummary) ??
+                            "Verified memory fit"
+                          )}
                         </p>
                       </dd>
                     ) : (

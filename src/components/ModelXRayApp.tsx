@@ -9,6 +9,15 @@ import {
   patchCachedReportUnderstanding,
   setCachedReport,
 } from "@/lib/client-cache";
+import {
+  applyHardwareToUrlSearchParams,
+  HARDWARE_QUERY_KEYS,
+  parseHardwareFromSearchParams,
+  resolveInitialHardwareInput,
+  saveHardwareProfile,
+  stripModelSpecificFields,
+  syncHardwareToBrowserUrl,
+} from "@/lib/hardware-persistence";
 import { AnalysisLoadingState } from "./AnalysisLoadingState";
 import { DiscoverySection } from "./DiscoverySection";
 import { ErrorAlert, type ApiErrorState } from "./ErrorAlert";
@@ -56,8 +65,10 @@ export function ModelXRayApp() {
   const lastAttemptedModelRef = useRef<string>("");
   const currentRepoIdRef = useRef<string | null>(null);
   const hasInAppHistoryRef = useRef<boolean>(false);
+  const hardwareInputRef = useRef<HardwareCheckInput | null>(null);
 
   currentRepoIdRef.current = report?.repoId ?? null;
+  hardwareInputRef.current = hardwareInput;
 
   const clearAiTimers = useRef<(() => void) | null>(null);
 
@@ -208,21 +219,38 @@ export function ModelXRayApp() {
         if (typeof window !== "undefined") {
           const url = new URL(window.location.href);
           const prevModel = url.searchParams.get("model");
+          const isModelSwitch =
+            Boolean(prevModel) &&
+            prevModel!.toLowerCase() !== cached.repoId.toLowerCase();
+          const effectiveHw = isModelSwitch
+            ? stripModelSpecificFields(hardwareInputRef.current)
+            : hardwareInputRef.current;
+
+          if (isModelSwitch && effectiveHw !== hardwareInputRef.current) {
+            hardwareInputRef.current = effectiveHw;
+            setHardwareInput(effectiveHw);
+          }
+
           url.searchParams.set("model", cached.repoId);
-          if (prevModel?.toLowerCase() !== cached.repoId.toLowerCase()) {
+          if (isModelSwitch) {
             url.searchParams.delete("hw");
           }
+          applyHardwareToUrlSearchParams(url.searchParams, effectiveHw, {
+            includeQuant: !isModelSwitch,
+          });
+
+          const nextStage = effectiveHw ? "results" : "pick-system";
           const nextHref = url.toString();
           if (!options?.skipHistoryPush && nextHref !== window.location.href) {
             window.history.pushState(
-              { mxrModel: cached.repoId, mxrHwStage: "pick-system" },
+              { mxrModel: cached.repoId, mxrHwStage: nextStage },
               "",
               nextHref
             );
             hasInAppHistoryRef.current = true;
           } else {
             window.history.replaceState(
-              { mxrModel: cached.repoId, mxrHwStage: "pick-system" },
+              { mxrModel: cached.repoId, mxrHwStage: nextStage },
               "",
               nextHref
             );
@@ -318,21 +346,38 @@ export function ModelXRayApp() {
         if (typeof window !== "undefined") {
           const url = new URL(window.location.href);
           const prevModel = url.searchParams.get("model");
+          const isModelSwitch =
+            Boolean(prevModel) &&
+            prevModel!.toLowerCase() !== typedReport.repoId.toLowerCase();
+          const effectiveHw = isModelSwitch
+            ? stripModelSpecificFields(hardwareInputRef.current)
+            : hardwareInputRef.current;
+
+          if (isModelSwitch && effectiveHw !== hardwareInputRef.current) {
+            hardwareInputRef.current = effectiveHw;
+            setHardwareInput(effectiveHw);
+          }
+
           url.searchParams.set("model", typedReport.repoId);
-          if (prevModel?.toLowerCase() !== typedReport.repoId.toLowerCase()) {
+          if (isModelSwitch) {
             url.searchParams.delete("hw");
           }
+          applyHardwareToUrlSearchParams(url.searchParams, effectiveHw, {
+            includeQuant: !isModelSwitch,
+          });
+
+          const nextStage = effectiveHw ? "results" : "pick-system";
           const nextHref = url.toString();
           if (!options?.skipHistoryPush && nextHref !== window.location.href) {
             window.history.pushState(
-              { mxrModel: typedReport.repoId, mxrHwStage: "pick-system" },
+              { mxrModel: typedReport.repoId, mxrHwStage: nextStage },
               "",
               nextHref
             );
             hasInAppHistoryRef.current = true;
           } else {
             window.history.replaceState(
-              { mxrModel: typedReport.repoId, mxrHwStage: "pick-system" },
+              { mxrModel: typedReport.repoId, mxrHwStage: nextStage },
               "",
               nextHref
             );
@@ -387,6 +432,14 @@ export function ModelXRayApp() {
   useEffect(() => {
     if (typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
+
+    // Priority: URL query params > localStorage > default 01 state
+    const initialHardware = resolveInitialHardwareInput(params);
+    if (initialHardware) {
+      hardwareInputRef.current = initialHardware;
+      setHardwareInput(initialHardware);
+    }
+
     const initialModel = params.get("model");
     if (initialModel && initialModel.trim().length > 0) {
       setInput(initialModel);
@@ -395,6 +448,12 @@ export function ModelXRayApp() {
 
     const handlePopState = () => {
       const nextParams = new URLSearchParams(window.location.search);
+      const nextUrlHardware = parseHardwareFromSearchParams(nextParams);
+      if (nextUrlHardware) {
+        hardwareInputRef.current = nextUrlHardware;
+        setHardwareInput(nextUrlHardware);
+      }
+
       const nextModel = nextParams.get("model")?.trim() ?? "";
       if (!nextModel) {
         abortRef.current?.abort();
@@ -431,6 +490,19 @@ export function ModelXRayApp() {
     };
   }, [runAnalysis]);
 
+  const handleApplyHardwareInput = useCallback((nextInput: HardwareCheckInput) => {
+    saveHardwareProfile(nextInput);
+    hardwareInputRef.current = nextInput;
+    setHardwareInput(nextInput);
+    syncHardwareToBrowserUrl(nextInput);
+  }, []);
+
+  const handleClearHardwareInput = useCallback(() => {
+    hardwareInputRef.current = null;
+    setHardwareInput(null);
+    syncHardwareToBrowserUrl(null);
+  }, []);
+
   const handleReset = () => {
     abortRef.current?.abort();
     aiAbortRef.current?.abort();
@@ -442,10 +514,16 @@ export function ModelXRayApp() {
     setError(null);
     setIsLoading(false);
     setAiStatus("idle");
+    const portableHw = stripModelSpecificFields(hardwareInputRef.current);
+    hardwareInputRef.current = portableHw;
+    setHardwareInput(portableHw);
     if (typeof window !== "undefined") {
       const url = new URL(window.location.href);
       url.searchParams.delete("model");
       url.searchParams.delete("hw");
+      for (const key of HARDWARE_QUERY_KEYS) {
+        url.searchParams.delete(key);
+      }
       if (url.toString() !== window.location.href) {
         window.history.pushState({ mxrView: "discovery" }, "", url.toString());
         hasInAppHistoryRef.current = true;
@@ -556,8 +634,8 @@ export function ModelXRayApp() {
               onRetryAi={handleRetryAi}
               onDismissAiNotice={() => setAiStatus("idle")}
               hardwareInput={hardwareInput}
-              onApplyHardwareInput={setHardwareInput}
-              onClearHardwareInput={() => setHardwareInput(null)}
+              onApplyHardwareInput={handleApplyHardwareInput}
+              onClearHardwareInput={handleClearHardwareInput}
               onSelectModel={runAnalysis}
             />
           )}

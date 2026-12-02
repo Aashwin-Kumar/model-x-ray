@@ -5,15 +5,30 @@ import {
   AlertCircle,
   ArrowUpRight,
   BarChart3,
+  Brain,
   Check,
   ChevronDown,
+  Code2,
   Copy,
+  Eye,
+  FileText,
+  Globe,
+  Info,
+  Languages,
+  Layers,
   Lock,
+  MessageSquare,
+  Mic,
   RefreshCw,
   Scale,
+  Search,
+  ShieldCheck,
   Sparkles,
   Terminal,
+  TrendingUp,
   WifiOff,
+  Wrench,
+  Zap,
 } from "lucide-react";
 import {
   EthernetPortIcon,
@@ -29,15 +44,23 @@ import {
   evaluateHardwareCompatibility,
   type HardwareCheckInput,
 } from "@/lib/analyzer/compatibility-engine";
+import {
+  customizeSnippetForWizard,
+  estimateSnippetDownloadBytes,
+  estimateSnippetDownloadLabel,
+} from "@/lib/analyzer/installation-engine";
 import { formatReportAsMarkdown } from "@/lib/analyzer/markdown-export";
 import type { SmartAlternativeMatch } from "@/lib/analyzer/smart-alternatives";
 import type {
   LicenseStatus,
   ModelXRayReport,
+  RecommendedAlternative,
   VerifiedModelMetadata,
 } from "@/lib/analyzer/types";
 import { bytesToGiB } from "@/lib/analyzer/units";
+import { resolveModelOrigin } from "@/lib/origin-engine";
 import { HardwareSelector } from "./HardwareSelector";
+import { ModelCompareModal } from "./ModelCompareModal";
 
 export type AiUnderstandingStatus =
   | "idle"
@@ -161,6 +184,101 @@ function parseBoundedScorePercent(
   return null;
 }
 
+function formatEtaSeconds(seconds: number): string {
+  if (seconds < 60) return `~${Math.max(1, Math.round(seconds))} sec`;
+  const mins = seconds / 60;
+  if (mins < 60) return `~${Math.max(1, Math.round(mins))} min`;
+  const hrs = mins / 60;
+  return `~${hrs.toFixed(1)} hr`;
+}
+
+function getTaskFitIcon(task: string, detail: string) {
+  const text = `${task} ${detail}`.toLowerCase();
+  if (/\b(image|vision|photo|picture|screenshot|ocr|visual|video|diagram)\b/.test(text)) {
+    return Eye;
+  }
+  if (/\b(cod(?:e|ing)|program|debug|software|developer|sql|script|python|javascript)\b/.test(text)) {
+    return Code2;
+  }
+  if (/\b(reason|math|logic|think|problem|analy|science|proof)\b/.test(text)) {
+    return Brain;
+  }
+  if (/\b(audio|speech|voice|transcrib|whisper|spoken|sound)\b/.test(text)) {
+    return Mic;
+  }
+  if (/\b(embed|search|rag|retriev|vector|semantic|similar|rerank)\b/.test(text)) {
+    return Search;
+  }
+  if (/\b(translat|multilingual|language)\b/.test(text)) {
+    return Languages;
+  }
+  if (/\b(tool|agent|function|workflow|api|automat)\b/.test(text)) {
+    return Wrench;
+  }
+  if (/\b(summar|document|extract|json|structur|report|classif)\b/.test(text)) {
+    return FileText;
+  }
+  if (/\b(chat|convers|writ|email|draft|assistant|q&a|question|instruct)\b/.test(text)) {
+    return MessageSquare;
+  }
+  return Layers;
+}
+
+function getHighlightIcon(text: string) {
+  const lower = text.toLowerCase();
+  if (/\b(language|english|multilingual|global|translat)\b/.test(lower)) {
+    return Globe;
+  }
+  if (/\b(commercial|licen[cs]e|apache|mit|open[- ]?source|permissive)\b/.test(lower)) {
+    return Scale;
+  }
+  if (/\b(fast|speed|lightweight|compact|small|laptop|edge|efficient|low[- ]?latency)\b/.test(lower)) {
+    return Zap;
+  }
+  if (/\b(context|token|long|window|memory|document)\b/.test(lower)) {
+    return Layers;
+  }
+  if (/\b(benchmark|score|accura|perform|quality|outperform|strong)\b/.test(lower)) {
+    return TrendingUp;
+  }
+  if (/\b(local|offline|privac|secur|on[- ]?prem|self[- ]?host)\b/.test(lower)) {
+    return ShieldCheck;
+  }
+  return Sparkles;
+}
+
+interface DownloadEtaRow {
+  readonly label: string;
+  readonly eta: string;
+}
+
+function buildDownloadEtaRows(bytes: number | null): readonly DownloadEtaRow[] {
+  if (!bytes || bytes <= 0) return [];
+  const bits = bytes * 8;
+  const rows: DownloadEtaRow[] = [
+    { label: "100 Mbps", eta: formatEtaSeconds(bits / 100_000_000) },
+    { label: "1 Gbps", eta: formatEtaSeconds(bits / 1_000_000_000) },
+  ];
+
+  if (typeof navigator !== "undefined") {
+    const conn = (
+      navigator as Navigator & { connection?: { downlink?: number } }
+    ).connection;
+    if (
+      typeof conn?.downlink === "number" &&
+      Number.isFinite(conn.downlink) &&
+      conn.downlink > 0
+    ) {
+      rows.push({
+        label: `Your link (~${conn.downlink} Mbps)`,
+        eta: formatEtaSeconds(bits / (conn.downlink * 1_000_000)),
+      });
+    }
+  }
+
+  return rows;
+}
+
 export function ReportDashboard({
   report,
   aiStatus = "idle",
@@ -182,11 +300,14 @@ export function ReportDashboard({
   const [isLoadingSmartMatches, setIsLoadingSmartMatches] = useState(false);
 
   const [isAiExpanded, setIsAiExpanded] = useState(false);
+  const [compareAlternative, setCompareAlternative] =
+    useState<RecommendedAlternative | null>(null);
 
-  // Reset selected install snippet and AI dropdown state when switching models
+  // Reset selected install snippet, compare modal, and AI dropdown state when switching models
   useEffect(() => {
     setUserPickedInstallId(null);
     setIsAiExpanded(false);
+    setCompareAlternative(null);
   }, [report.repoId]);
 
   const verifiedMeta: VerifiedModelMetadata = useMemo(
@@ -322,6 +443,47 @@ export function ReportDashboard({
     report.installation[0] ??
     null;
 
+  const liveSnippetCode = useMemo(() => {
+    if (!activeSnippet) return "";
+    return customizeSnippetForWizard(activeSnippet, {
+      contextTokens:
+        compatibility?.contextTokensUsed ?? hardwareInput?.contextTokens ?? null,
+      selectedVariant: compatibility?.selectedVariant ?? null,
+      kvPrecision:
+        compatibility?.kvPrecisionUsed ?? hardwareInput?.kvPrecision ?? "fp16",
+      gated: report.gated,
+    });
+  }, [
+    activeSnippet,
+    compatibility?.contextTokensUsed,
+    compatibility?.selectedVariant,
+    compatibility?.kvPrecisionUsed,
+    hardwareInput?.contextTokens,
+    hardwareInput?.kvPrecision,
+    report.gated,
+  ]);
+
+  const activeDownloadBytes = useMemo(() => {
+    if (!activeSnippet) return null;
+    return estimateSnippetDownloadBytes(activeSnippet, {
+      selectedVariant: compatibility?.selectedVariant ?? null,
+      hardware: report.hardware,
+    });
+  }, [activeSnippet, compatibility?.selectedVariant, report.hardware]);
+
+  const activeDownloadLabel = useMemo(() => {
+    if (!activeSnippet) return null;
+    return estimateSnippetDownloadLabel(activeSnippet, {
+      selectedVariant: compatibility?.selectedVariant ?? null,
+      hardware: report.hardware,
+    });
+  }, [activeSnippet, compatibility?.selectedVariant, report.hardware]);
+
+  const activeDownloadEtaRows = useMemo(
+    () => buildDownloadEtaRows(activeDownloadBytes),
+    [activeDownloadBytes]
+  );
+
   const activeUnderstanding = report.understanding;
   const isPrimarySourceOnly =
     activeUnderstanding.generatedBy === "primary-source-synthesis";
@@ -331,11 +493,16 @@ export function ReportDashboard({
 
   const handleCopyReport = async () => {
     try {
+      const shareUrl =
+        typeof window !== "undefined" ? window.location.href : undefined;
       await navigator.clipboard.writeText(
-        formatReportAsMarkdown({
-          ...report,
-          understanding: activeUnderstanding,
-        })
+        formatReportAsMarkdown(
+          {
+            ...report,
+            understanding: activeUnderstanding,
+          },
+          shareUrl
+        )
       );
       setCopiedReport(true);
       setTimeout(() => setCopiedReport(false), 1500);
@@ -358,6 +525,12 @@ export function ReportDashboard({
   const createdLabel = formatDate(report.createdAt);
   const updatedLabel = formatDate(report.lastModified);
   const heroFootprint = formatHeroFootprint(report.hardware);
+  const originProfile = useMemo(
+    () =>
+      report.origin ??
+      resolveModelOrigin(report.repoId, report.taxonomy.baseModel),
+    [report.origin, report.repoId, report.taxonomy.baseModel]
+  );
 
   const isLlmOrEmbeddingContextRelevant =
     report.hardware.workloadFamily === "llm" ||
@@ -375,16 +548,34 @@ export function ReportDashboard({
                 <img
                   src={report.authorAvatarUrl}
                   alt={`${report.author} logo`}
-                  width={20}
-                  height={20}
+                  width={28}
+                  height={28}
                   loading="lazy"
-                  className="h-5 w-5 shrink-0 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] object-cover"
+                  className="h-7 w-7 shrink-0 rounded-md border border-[var(--border-subtle)] bg-white p-0.5 object-contain"
                   onError={(e) => {
                     e.currentTarget.style.display = "none";
                   }}
                 />
               )}
               <span className="font-semibold text-[var(--text-primary)]">{report.author}</span>
+              {originProfile.displayBadge && (
+                <span
+                  title={
+                    originProfile.baseModelOrigin
+                      ? `Publisher Region: ${originProfile.displayBadge} · Base model origin: ${originProfile.baseModelOrigin.code} (${originProfile.baseModelOrigin.label})`
+                      : `Publisher Region: ${originProfile.displayBadge}`
+                  }
+                  className="font-tech inline-flex items-center gap-1.5 rounded-xs bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]"
+                >
+                  <span>{originProfile.displayBadge}</span>
+                  {originProfile.confidence === "verified_org" &&
+                    originProfile.baseModelOrigin && (
+                      <span className="text-[var(--text-muted)]">
+                        · Base: {originProfile.baseModelOrigin.code}
+                      </span>
+                    )}
+                </span>
+              )}
               {report.taxonomy.baseModel &&
                 report.taxonomy.baseModel.toLowerCase() !==
                   report.repoId.toLowerCase() && (
@@ -487,6 +678,31 @@ export function ReportDashboard({
                 <span className="inline-flex items-center gap-1.5 rounded-sm bg-[var(--bg-surface)] px-2.5 py-0.5 text-xs font-semibold text-[var(--text-primary)]">
                   <EthernetPortIcon className="h-3.5 w-3.5 text-[var(--accent-text)]" />
                   <span>Hosted API live</span>
+                </span>
+              )}
+
+              {report.chatCapabilities?.toolCalling && (
+                <span
+                  title="Detected tool / function calling support in tokenizer_config.json chat_template"
+                  className="font-tech rounded-sm bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]"
+                >
+                  Tool Calling
+                </span>
+              )}
+              {report.chatCapabilities?.reasoning && (
+                <span
+                  title="Detected reasoning / <think> token handling in tokenizer_config.json chat_template"
+                  className="font-tech rounded-sm bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]"
+                >
+                  Reasoning (&lt;think&gt;)
+                </span>
+              )}
+              {report.chatCapabilities?.systemPrompt && (
+                <span
+                  title="Detected explicit system role handling in tokenizer_config.json chat_template"
+                  className="font-tech rounded-sm bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]"
+                >
+                  System Prompt
                 </span>
               )}
             </div>
@@ -714,100 +930,123 @@ export function ReportDashboard({
                 </div>
               )}
 
-            <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+            <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
               {/* Card A: What You Can Use This Model For */}
-              <article className="flex flex-col justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-6 sm:p-8">
-                <div>
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="inline-block rounded-md bg-[var(--accent-soft)] px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-[0.1em] text-[var(--accent-text)]">
-                      Overview
-                    </span>
-                  </div>
-                  <h4 className="mt-3 text-xl font-bold tracking-tight text-[var(--text-primary)] sm:text-2xl">
-                    What you can use this model for
-                  </h4>
-
-                  <p className="mt-3 text-[15px] leading-relaxed text-[var(--text-secondary)]">
-                    {activeUnderstanding.plainSummary}
-                  </p>
-
+              <article className="flex flex-col rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] p-5 sm:p-6">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-tech inline-block rounded-xs bg-[var(--accent-soft)] px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--accent-text)]">
+                    Overview
+                  </span>
                   {activeUnderstanding.taskFit.length > 0 && (
-                    <ul className="mt-5 space-y-2.5">
-                      {activeUnderstanding.taskFit.map((item) => (
-                        <li
-                          key={item.task}
-                          className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 text-sm leading-relaxed"
-                        >
-                          <div className="flex items-start gap-2.5">
-                            <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-[var(--accent-soft)] text-[var(--accent-text)]">
-                              <Check aria-hidden="true" className="h-3.5 w-3.5 stroke-[2.5]" />
-                            </span>
-                            <div>
-                              <span className="font-bold text-[var(--text-primary)]">
-                                {item.task}:
-                              </span>{" "}
-                              <span className="text-[var(--text-secondary)]">{item.detail}</span>
-                            </div>
-                          </div>
-                        </li>
-                      ))}
-                    </ul>
+                    <span className="font-tech tabular-nums text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]">
+                      {String(activeUnderstanding.taskFit.length).padStart(2, "0")}{" "}
+                      Capabilities
+                    </span>
                   )}
                 </div>
+
+                <h4 className="mt-2.5 text-lg font-bold tracking-tight text-[var(--text-primary)] sm:text-xl">
+                  What you can use this model for
+                </h4>
+
+                <p className="mt-3 border-l-2 border-[var(--accent)]/60 pl-3.5 text-sm leading-relaxed text-[var(--text-secondary)]">
+                  {activeUnderstanding.plainSummary}
+                </p>
+
+                {activeUnderstanding.taskFit.length > 0 && (
+                  <ul className="mt-5 divide-y divide-[var(--border-subtle)] overflow-hidden rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)]/55">
+                    {activeUnderstanding.taskFit.map((item) => {
+                      const TaskIcon = getTaskFitIcon(item.task, item.detail);
+                      return (
+                        <li
+                          key={item.task}
+                          className="flex items-start gap-3 p-3.5 transition-colors hover:bg-[var(--bg-surface)]"
+                        >
+                          <span className="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-sm bg-[var(--accent-soft)] text-[var(--accent-text)]">
+                            <TaskIcon aria-hidden="true" className="h-3.5 w-3.5" />
+                          </span>
+                          <div className="min-w-0 space-y-0.5">
+                            <p className="text-sm font-semibold leading-snug text-[var(--text-primary)]">
+                              {item.task}
+                            </p>
+                            <p className="text-xs leading-relaxed text-[var(--text-secondary)] sm:text-[13px]">
+                              {item.detail}
+                            </p>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
               </article>
 
               {/* Card B: Why It Stands Out & What to Expect */}
-              <article className="flex flex-col justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-6 sm:p-8">
+              <article className="flex flex-col justify-between rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] p-5 sm:p-6">
                 <div>
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="inline-block rounded-md bg-[var(--accent-soft)] px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-[0.1em] text-[var(--accent-text)]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-tech inline-block rounded-xs bg-[var(--accent-soft)] px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--accent-text)]">
                       Why It Matters
                     </span>
+                    {activeUnderstanding.whyItsUseful.length > 0 && (
+                      <span className="font-tech tabular-nums text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]">
+                        {String(activeUnderstanding.whyItsUseful.length).padStart(2, "0")}{" "}
+                        Highlights
+                      </span>
+                    )}
                   </div>
-                  <h4 className="mt-3 text-xl font-bold tracking-tight text-[var(--text-primary)] sm:text-2xl">
+
+                  <h4 className="mt-2.5 text-lg font-bold tracking-tight text-[var(--text-primary)] sm:text-xl">
                     Why it stands out &amp; what to expect
                   </h4>
 
                   {activeUnderstanding.whyItsUseful.length > 0 ? (
-                    <ul className="mt-5 space-y-2.5">
-                      {activeUnderstanding.whyItsUseful.map((pt) => (
-                        <li
-                          key={pt.text}
-                          className="flex items-start gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 text-sm leading-relaxed"
-                        >
-                          <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-[var(--accent-soft)] text-[var(--accent-text)]">
-                            <Sparkles aria-hidden="true" className="h-3 w-3" />
-                          </span>
-                          <span className="font-medium text-[var(--text-secondary)]">{pt.text}</span>
-                        </li>
-                      ))}
+                    <ul className="mt-4 divide-y divide-[var(--border-subtle)] overflow-hidden rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)]/55">
+                      {activeUnderstanding.whyItsUseful.map((pt) => {
+                        const HighlightIcon = getHighlightIcon(pt.text);
+                        return (
+                          <li
+                            key={pt.text}
+                            className="flex items-start gap-3 p-3.5 transition-colors hover:bg-[var(--bg-surface)]"
+                          >
+                            <span className="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-sm bg-[var(--accent-soft)] text-[var(--accent-text)]">
+                              <HighlightIcon aria-hidden="true" className="h-3.5 w-3.5" />
+                            </span>
+                            <span className="text-xs leading-relaxed text-[var(--text-secondary)] sm:text-[13px]">
+                              {pt.text}
+                            </span>
+                          </li>
+                        );
+                      })}
                     </ul>
                   ) : (
                     <p className="mt-3 text-sm leading-relaxed text-[var(--text-secondary)]">
                       No extra highlights were listed beyond the main tasks on the left.
                     </p>
                   )}
-
-                  {activeUnderstanding.unverifiedOrMissing.filter(
-                    (item) => !/\b(config\.json|readme\.md|attention geometry)\b/i.test(item)
-                  ).length > 0 && (
-                    <div className="mt-5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 text-xs leading-relaxed text-[var(--text-secondary)]">
-                      <p className="font-bold uppercase tracking-wider text-[var(--text-primary)]">
-                        Good to keep in mind
-                      </p>
-                      <ul className="mt-1.5 space-y-1 font-medium">
-                        {activeUnderstanding.unverifiedOrMissing
-                          .filter(
-                            (item) =>
-                              !/\b(config\.json|readme\.md|attention geometry)\b/i.test(item)
-                          )
-                          .map((item) => (
-                            <li key={item}>• {item}</li>
-                          ))}
-                      </ul>
-                    </div>
-                  )}
                 </div>
+
+                {activeUnderstanding.unverifiedOrMissing.filter(
+                  (item) => !/\b(config\.json|readme\.md|attention geometry)\b/i.test(item)
+                ).length > 0 && (
+                  <div className="mt-5 rounded-sm border border-[var(--border-subtle)] border-l-2 border-l-[var(--warn-text)] bg-[var(--bg-surface)]/70 p-3.5 text-xs leading-relaxed text-[var(--text-secondary)]">
+                    <p className="font-tech inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.1em] text-[var(--warn-text)]">
+                      <Info className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>Good to keep in mind</span>
+                    </p>
+                    <ul className="mt-2 space-y-1.5">
+                      {activeUnderstanding.unverifiedOrMissing
+                        .filter(
+                          (item) =>
+                            !/\b(config\.json|readme\.md|attention geometry)\b/i.test(item)
+                        )
+                        .map((item) => (
+                          <li key={item} className="leading-relaxed">
+                            {item}
+                          </li>
+                        ))}
+                    </ul>
+                  </div>
+                )}
               </article>
             </div>
 
@@ -998,23 +1237,43 @@ export function ReportDashboard({
                 alt.requiredMemoryGb !== null &&
                 alt.requiredMemoryGb <= budgetGiB;
               const unknownFit = alt.requiredMemoryGb === null;
+              const precisionTag = alt.memoryPrecisionLabel ?? "Q4";
 
               return (
-                <button
+                <div
                   key={alt.repoId}
-                  type="button"
+                  role="button"
+                  tabIndex={0}
                   onClick={() => onSelectModel(alt.repoId)}
-                  className="group flex flex-col justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-6 text-left transition-colors hover:border-[var(--border-hover)] hover:bg-[var(--bg-surface)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)] focus:ring-offset-2 focus:ring-offset-[var(--bg-canvas)]"
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      onSelectModel(alt.repoId);
+                    }
+                  }}
+                  className="group flex cursor-pointer flex-col justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-6 text-left transition-colors hover:border-[var(--border-hover)] hover:bg-[var(--bg-surface)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)] focus:ring-offset-2 focus:ring-offset-[var(--bg-canvas)]"
                 >
                   <div>
                     <div className="flex items-start justify-between gap-2">
                       <p className="break-words [overflow-wrap:anywhere] text-xs font-semibold text-[var(--text-muted)]">
                         {alt.author}
                       </p>
-                      <ArrowUpRight
-                        aria-hidden="true"
-                        className="h-4 w-4 shrink-0 text-[var(--text-muted)] transition-colors group-hover:text-[var(--accent-text)]"
-                      />
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setCompareAlternative(alt);
+                          }}
+                          className="font-tech cursor-pointer rounded-xs border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] font-semibold text-[var(--text-secondary)] opacity-100 transition-all hover:border-[var(--accent-border)] hover:text-[var(--accent-text)] focus:outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-[var(--accent)] [@media(hover:hover)]:sm:opacity-0 [@media(hover:hover)]:sm:group-hover:opacity-100"
+                        >
+                          Compare
+                        </button>
+                        <ArrowUpRight
+                          aria-hidden="true"
+                          className="h-4 w-4 shrink-0 text-[var(--text-muted)] transition-colors group-hover:text-[var(--accent-text)]"
+                        />
+                      </div>
                     </div>
                     <h4 className="mt-1 line-clamp-1 text-lg font-extrabold text-[var(--text-primary)] group-hover:text-[var(--accent-text)]">
                       {alt.modelName}
@@ -1024,29 +1283,29 @@ export function ReportDashboard({
                     </p>
                   </div>
 
-                  <div className="mt-5 flex items-center justify-between border-t border-[var(--border-subtle)] pt-3.5 text-xs tabular-nums">
+                  <div className="mt-5 flex items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-3.5 text-xs tabular-nums">
                     {unknownFit ? (
                       <span className="font-semibold text-[var(--text-secondary)]">
                         {alt.hostedInference ? "Hosted API live" : alt.taskLabel}
                       </span>
                     ) : compatibility === null ? (
                       <span className="font-bold text-[var(--text-primary)]">
-                        Est. {alt.requiredMemoryGb} GiB memory
+                        Est. {alt.requiredMemoryGb} GiB ({precisionTag})
                       </span>
                     ) : fitsYourDevice ? (
                       <span className="inline-flex items-center gap-1.5 rounded-md bg-[var(--accent-soft)] px-2 py-0.5 font-bold text-[var(--accent-text)]">
-                        Fits your system ({alt.requiredMemoryGb} GiB)
+                        Fits your system ({alt.requiredMemoryGb} GiB · {precisionTag})
                       </span>
                     ) : (
                       <span className="inline-flex items-center gap-1.5 rounded-md bg-[var(--badge-negative-bg)] px-2 py-0.5 font-bold text-[var(--badge-negative-text)]">
-                        Needs {alt.requiredMemoryGb} GiB
+                        Needs {alt.requiredMemoryGb} GiB ({precisionTag})
                       </span>
                     )}
-                    <span className="font-medium text-[var(--text-muted)]">
+                    <span className="shrink-0 font-medium text-[var(--text-muted)]">
                       {formatCompact(alt.downloads30d)} / 30d
                     </span>
                   </div>
-                </button>
+                </div>
               );
             })}
           </div>
@@ -1096,26 +1355,65 @@ export function ReportDashboard({
               {activeSnippet.note}
             </p>
 
-            <div className="relative mt-4 overflow-hidden rounded-xl border border-[var(--code-border)] bg-[var(--code-bg)] p-5 text-[#F2F4EF]">
-              <button
-                type="button"
-                onClick={() => handleCopySnippet(activeSnippet.code)}
-                className="absolute right-3.5 top-3.5 inline-flex min-w-[78px] items-center justify-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[#151A17] px-3 py-1 text-xs font-semibold text-[#B7F52A] transition-colors hover:border-[#B7F52A] focus:outline-none focus:ring-2 focus:ring-[#B7F52A]"
-              >
-                {copiedInstall ? (
-                  <>
-                    <Check className="h-3.5 w-3.5 stroke-[2.5]" />
-                    <span>Copied</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="h-3.5 w-3.5" />
-                    <span>Copy</span>
-                  </>
+            <div className="relative mt-4 rounded-xl border border-[var(--code-border)] bg-[var(--code-bg)] p-5 text-[#F2F4EF]">
+              <div className="mb-3 flex flex-wrap items-center justify-end gap-2 sm:absolute sm:right-3.5 sm:top-3.5 sm:mb-0">
+                {activeDownloadLabel && (
+                  <span className="group/dl relative inline-flex items-center">
+                    <span
+                      tabIndex={activeDownloadEtaRows.length > 0 ? 0 : undefined}
+                      className={`font-tech tabular-nums rounded-md bg-[#151A17] px-2.5 py-1 text-[11px] font-medium text-[#9AA59C] ${
+                        activeDownloadEtaRows.length > 0
+                          ? "cursor-help underline decoration-dotted decoration-[#6c776e] underline-offset-2 focus:outline-none focus-visible:ring-1 focus-visible:ring-[#B7F52A]"
+                          : ""
+                      }`}
+                    >
+                      {activeDownloadLabel}
+                    </span>
+                    {activeDownloadEtaRows.length > 0 && (
+                      <span
+                        role="tooltip"
+                        className="pointer-events-none absolute bottom-full right-0 z-30 mb-2 w-56 rounded-md border border-[#2c362e] bg-[#121714] p-2.5 font-mono text-[10px] leading-snug text-[#d4ddd6] opacity-0 shadow-2xl transition-opacity duration-150 group-hover/dl:opacity-100 group-focus-within/dl:opacity-100"
+                      >
+                        <span className="mb-1.5 block text-[9px] font-semibold uppercase tracking-wider text-[#9AA59C]">
+                          Est. download time
+                        </span>
+                        <span className="block space-y-1 tabular-nums">
+                          {activeDownloadEtaRows.map((row) => (
+                            <span
+                              key={row.label}
+                              className="flex items-center justify-between gap-3"
+                            >
+                              <span className="text-[#9AA59C]">{row.label}</span>
+                              <span className="font-semibold text-[#f2f5f0]">
+                                {row.eta}
+                              </span>
+                            </span>
+                          ))}
+                        </span>
+                      </span>
+                    )}
+                  </span>
                 )}
-              </button>
-              <pre className="overflow-x-auto pr-20 font-mono text-xs leading-relaxed sm:text-[13px]">
-                <code>{activeSnippet.code}</code>
+                <button
+                  type="button"
+                  onClick={() => handleCopySnippet(liveSnippetCode)}
+                  className="inline-flex min-w-[78px] cursor-pointer items-center justify-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[#151A17] px-3 py-1 text-xs font-semibold text-[#B7F52A] transition-colors hover:border-[#B7F52A] focus:outline-none focus:ring-2 focus:ring-[#B7F52A]"
+                >
+                  {copiedInstall ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 stroke-[2.5]" />
+                      <span>Copied</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" />
+                      <span>Copy</span>
+                    </>
+                  )}
+                </button>
+              </div>
+              <pre className="overflow-x-auto font-mono text-xs leading-relaxed sm:pr-56 sm:text-[13px]">
+                <code>{liveSnippetCode}</code>
               </pre>
             </div>
           </article>
@@ -1170,6 +1468,22 @@ export function ReportDashboard({
                 </dd>
               </div>
             )}
+            <div>
+              <dt className="font-tech inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-muted)]">
+                <Globe className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" aria-hidden="true" />
+                <span>Publisher Region</span>
+              </dt>
+              <dd className="font-tech mt-1 text-sm font-semibold text-[var(--text-primary)]">
+                {originProfile.displayBadge ?? "Community · Unverified"}
+                {originProfile.confidence === "verified_org" &&
+                  originProfile.baseModelOrigin && (
+                    <span className="ml-1.5 text-xs font-normal text-[var(--text-muted)]">
+                      (Base: {originProfile.baseModelOrigin.code} ·{" "}
+                      {originProfile.baseModelOrigin.label})
+                    </span>
+                  )}
+              </dd>
+            </div>
             <div>
               <dt className="font-tech text-xs font-medium text-[var(--text-muted)]">Pipeline &amp; Library</dt>
               <dd className="font-tech mt-1 text-sm font-semibold text-[var(--text-primary)]">
@@ -1283,6 +1597,17 @@ export function ReportDashboard({
           )}
         </details>
       </section>
+
+      {compareAlternative && (
+        <ModelCompareModal
+          currentReport={report}
+          currentCompatibility={compatibility}
+          hardwareInput={hardwareInput}
+          alternative={compareAlternative}
+          onClose={() => setCompareAlternative(null)}
+          onSelectModel={onSelectModel}
+        />
+      )}
     </div>
   );
 }
