@@ -12,6 +12,10 @@ import type {
   ModelXRayReport,
   WorkloadFamily,
 } from "@/lib/analyzer/types";
+import {
+  resolveModelOrigin,
+  type JurisdictionCode,
+} from "@/lib/origin-engine";
 import { validateAdvisorSpec } from "./spec-validator";
 
 export type AdvisorTaskId = "chat" | "coding" | "speech" | "embeddings" | "image";
@@ -19,6 +23,7 @@ export type AdvisorDeploymentMode = "local-offline" | "private-cloud" | "hosted-
 export type AdvisorComputeMode = "cpu-only" | "apple-silicon" | "dedicated-gpu" | "cloud-gpu";
 export type AdvisorDataSensitivity = "public" | "internal" | "confidential";
 export type AdvisorPriority = "balanced" | "speed" | "quality" | "low-cost";
+export type AdvisorOriginFilter = "any" | "us-eu" | "exclude-regions";
 
 export interface AdvisorRequest {
   readonly task: AdvisorTaskId;
@@ -32,11 +37,33 @@ export interface AdvisorRequest {
   readonly vramGb?: number | null;
   readonly dataSensitivity: AdvisorDataSensitivity;
   readonly priority: AdvisorPriority;
+  readonly strictPrivacy?: boolean;
+  readonly originFilter?: AdvisorOriginFilter;
+  readonly excludedRegions?: readonly string[];
 }
 
 export interface AdvisorTaskSuitability {
   readonly task: string;
   readonly fit: "ideal" | "capable";
+}
+
+export interface AdvisorOriginSummary {
+  readonly code: JurisdictionCode;
+  readonly label: string;
+  readonly isOfficial: boolean;
+  readonly confidence: "verified_org" | "inherited_from_base" | "unverified";
+  readonly isCommonlyRestricted: boolean;
+}
+
+export interface AdvisorPlainEnglishSummary {
+  readonly speedLabel: string | null;
+  readonly contextLabel: string | null;
+  readonly headroomLabel: string | null;
+}
+
+export interface AdvisorTradeoffsSummary {
+  readonly gains: readonly string[];
+  readonly losses: readonly string[];
 }
 
 export interface AdvisorPrivacyAssessment {
@@ -51,6 +78,7 @@ export interface AdvisorRecommendation {
   readonly repoId: string;
   readonly modelName: string;
   readonly author: string;
+  readonly revision: string | null;
   readonly hubUrl: string;
   readonly filesUrl: string;
   readonly parameterDisplay: string;
@@ -71,6 +99,11 @@ export interface AdvisorRecommendation {
   readonly licenseDisplayName: string;
   readonly licenseBadge: string;
   readonly licenseStatus: LicenseStatus;
+  readonly origin: AdvisorOriginSummary;
+  readonly zeroInternetReady: boolean;
+  readonly requiresCustomCode: boolean;
+  readonly plainEnglish: AdvisorPlainEnglishSummary;
+  readonly tradeoffs: AdvisorTradeoffsSummary;
   readonly privacy: AdvisorPrivacyAssessment;
   readonly limitations: readonly string[];
   readonly downloads30d: number;
@@ -340,6 +373,142 @@ function detectFormatAndBackends(
   return { format, backends };
 }
 
+const US_EU_JURISDICTIONS = new Set<JurisdictionCode>([
+  "US",
+  "FR",
+  "DE",
+  "GB",
+  "CH",
+]);
+
+const COMMONLY_RESTRICTED_JURISDICTIONS = new Set<JurisdictionCode>([
+  "CN",
+  "HK",
+]);
+
+function buildPlainEnglishSummary(
+  estTokPerSec: number | null,
+  safeContextTokens: number | null,
+  requiredMemoryGb: number | null,
+  usableMemoryGb: number | null,
+  deploymentMode: AdvisorDeploymentMode
+): AdvisorPlainEnglishSummary {
+  let speedLabel: string | null = null;
+  if (deploymentMode === "hosted-api") {
+    speedLabel = "Cloud API speed";
+  } else if (estTokPerSec !== null) {
+    if (estTokPerSec >= 50) speedLabel = "Near-instant replies";
+    else if (estTokPerSec >= 20) speedLabel = "Fast real-time replies";
+    else if (estTokPerSec >= 10) speedLabel = "Interactive chat pace";
+    else speedLabel = "Slow generation (noticeable wait)";
+  }
+
+  let contextLabel: string | null = null;
+  if (safeContextTokens !== null && safeContextTokens > 0) {
+    // ~1500 tokens ≈ 1 average source file (~150 lines)
+    const approxFiles = Math.max(1, Math.round(safeContextTokens / 1500));
+    if (approxFiles >= 100) {
+      contextLabel = `~${approxFiles}+ source files per prompt`;
+    } else if (approxFiles >= 4) {
+      contextLabel = `~${approxFiles} source files per prompt`;
+    } else {
+      const approxPages = Math.max(1, Math.round(safeContextTokens / 500));
+      contextLabel = `~${approxPages} pages of text per prompt`;
+    }
+  }
+
+  let headroomLabel: string | null = null;
+  if (deploymentMode === "hosted-api") {
+    headroomLabel = "No local RAM used";
+  } else if (requiredMemoryGb !== null && usableMemoryGb !== null) {
+    const freeGb = usableMemoryGb - requiredMemoryGb;
+    if (freeGb >= 4) {
+      headroomLabel = "Comfortable headroom (IDE + browser safe)";
+    } else if (freeGb >= 1.5) {
+      headroomLabel = "Moderate headroom (light multitasking)";
+    } else {
+      headroomLabel = "Tight fit (close heavy apps first)";
+    }
+  }
+
+  return { speedLabel, contextLabel, headroomLabel };
+}
+
+function buildTradeoffsSummary(params: {
+  readonly effectiveDeployment: AdvisorDeploymentMode;
+  readonly licenseDisplayName: string;
+  readonly licenseStatus: LicenseStatus;
+  readonly zeroInternetReady: boolean;
+  readonly estTokPerSec: number | null;
+  readonly safeContextTokens: number | null;
+  readonly paramBillions: number | null;
+  readonly requiredMemoryGb: number | null;
+  readonly usableMemoryGb: number | null;
+  readonly task: AdvisorTaskId;
+}): AdvisorTradeoffsSummary {
+  const gains: string[] = [];
+  const losses: string[] = [];
+
+  if (params.effectiveDeployment === "local-offline") {
+    gains.push("100% offline privacy — prompts never leave your machine");
+  } else if (params.effectiveDeployment === "private-cloud") {
+    gains.push("Self-hosted inside your own VPC with zero third-party egress");
+  } else {
+    gains.push("Zero local hardware setup — scales instantly via serverless API");
+  }
+
+  if (params.licenseStatus === "allowed") {
+    gains.push(`Permissive ${params.licenseDisplayName} (commercial-friendly)`);
+  }
+  if (params.zeroInternetReady) {
+    gains.push("Safe weight format (math only, no executable pickle code)");
+  }
+  if (
+    params.requiredMemoryGb !== null &&
+    params.usableMemoryGb !== null &&
+    params.usableMemoryGb - params.requiredMemoryGb >= 3
+  ) {
+    gains.push("Fits your hardware with comfortable multitasking headroom");
+  }
+
+  // Honest, grounded limitations
+  if (params.effectiveDeployment === "hosted-api") {
+    losses.push("Prompts leave your network under the external API provider's terms");
+  }
+  if (params.estTokPerSec !== null && params.estTokPerSec < 15) {
+    losses.push("Slower response generation on this hardware (<15 tok/s)");
+  }
+  if (
+    params.safeContextTokens !== null &&
+    params.safeContextTokens <= 16_384 &&
+    (params.task === "chat" || params.task === "coding")
+  ) {
+    losses.push("Cannot read a 500-file repo at once in a single prompt");
+  }
+  if (
+    params.paramBillions !== null &&
+    params.paramBillions <= 14 &&
+    (params.task === "chat" || params.task === "coding")
+  ) {
+    losses.push("Slightly less accurate on complex multi-file architecture than frontier cloud models");
+  }
+  if (
+    params.requiredMemoryGb !== null &&
+    params.usableMemoryGb !== null &&
+    params.usableMemoryGb - params.requiredMemoryGb < 1.5
+  ) {
+    losses.push("Tight memory margin — close heavy browser tabs or Docker containers");
+  }
+  if (losses.length === 0) {
+    losses.push("Validate accuracy on your own domain prompts before production rollout");
+  }
+
+  return {
+    gains: gains.slice(0, 3),
+    losses: losses.slice(0, 2),
+  };
+}
+
 /**
  * Pure, deterministic recommendation engine over Hugging Face model candidates.
  */
@@ -349,8 +518,15 @@ export function evaluateAdvisorCandidates(
 ): AdvisorResponse {
   const taskCfg = TASK_CONFIGS[req.task];
   const parsedNotes = parseNaturalLanguageNotes(req.useCase, req.notes);
+  const strictPrivacy = Boolean(req.strictPrivacy);
+  const originFilter: AdvisorOriginFilter = req.originFilter ?? "any";
+  const excludedRegionSet = new Set(
+    (req.excludedRegions ?? []).map((r) => r.toUpperCase())
+  );
+
   const effectiveDeployment: AdvisorDeploymentMode =
-    parsedNotes.forceOffline && req.deploymentMode === "hosted-api"
+    (parsedNotes.forceOffline || strictPrivacy) &&
+    req.deploymentMode === "hosted-api"
       ? req.computeMode === "cloud-gpu"
         ? "private-cloud"
         : "local-offline"
@@ -385,6 +561,12 @@ export function evaluateAdvisorCandidates(
     }`,
     `Compute: ${computeConstraintLabel}`,
     `Data sensitivity: ${req.dataSensitivity}`,
+    ...(strictPrivacy ? ["Strict Privacy Mode"] : []),
+    ...(originFilter === "us-eu"
+      ? ["Origin: US & EU Only"]
+      : originFilter === "exclude-regions" && excludedRegionSet.size > 0
+        ? [`Excluded origins: ${Array.from(excludedRegionSet).join(", ")}`]
+        : []),
     ...parsedNotes.notesDetected,
   ];
 
@@ -478,12 +660,55 @@ export function evaluateAdvisorCandidates(
       continue;
     }
 
-    // Reject restricted licences if user explicitly requested commercial use
+    // Reject restricted licences if user explicitly requested commercial use or Strict Privacy
     if (
-      parsedNotes.requireCommercialLicense &&
-      report.license.status === "restricted"
+      (parsedNotes.requireCommercialLicense || strictPrivacy) &&
+      report.license.status !== "allowed"
     ) {
-      continue;
+      if (strictPrivacy || report.license.status === "restricted") {
+        continue;
+      }
+    }
+
+    // Origin & Provenance Resolution (zero fabrication — curated headquarters registry)
+    const originProfile = resolveModelOrigin(
+      meta.id,
+      report.taxonomy.baseModel
+    );
+    const effectiveOriginCode = originProfile.code;
+    const baseOriginCode = originProfile.baseModelOrigin?.code ?? null;
+    const isOfficialPublisher = originProfile.confidence === "verified_org";
+
+    if (originFilter === "us-eu") {
+      const primaryOk = US_EU_JURISDICTIONS.has(effectiveOriginCode);
+      const baseOk =
+        baseOriginCode === null || US_EU_JURISDICTIONS.has(baseOriginCode);
+      if (!primaryOk || !baseOk) continue;
+    } else if (
+      originFilter === "exclude-regions" &&
+      excludedRegionSet.size > 0
+    ) {
+      if (
+        excludedRegionSet.has(effectiveOriginCode) ||
+        (baseOriginCode !== null && excludedRegionSet.has(baseOriginCode))
+      ) {
+        continue;
+      }
+    }
+
+    // Safe weight format & trust_remote_code checks
+    const requiresCustomCode =
+      tags.has("custom_code") || Boolean(meta.config?.auto_map);
+    const hasSafeWeightFormat =
+      Boolean(meta.safetensors?.total) ||
+      tags.has("safetensors") ||
+      tags.has("gguf") ||
+      /gguf/i.test(meta.id);
+
+    if (strictPrivacy) {
+      if (!isOfficialPublisher) continue;
+      if (!hasSafeWeightFormat) continue;
+      if (requiresCustomCode) continue;
     }
 
     // 5. Backend & Format Compatibility Gate
@@ -645,10 +870,50 @@ export function evaluateAdvisorCandidates(
       score += 6;
     }
 
+    const zeroInternetReady =
+      effectiveDeployment !== "hosted-api" &&
+      hasSafeWeightFormat &&
+      !requiresCustomCode;
+
+    const plainEnglish = buildPlainEnglishSummary(
+      estTokPerSec,
+      safeContextTokens,
+      requiredMemoryGb,
+      usableMemoryGb,
+      effectiveDeployment
+    );
+
+    const tradeoffs = buildTradeoffsSummary({
+      effectiveDeployment,
+      licenseDisplayName: report.license.displayName,
+      licenseStatus: report.license.status,
+      zeroInternetReady,
+      estTokPerSec,
+      safeContextTokens,
+      paramBillions: report.hardware.parameterBillions,
+      requiredMemoryGb,
+      usableMemoryGb,
+      task: req.task,
+    });
+
+    const originSummary: AdvisorOriginSummary = {
+      code: originProfile.code,
+      label: originProfile.label,
+      isOfficial: isOfficialPublisher,
+      confidence: originProfile.confidence,
+      isCommonlyRestricted:
+        COMMONLY_RESTRICTED_JURISDICTIONS.has(originProfile.code) ||
+        (originProfile.baseModelOrigin !== undefined &&
+          COMMONLY_RESTRICTED_JURISDICTIONS.has(
+            originProfile.baseModelOrigin.code
+          )),
+    };
+
     scored.push({
       repoId: report.repoId,
       modelName: report.modelName,
       author: report.author,
+      revision: meta.sha ?? null,
       hubUrl: report.hubUrl,
       filesUrl: `${report.hubUrl}/tree/main`,
       parameterDisplay: report.hardware.parameterDisplay,
@@ -674,6 +939,11 @@ export function evaluateAdvisorCandidates(
       licenseDisplayName: report.license.displayName,
       licenseBadge: report.license.badgeText,
       licenseStatus: report.license.status,
+      origin: originSummary,
+      zeroInternetReady,
+      requiresCustomCode,
+      plainEnglish,
+      tradeoffs,
       privacy,
       limitations,
       downloads30d: downloads,
@@ -724,6 +994,9 @@ function buildAdvisorCacheKey(req: AdvisorRequest): string {
     req.vramGb ?? null,
     req.dataSensitivity,
     req.priority,
+    Boolean(req.strictPrivacy),
+    req.originFilter ?? "any",
+    [...(req.excludedRegions ?? [])].sort(),
     (req.useCase ?? "").trim().toLowerCase(),
     (req.notes ?? "").trim().toLowerCase(),
   ]);

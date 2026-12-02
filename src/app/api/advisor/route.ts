@@ -25,6 +25,9 @@ const advisorRequestSchema = z.object({
   vramGb: z.number().min(2).max(1024).nullable().optional(),
   dataSensitivity: z.enum(["public", "internal", "confidential"]),
   priority: z.enum(["balanced", "speed", "quality", "low-cost"]),
+  strictPrivacy: z.boolean().optional(),
+  originFilter: z.enum(["any", "us-eu", "exclude-regions"]).optional(),
+  excludedRegions: z.array(z.string().max(16)).max(12).optional(),
 });
 
 export async function POST(request: Request): Promise<NextResponse> {

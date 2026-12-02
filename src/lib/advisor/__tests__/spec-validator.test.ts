@@ -485,4 +485,99 @@ describe("End-to-End Engine Edge Cases & Spec Verification", () => {
       { task: "Coding & Debug", fit: "capable" },
     ]);
   });
+
+  it("enforces Strict Privacy Mode (official publisher, safe format, Apache/MIT, no custom_code) and Origin Filters", () => {
+    const complianceFixtures: HfModelApiResponse[] = [
+      {
+        id: "mistralai/Mistral-7B-Instruct-v0.3",
+        author: "mistralai",
+        sha: "abc123def4567890",
+        pipeline_tag: "text-generation",
+        tags: ["conversational", "instruct", "safetensors"],
+        downloads: 2_500_000,
+        likes: 2000,
+        safetensors: { total: 7_250_000_000 },
+        cardData: { license: "apache-2.0" },
+        createdAt: "2025-01-01T00:00:00.000Z",
+      },
+      {
+        id: "Qwen/Qwen2.5-7B-Instruct",
+        author: "Qwen",
+        pipeline_tag: "text-generation",
+        tags: ["conversational", "instruct", "safetensors"],
+        downloads: 3_000_000,
+        likes: 2200,
+        safetensors: { total: 7_600_000_000 },
+        cardData: { license: "apache-2.0" },
+        createdAt: "2025-01-10T00:00:00.000Z",
+      },
+      {
+        id: "random-user/Community-7B-Instruct",
+        author: "random-user",
+        pipeline_tag: "text-generation",
+        tags: ["conversational", "instruct", "safetensors"],
+        downloads: 500_000,
+        likes: 400,
+        safetensors: { total: 7_000_000_000 },
+        cardData: { license: "mit" },
+        createdAt: "2025-01-12T00:00:00.000Z",
+      },
+      {
+        id: "microsoft/CustomCode-7B-Instruct",
+        author: "microsoft",
+        pipeline_tag: "text-generation",
+        tags: ["conversational", "instruct", "safetensors", "custom_code"],
+        downloads: 900_000,
+        likes: 600,
+        safetensors: { total: 7_000_000_000 },
+        cardData: { license: "mit" },
+        createdAt: "2025-01-14T00:00:00.000Z",
+      },
+    ];
+
+    const strictUsEu = evaluateAdvisorCandidates(complianceFixtures, {
+      task: "chat",
+      computeMode: "dedicated-gpu",
+      ramGb: 32,
+      vramGb: 24,
+      deploymentMode: "local-offline",
+      dataSensitivity: "confidential",
+      priority: "balanced",
+      strictPrivacy: true,
+      originFilter: "us-eu",
+    });
+
+    // Only mistralai (FR, Official, Apache 2.0, safetensors, no custom_code) survives!
+    expect(strictUsEu.recommendations.map((r) => r.repoId)).toEqual([
+      "mistralai/Mistral-7B-Instruct-v0.3",
+    ]);
+    const pick = strictUsEu.recommendations[0]!;
+    expect(pick.zeroInternetReady).toBe(true);
+    expect(pick.origin.code).toBe("FR");
+    expect(pick.origin.isOfficial).toBe(true);
+    expect(pick.revision).toBe("abc123def4567890");
+    expect(pick.plainEnglish.speedLabel).toBeTruthy();
+    expect(pick.plainEnglish.headroomLabel).toBeTruthy();
+    expect(pick.tradeoffs.gains.length).toBeGreaterThan(0);
+    expect(pick.tradeoffs.losses.length).toBeGreaterThan(0);
+
+    // Excluding CN keeps Mistral (FR) and drops Qwen (CN)
+    const excludeCn = evaluateAdvisorCandidates(complianceFixtures, {
+      task: "chat",
+      computeMode: "dedicated-gpu",
+      ramGb: 32,
+      vramGb: 24,
+      deploymentMode: "local-offline",
+      dataSensitivity: "internal",
+      priority: "balanced",
+      originFilter: "exclude-regions",
+      excludedRegions: ["CN"],
+    });
+    expect(excludeCn.recommendations.map((r) => r.repoId)).not.toContain(
+      "Qwen/Qwen2.5-7B-Instruct"
+    );
+    expect(excludeCn.recommendations.map((r) => r.repoId)).toContain(
+      "mistralai/Mistral-7B-Instruct-v0.3"
+    );
+  });
 });

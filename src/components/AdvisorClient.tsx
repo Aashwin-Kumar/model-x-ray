@@ -1,11 +1,21 @@
 "use client";
 
 import { useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { AlertTriangle, ArrowRight, Info, ScanLine, X, XCircle } from "lucide-react";
+import {
+  AlertTriangle,
+  ArrowRight,
+  Globe,
+  Info,
+  ScanLine,
+  ShieldCheck,
+  X,
+  XCircle,
+} from "lucide-react";
 import type {
   AdvisorComputeMode,
   AdvisorDataSensitivity,
   AdvisorDeploymentMode,
+  AdvisorOriginFilter,
   AdvisorPriority,
   AdvisorResponse,
   AdvisorTaskId,
@@ -131,6 +141,23 @@ function writeClientAdvisorCache(key: string, data: AdvisorResponse): void {
   }
 }
 
+const EXCLUDABLE_REGIONS: ReadonlyArray<{
+  readonly code: string;
+  readonly label: string;
+}> = [
+  { code: "US", label: "US" },
+  { code: "FR", label: "FR" },
+  { code: "DE", label: "DE" },
+  { code: "GB", label: "UK" },
+  { code: "CA", label: "CA" },
+  { code: "CN", label: "CN" },
+  { code: "IN", label: "IN" },
+  { code: "JP", label: "JP" },
+  { code: "KR", label: "KR" },
+  { code: "AE", label: "AE" },
+  { code: "UNKNOWN", label: "Unverified" },
+];
+
 export function AdvisorClient() {
   const [task, setTask] = useState<AdvisorTaskId>("chat");
   const [secondaryTasks, setSecondaryTasks] = useState<AdvisorTaskId[]>([]);
@@ -144,6 +171,9 @@ export function AdvisorClient() {
   const [dataSensitivity, setDataSensitivity] =
     useState<AdvisorDataSensitivity>("internal");
   const [priority, setPriority] = useState<AdvisorPriority>("balanced");
+  const [strictPrivacy, setStrictPrivacy] = useState<boolean>(false);
+  const [originFilter, setOriginFilter] = useState<AdvisorOriginFilter>("any");
+  const [excludedRegions, setExcludedRegions] = useState<string[]>([]);
 
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -254,8 +284,35 @@ export function AdvisorClient() {
     setSecondaryTasks(isHybridEnabled ? [] : [hybridPartnerTask]);
   };
 
-  const runQuery = async () => {
+  const handleToggleStrictPrivacy = () => {
+    const nextStrict = !strictPrivacy;
+    setStrictPrivacy(nextStrict);
+    if (nextStrict && deploymentMode === "hosted-api") {
+      const nextDeploy: AdvisorDeploymentMode =
+        computeMode === "cloud-gpu" ? "private-cloud" : "local-offline";
+      patchSpec({ deploymentMode: nextDeploy });
+      setAdjustmentNote(
+        `Strict Privacy Mode enabled: locked deployment to ${
+          nextDeploy === "private-cloud" ? "Private Cloud" : "Local / Offline"
+        } and restricted to official publishers, safetensors/GGUF, and Apache/MIT licenses.`
+      );
+    }
+  };
+
+  const handleToggleExcludedRegion = (code: string) => {
+    setExcludedRegions((prev) =>
+      prev.includes(code) ? prev.filter((c) => c !== code) : [...prev, code]
+    );
+  };
+
+  const runQuery = async (overrides?: {
+    readonly originFilter?: AdvisorOriginFilter;
+  }) => {
     if (!specValidation.valid) return;
+
+    const effectiveOriginFilter = overrides?.originFilter ?? originFilter;
+    const effectiveExcluded =
+      effectiveOriginFilter === "exclude-regions" ? excludedRegions : [];
 
     const payload = {
       task,
@@ -268,6 +325,10 @@ export function AdvisorClient() {
       vramGb: needsVram ? vramGb : null,
       dataSensitivity,
       priority,
+      strictPrivacy,
+      originFilter: effectiveOriginFilter,
+      excludedRegions:
+        effectiveExcluded.length > 0 ? effectiveExcluded : undefined,
     };
 
     const cacheKey = JSON.stringify([
@@ -279,6 +340,9 @@ export function AdvisorClient() {
       payload.vramGb,
       payload.dataSensitivity,
       payload.priority,
+      payload.strictPrivacy,
+      payload.originFilter,
+      [...effectiveExcluded].sort(),
       (payload.useCase ?? "").toLowerCase(),
       (payload.notes ?? "").toLowerCase(),
     ]);
@@ -336,6 +400,11 @@ export function AdvisorClient() {
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     void runQuery();
+  };
+
+  const handleSwapToUsEu = () => {
+    setOriginFilter("us-eu");
+    void runQuery({ originFilter: "us-eu" });
   };
 
   return (
@@ -577,7 +646,9 @@ export function AdvisorClient() {
                 03 / Deployment
               </p>
               <div className="mt-2.5 flex flex-wrap gap-1.5">
-                {DEPLOYMENT_MODES.map((d) => {
+                {DEPLOYMENT_MODES.filter(
+                  (d) => !(strictPrivacy && d.id === "hosted-api")
+                ).map((d) => {
                   const active = deploymentMode === d.id;
                   const DeployIcon = d.Icon;
                   const requiresSwitch =
@@ -657,6 +728,96 @@ export function AdvisorClient() {
                   );
                 })}
               </div>
+            </div>
+          </div>
+
+          {/* Row 3.5: Compliance & Origin Controls (Lightweight 2-Col Strip) */}
+          <div className="grid grid-cols-1 divide-y divide-[var(--border-subtle)] md:grid-cols-2 md:divide-x md:divide-y-0">
+            <div className="flex items-center justify-between gap-4 px-5 py-4 sm:px-6">
+              <div className="min-w-0">
+                <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                  <ShieldCheck
+                    className={`h-4 w-4 shrink-0 ${
+                      strictPrivacy
+                        ? "text-[var(--accent-text)]"
+                        : "text-[var(--text-muted)]"
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span>Strict Privacy Mode</span>
+                </p>
+                <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                  Official publishers, safetensors/GGUF, Apache/MIT, no remote code, zero Hosted APIs.
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={strictPrivacy}
+                onClick={handleToggleStrictPrivacy}
+                className={`font-tech shrink-0 rounded-sm border px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider transition-colors ${
+                  strictPrivacy
+                    ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-hover)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                {strictPrivacy ? "On" : "Off"}
+              </button>
+            </div>
+
+            <div className="flex flex-col justify-center gap-2 px-5 py-4 sm:px-6">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <label
+                  htmlFor="advisor-origin-filter"
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]"
+                >
+                  <Globe
+                    className="h-4 w-4 shrink-0 text-[var(--text-muted)]"
+                    aria-hidden="true"
+                  />
+                  <span>Model Origin Filter</span>
+                </label>
+                <select
+                  id="advisor-origin-filter"
+                  value={originFilter}
+                  onChange={(e) =>
+                    setOriginFilter(e.target.value as AdvisorOriginFilter)
+                  }
+                  className="font-tech rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] focus:border-[var(--accent-border)] focus:outline-none"
+                >
+                  <option value="any">Any Origin</option>
+                  <option value="us-eu">US &amp; EU Only</option>
+                  <option value="exclude-regions">
+                    Exclude Specific Regions
+                  </option>
+                </select>
+              </div>
+
+              {originFilter === "exclude-regions" && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                  <span className="font-tech text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                    Exclude:
+                  </span>
+                  {EXCLUDABLE_REGIONS.map((reg) => {
+                    const excluded = excludedRegions.includes(reg.code);
+                    return (
+                      <button
+                        key={reg.code}
+                        type="button"
+                        aria-pressed={excluded}
+                        onClick={() => handleToggleExcludedRegion(reg.code)}
+                        className={`font-tech rounded-xs border px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                          excluded
+                            ? "border-[#f5b72a]/50 bg-[#f5b72a]/12 text-[#f5b72a]"
+                            : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        {excluded ? `✕ ${reg.label}` : reg.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </div>
 
@@ -794,6 +955,8 @@ export function AdvisorClient() {
           key={result.recommendations.map((r) => r.repoId).join(",") || "empty"}
           result={result}
           computeMode={computeMode}
+          originFilter={originFilter}
+          onSwapToUsEu={handleSwapToUsEu}
         />
       )}
     </div>

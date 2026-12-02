@@ -111,7 +111,7 @@ export function validateAdvisorSpec(
     req.deploymentMode === "hosted-api"
   ) {
     errors.push(
-      "Confidential data cannot be sent to third-party Hosted APIs. Switch deployment to Local / Offline or Private Cloud."
+      "Confidential data on a Hosted API leaves your network. Switch to Local / Offline or Private Cloud for zero-egress control."
     );
   }
 

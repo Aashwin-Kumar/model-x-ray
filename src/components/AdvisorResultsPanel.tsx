@@ -4,14 +4,21 @@ import { Fragment, useState } from "react";
 import Link from "next/link";
 import {
   AlertTriangle,
+  ArrowRight,
   ArrowUpRight,
+  Check,
   ChevronDown,
+  ClipboardCheck,
   Columns2,
   LayoutGrid,
+  Lock,
+  ShieldCheck,
   Table2,
+  Terminal,
 } from "lucide-react";
 import type {
   AdvisorComputeMode,
+  AdvisorOriginFilter,
   AdvisorRecommendation,
   AdvisorResponse,
 } from "@/lib/advisor/advisor-engine";
@@ -45,22 +52,71 @@ function shortLicense(name: string): string {
   return name.replace(/\s+License\s*/i, " ").replace(/\s+/g, " ").trim();
 }
 
-const GENERIC_LIMITATION =
-  "Validate accuracy and latency on your own domain prompts before production.";
+function buildSafeOfflineCommand(rec: AdvisorRecommendation): string {
+  const revPin = rec.revision ? rec.revision.slice(0, 12) : "main";
+  const primaryBackend = rec.compatibleBackends[0] ?? "transformers";
 
-function getDistinctLimitations(limitations: readonly string[]): readonly string[] {
-  const specific = limitations.filter((l) => l.trim() !== GENERIC_LIMITATION);
-  return specific.length > 0 ? specific : limitations;
+  if (primaryBackend === "vllm" || primaryBackend === "sglang") {
+    return [
+      `# 1. Pre-download pinned weights once (audit revision: ${revPin})`,
+      `huggingface-cli download ${rec.repoId} --revision ${revPin} --local-dir ./models/${rec.modelName}`,
+      `# 2. Run with zero outbound network access (--network none)`,
+      `docker run --rm --gpus all --network none -e HF_HUB_OFFLINE=1 -e DO_NOT_TRACK=1 \\`,
+      `  -v $(pwd)/models/${rec.modelName}:/model:ro vllm/vllm-openai:latest \\`,
+      `  --model /model --load-format safetensors`,
+    ].join("\n");
+  }
+
+  if (primaryBackend === "llama.cpp" || primaryBackend === "ollama") {
+    return [
+      `# 1. Download pinned GGUF weights once (revision: ${revPin})`,
+      `huggingface-cli download ${rec.repoId} --revision ${revPin} --include "*.gguf" --local-dir ./models/${rec.modelName}`,
+      `# 2. Run strictly offline on localhost only (zero telemetry)`,
+      `HF_HUB_OFFLINE=1 llama-server -m ./models/${rec.modelName}/*.gguf --host 127.0.0.1 --port 8080`,
+    ].join("\n");
+  }
+
+  return [
+    `# 1. Pre-download pinned safetensors once (revision: ${revPin})`,
+    `huggingface-cli download ${rec.repoId} --revision ${revPin} --local-dir ./models/${rec.modelName}`,
+    `# 2. Enforce offline-only, safetensors-only execution (no remote code)`,
+    `HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 python -c \\`,
+    `  "from transformers import AutoModel; AutoModel.from_pretrained('./models/${rec.modelName}', local_files_only=True, use_safetensors=True, trust_remote_code=False)"`,
+  ].join("\n");
+}
+
+function buildItApprovalSummary(rec: AdvisorRecommendation): string {
+  const originLine =
+    rec.origin.code === "UNKNOWN"
+      ? `${rec.author} (Community / Unverified Origin)`
+      : `${rec.author} — ${rec.origin.label} (${rec.origin.code}) · ${rec.origin.isOfficial ? "Official Publisher" : "Community Release"}`;
+  const formatLine = `${rec.modelFormat}${rec.requiresCustomCode ? " (requires custom code review)" : " (no trust_remote_code)"}`;
+  const networkLine =
+    rec.deploymentMethod === "Hosted Inference API"
+      ? `External Hosted API — prompts leave local network (Jurisdiction: ${rec.origin.label}).`
+      : "Zero outbound network calls when run locally (weights are static math tensors only).";
+
+  return [
+    `Model: ${rec.repoId}${rec.revision ? ` (pinned rev: ${rec.revision.slice(0, 12)})` : ""}`,
+    `Publisher & Origin: ${originLine}`,
+    `Licence: ${rec.licenseDisplayName} (${rec.licenseBadge})`,
+    `File Format: ${formatLine}`,
+    `Network Posture: ${networkLine}`,
+  ].join("\n");
 }
 
 interface AdvisorResultsPanelProps {
   readonly result: AdvisorResponse;
   readonly computeMode: AdvisorComputeMode;
+  readonly originFilter?: AdvisorOriginFilter;
+  readonly onSwapToUsEu?: () => void;
 }
 
 export function AdvisorResultsPanel({
   result,
   computeMode,
+  originFilter = "any",
+  onSwapToUsEu,
 }: AdvisorResultsPanelProps) {
   const recommendations = result.recommendations;
   const [selectedRepoId, setSelectedRepoId] = useState<string>(
@@ -71,6 +127,7 @@ export function AdvisorResultsPanel({
   const [expandedTableRepo, setExpandedTableRepo] = useState<string | null>(
     null
   );
+  const [copiedAction, setCopiedAction] = useState<"cmd" | "it" | null>(null);
 
   const activePick: AdvisorRecommendation | null =
     recommendations.find((r) => r.repoId === selectedRepoId) ??
@@ -84,6 +141,18 @@ export function AdvisorResultsPanel({
     recommendations.length >= 2
       ? buildComparePath(recommendations.map((r) => r.repoId))
       : null;
+
+  const handleCopy = async (kind: "cmd" | "it", text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedAction(kind);
+      window.setTimeout(() => {
+        setCopiedAction((prev) => (prev === kind ? null : prev));
+      }, 2200);
+    } catch {
+      // Ignore clipboard permission errors
+    }
+  };
 
   return (
     <section
@@ -161,7 +230,7 @@ export function AdvisorResultsPanel({
         )}
       </div>
 
-      {/* Soft Validation Advisories (if any) */}
+      {/* Soft Validation Advisories */}
       {result.validationWarnings && result.validationWarnings.length > 0 && (
         <div className="space-y-1.5 rounded-sm border border-[#f5b72a]/35 bg-[#f5b72a]/8 px-4 py-3">
           {result.validationWarnings.map((warn) => (
@@ -226,6 +295,7 @@ export function AdvisorResultsPanel({
                   onClick={() => {
                     setSelectedRepoId(rec.repoId);
                     setMobileDetailsOpen(false);
+                    setCopiedAction(null);
                   }}
                   className={`group flex flex-col justify-between p-4 text-left transition-colors focus:z-10 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-[var(--accent)] sm:p-5 ${
                     isSelected
@@ -234,19 +304,26 @@ export function AdvisorResultsPanel({
                   }`}
                 >
                   <div className="space-y-3">
-                    {/* Rank + Size */}
+                    {/* Rank + Origin + Size */}
                     <div className="flex items-center justify-between gap-2">
-                      <span
-                        className={`font-tech rounded-xs px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider ${
-                          isWinner
-                            ? "bg-[var(--accent)] text-[var(--accent-ink)]"
-                            : isSelected
-                              ? "bg-[var(--accent-soft)] text-[var(--accent-text)]"
-                              : "bg-[var(--bg-surface)] text-[var(--text-secondary)]"
-                        }`}
-                      >
-                        {getRankTag(idx)}
-                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className={`font-tech rounded-xs px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider ${
+                            isWinner
+                              ? "bg-[var(--accent)] text-[var(--accent-ink)]"
+                              : isSelected
+                                ? "bg-[var(--accent-soft)] text-[var(--accent-text)]"
+                                : "bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+                          }`}
+                        >
+                          {getRankTag(idx)}
+                        </span>
+                        {rec.origin.code !== "UNKNOWN" && (
+                          <span className="font-tech rounded-xs bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)]">
+                            {rec.origin.code}
+                          </span>
+                        )}
+                      </div>
                       <span className="font-tech text-[11px] font-medium tabular-nums text-[var(--text-muted)]">
                         {rec.parameterDisplay}
                       </span>
@@ -265,50 +342,60 @@ export function AdvisorResultsPanel({
                       </p>
                     </div>
 
-                    {/* Mini Memory Bar + Throughput */}
-                    {rec.requiredMemoryGb !== null &&
-                    rec.usableMemoryGb !== null ? (
-                      <div className="space-y-1.5 pt-1">
-                        <div className="flex items-baseline justify-between gap-2 font-tech text-xs tabular-nums">
-                          <span className="font-semibold text-[var(--text-primary)]">
-                            ~{rec.requiredMemoryGb} GB{" "}
-                            <span className="font-normal text-[var(--text-muted)]">
-                              / {rec.usableMemoryGb} GB
-                            </span>
+                    {/* Plain-English Impact Lead + Technical Sub-Label */}
+                    <div className="space-y-1.5 pt-0.5">
+                      {rec.plainEnglish.speedLabel && (
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="truncate text-xs font-medium text-[var(--text-primary)]">
+                            {rec.plainEnglish.speedLabel}
                           </span>
                           {speed && (
-                            <span className="text-[11px] font-medium text-[var(--accent-text)]">
+                            <span className="font-tech shrink-0 text-[10px] tabular-nums text-[var(--accent-text)]">
                               {speed}
                             </span>
                           )}
                         </div>
-                        <XRayMemoryBar
-                          installedTotal={
-                            rec.totalSystemMemoryGb ?? rec.usableMemoryGb
-                          }
-                          osReserved={Math.max(
-                            0,
-                            (rec.totalSystemMemoryGb ?? rec.usableMemoryGb) -
-                              rec.usableMemoryGb
-                          )}
-                          weights={
-                            rec.weightsMemoryGb ?? rec.requiredMemoryGb * 0.85
-                          }
-                          kvCache={
-                            rec.kvAndOverheadGb ?? rec.requiredMemoryGb * 0.15
-                          }
-                          unit="GB"
-                          compact
-                        />
-                      </div>
-                    ) : (
-                      <div className="pt-1 font-tech text-xs text-[var(--text-secondary)]">
-                        Remote Serverless API
-                      </div>
-                    )}
+                      )}
+
+                      {rec.requiredMemoryGb !== null &&
+                      rec.usableMemoryGb !== null ? (
+                        <>
+                          <XRayMemoryBar
+                            installedTotal={
+                              rec.totalSystemMemoryGb ?? rec.usableMemoryGb
+                            }
+                            osReserved={Math.max(
+                              0,
+                              (rec.totalSystemMemoryGb ?? rec.usableMemoryGb) -
+                                rec.usableMemoryGb
+                            )}
+                            weights={
+                              rec.weightsMemoryGb ?? rec.requiredMemoryGb * 0.85
+                            }
+                            kvCache={
+                              rec.kvAndOverheadGb ?? rec.requiredMemoryGb * 0.15
+                            }
+                            unit="GB"
+                            compact
+                          />
+                          <div className="flex items-baseline justify-between gap-2 text-[11px]">
+                            <span className="truncate text-[var(--text-secondary)]">
+                              {rec.plainEnglish.headroomLabel ?? "Fits hardware"}
+                            </span>
+                            <span className="font-tech shrink-0 tabular-nums text-[var(--text-muted)]">
+                              ~{rec.requiredMemoryGb}/{rec.usableMemoryGb} GB
+                            </span>
+                          </div>
+                        </>
+                      ) : (
+                        <p className="font-tech text-xs text-[var(--text-secondary)]">
+                          Remote Serverless API
+                        </p>
+                      )}
+                    </div>
                   </div>
 
-                  {/* Aligned Micro-Spec Footer (flush left & flush right edges matching card header) */}
+                  {/* Aligned Micro-Spec Footer (flush left & flush right) */}
                   <dl className="mt-4 flex items-end justify-between gap-3 border-t border-[var(--border-subtle)] pt-3 font-tech text-[11px]">
                     <div className="min-w-0 text-left">
                       <dt className="text-[9px] uppercase tracking-wider text-[var(--text-muted)]">
@@ -332,21 +419,24 @@ export function AdvisorResultsPanel({
             })}
           </div>
 
-          {/* Layer 2: Live Deep-Dive Inspector (Synced to Active Candidate) */}
+          {/* Layer 2: Live Deep-Dive Inspector (Synced to Selected Candidate) */}
           <article
             aria-label={`Deep-dive details for ${activePick.modelName}`}
             className="divide-y divide-[var(--border-subtle)]"
           >
-            {/* Inspector Header + Primary Actions */}
-            <div className="flex flex-col justify-between gap-4 p-5 sm:flex-row sm:items-start sm:p-6">
+            {/* Inspector Header + Actionable Proof & IT Approval Buttons */}
+            <div className="flex flex-col justify-between gap-4 p-5 lg:flex-row lg:items-start sm:p-6">
               <div className="min-w-0 space-y-1.5">
-                <div className="flex flex-wrap items-center gap-2 font-tech text-[10px] uppercase tracking-[0.12em]">
+                <div className="flex flex-wrap items-center gap-1.5 font-tech text-[10px] uppercase tracking-[0.12em]">
                   <span className="text-[var(--accent-text)]">
                     Inspecting {getRankTag(activeIndex)}
                   </span>
-                  <span className="rounded-xs bg-[var(--accent-soft)] px-1.5 py-0.5 font-medium text-[var(--accent-text)]">
-                    {activePick.licenseBadge}
-                  </span>
+                  {activePick.zeroInternetReady && (
+                    <span className="inline-flex items-center gap-1 rounded-xs bg-[var(--accent-soft)] px-1.5 py-0.5 font-medium text-[var(--accent-text)]">
+                      <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+                      Zero-Internet Ready
+                    </span>
+                  )}
                   <span className="rounded-xs bg-[var(--bg-surface)] px-1.5 py-0.5 text-[var(--text-secondary)]">
                     {activePick.deploymentMethod}
                   </span>
@@ -369,101 +459,236 @@ export function AdvisorResultsPanel({
                               : "bg-[var(--bg-surface)] text-[var(--text-secondary)]"
                           }`}
                         >
-                          {item.task} ({item.fit === "ideal" ? "Ideal" : "Capable"})
+                          {item.task} (
+                          {item.fit === "ideal" ? "Ideal" : "Capable"})
                         </span>
                       ))}
                     </div>
                   )}
               </div>
 
+              {/* Action Bar: Open X-Ray + Copy Safe Offline Command + Copy IT Approval */}
               <div className="flex shrink-0 flex-wrap items-center gap-2">
                 <Link
                   href={getModelPagePath(activePick.repoId)}
                   className="font-tech inline-flex items-center gap-1.5 whitespace-nowrap rounded-sm bg-[var(--accent)] px-3.5 py-2 text-xs font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)]"
                 >
-                  <span>Open Full X-Ray</span>
+                  <span>Open X-Ray</span>
                   <ArrowUpRight
                     className="h-3.5 w-3.5 shrink-0 stroke-[2.25]"
                     aria-hidden="true"
                   />
                 </Link>
-                <a
-                  href={activePick.hubUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="font-tech inline-flex items-center gap-1 whitespace-nowrap rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-hover)]"
+
+                {activePick.deploymentMethod !== "Hosted Inference API" && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleCopy(
+                        "cmd",
+                        buildSafeOfflineCommand(activePick)
+                      )
+                    }
+                    className="font-tech inline-flex items-center gap-1.5 whitespace-nowrap rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-border)] hover:text-[var(--accent-text)]"
+                  >
+                    {copiedAction === "cmd" ? (
+                      <Check
+                        className="h-3.5 w-3.5 text-[var(--accent-text)]"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                    <span>
+                      {copiedAction === "cmd"
+                        ? "Offline Cmd Copied"
+                        : "Copy Safe Offline Cmd"}
+                    </span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    void handleCopy("it", buildItApprovalSummary(activePick))
+                  }
+                  className="font-tech inline-flex items-center gap-1.5 whitespace-nowrap rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-border)] hover:text-[var(--accent-text)]"
                 >
-                  <span>Model Card</span>
-                  <ArrowUpRight
-                    className="h-3.5 w-3.5 shrink-0"
-                    aria-hidden="true"
-                  />
-                </a>
+                  {copiedAction === "it" ? (
+                    <Check
+                      className="h-3.5 w-3.5 text-[var(--accent-text)]"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <ClipboardCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  <span>
+                    {copiedAction === "it"
+                      ? "IT Summary Copied"
+                      : "Copy IT Approval"}
+                  </span>
+                </button>
               </div>
             </div>
 
-            {/* Full X-Ray Memory Allocation Map (Updates Live for #1, #2, #3) */}
+            {/* Full X-Ray Memory Allocation Map + Plain-English Impact Strip */}
             {activePick.requiredMemoryGb !== null &&
               activePick.usableMemoryGb !== null &&
               activePick.totalSystemMemoryGb !== null && (
-                <div className="bg-[var(--bg-surface)]/45 p-5 sm:p-6">
-                  <div className="mb-2.5 flex flex-wrap items-baseline justify-between gap-2 text-xs">
-                    <span className="font-tech text-[10px] font-medium uppercase tracking-[0.12em] text-[var(--text-muted)]">
-                      Memory Allocation Map
-                    </span>
-                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-tech text-xs tabular-nums text-[var(--text-secondary)]">
-                      <span>
-                        <strong className="font-semibold text-[var(--text-primary)]">
-                          ~{activePick.requiredMemoryGb} GB
-                        </strong>{" "}
-                        of {activePick.usableMemoryGb} GB usable
+                <div className="space-y-4 bg-[var(--bg-surface)]/45 p-5 sm:p-6">
+                  <div>
+                    <div className="mb-2.5 flex flex-wrap items-baseline justify-between gap-2 text-xs">
+                      <span className="font-tech text-[10px] font-medium uppercase tracking-[0.12em] text-[var(--text-muted)]">
+                        Memory Allocation Map
                       </span>
-                      {activePick.estTokPerSec !== null && (
-                        <span
-                          title={`Bandwidth-bound decode estimate: memory bus bandwidth ÷ ~${activePick.weightsMemoryGb ?? activePick.requiredMemoryGb} GB active weights ≈ ${activePick.estTokPerSec} tok/s`}
-                          className="cursor-help border-b border-dotted border-[var(--accent-border)] text-[var(--accent-text)]"
-                        >
-                          est. {activePick.estTokPerSec} tok/s
-                        </span>
-                      )}
-                      {activePick.safeContextTokens !== null && (
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-tech text-xs tabular-nums text-[var(--text-secondary)]">
                         <span>
-                          ~{Math.round(activePick.safeContextTokens / 1000)}k
-                          max ctx
+                          <strong className="font-semibold text-[var(--text-primary)]">
+                            ~{activePick.requiredMemoryGb} GB
+                          </strong>{" "}
+                          of {activePick.usableMemoryGb} GB usable
                         </span>
+                        {activePick.estTokPerSec !== null && (
+                          <span
+                            title={`Bandwidth-bound decode estimate: memory bus bandwidth ÷ ~${activePick.weightsMemoryGb ?? activePick.requiredMemoryGb} GB active weights ≈ ${activePick.estTokPerSec} tok/s`}
+                            className="cursor-help border-b border-dotted border-[var(--accent-border)] text-[var(--accent-text)]"
+                          >
+                            est. {activePick.estTokPerSec} tok/s
+                          </span>
+                        )}
+                        {activePick.safeContextTokens !== null && (
+                          <span>
+                            ~{Math.round(activePick.safeContextTokens / 1000)}k
+                            max ctx
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <XRayMemoryBar
+                      installedTotal={activePick.totalSystemMemoryGb}
+                      osReserved={Math.max(
+                        0,
+                        Math.round(
+                          (activePick.totalSystemMemoryGb -
+                            activePick.usableMemoryGb) *
+                            10
+                        ) / 10
+                      )}
+                      weights={
+                        activePick.weightsMemoryGb ??
+                        Math.max(0.1, activePick.requiredMemoryGb * 0.85)
+                      }
+                      kvCache={
+                        activePick.kvAndOverheadGb ??
+                        Math.max(0.1, activePick.requiredMemoryGb * 0.15)
+                      }
+                      unit="GB"
+                      osLabel={
+                        computeMode === "apple-silicon"
+                          ? "macOS & apps"
+                          : "OS/driver reserve"
+                      }
+                      kvLabel="KV & runtime"
+                    />
+                  </div>
+
+                  {/* Plain-English Translation Strip (Human Impact First, Tech Telemetry Secondary) */}
+                  <dl className="grid grid-cols-1 gap-px overflow-hidden rounded-sm border border-[var(--border-subtle)] bg-[var(--border-subtle)] sm:grid-cols-3">
+                    <div className="bg-[var(--bg-card)] px-4 py-3">
+                      <dt className="font-tech text-[9px] uppercase tracking-wider text-[var(--text-muted)]">
+                        Real-World Speed
+                      </dt>
+                      <dd className="mt-1 text-xs font-semibold text-[var(--text-primary)]">
+                        {activePick.plainEnglish.speedLabel ?? "Verified fit"}
+                      </dd>
+                      {activePick.estTokPerSec !== null && (
+                        <dd className="font-tech mt-0.5 text-[10px] tabular-nums text-[var(--text-muted)]">
+                          est. {activePick.estTokPerSec} tok/s
+                        </dd>
                       )}
                     </div>
-                  </div>
-                  <XRayMemoryBar
-                    installedTotal={activePick.totalSystemMemoryGb}
-                    osReserved={Math.max(
-                      0,
-                      Math.round(
-                        (activePick.totalSystemMemoryGb -
-                          activePick.usableMemoryGb) *
-                          10
-                      ) / 10
-                    )}
-                    weights={
-                      activePick.weightsMemoryGb ??
-                      Math.max(0.1, activePick.requiredMemoryGb * 0.85)
-                    }
-                    kvCache={
-                      activePick.kvAndOverheadGb ??
-                      Math.max(0.1, activePick.requiredMemoryGb * 0.15)
-                    }
-                    unit="GB"
-                    osLabel={
-                      computeMode === "apple-silicon"
-                        ? "macOS & apps"
-                        : "OS/driver reserve"
-                    }
-                    kvLabel="KV & runtime"
-                  />
+                    <div className="bg-[var(--bg-card)] px-4 py-3">
+                      <dt className="font-tech text-[9px] uppercase tracking-wider text-[var(--text-muted)]">
+                        Working Memory (Context)
+                      </dt>
+                      <dd className="mt-1 text-xs font-semibold text-[var(--text-primary)]">
+                        {activePick.plainEnglish.contextLabel ??
+                          "Standard prompt window"}
+                      </dd>
+                      {activePick.safeContextTokens !== null && (
+                        <dd className="font-tech mt-0.5 text-[10px] tabular-nums text-[var(--text-muted)]">
+                          ~{Math.round(activePick.safeContextTokens / 1000)}k
+                          tokens safe ceiling
+                        </dd>
+                      )}
+                    </div>
+                    <div className="bg-[var(--bg-card)] px-4 py-3">
+                      <dt className="font-tech text-[9px] uppercase tracking-wider text-[var(--text-muted)]">
+                        Multitasking Headroom
+                      </dt>
+                      <dd className="mt-1 text-xs font-semibold text-[var(--text-primary)]">
+                        {activePick.plainEnglish.headroomLabel ??
+                          "Fits memory budget"}
+                      </dd>
+                      <dd className="font-tech mt-0.5 text-[10px] tabular-nums text-[var(--text-muted)]">
+                        ~
+                        {Math.max(
+                          0,
+                          Math.round(
+                            (activePick.usableMemoryGb -
+                              activePick.requiredMemoryGb) *
+                              10
+                          ) / 10
+                        )}{" "}
+                        GB free after load
+                      </dd>
+                    </div>
+                  </dl>
                 </div>
               )}
 
-            {/* Mobile Accordion Trigger for Privacy & Guardrails */}
+            {/* A. "What You Gain vs. What You Lose" (2-Column Mini Box) */}
+            <div className="grid grid-cols-1 divide-y divide-[var(--border-subtle)] md:grid-cols-2 md:divide-x md:divide-y-0">
+              <div className="space-y-2 p-5 sm:p-6">
+                <p className="font-tech text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--accent-text)]">
+                  What You Gain
+                </p>
+                <ul className="space-y-1.5 text-xs leading-relaxed text-[var(--text-primary)]">
+                  {activePick.tradeoffs.gains.map((gain) => (
+                    <li key={gain} className="flex items-start gap-2">
+                      <span
+                        className="mt-0.5 font-tech text-[var(--accent-text)]"
+                        aria-hidden="true"
+                      >
+                        +
+                      </span>
+                      <span>{gain}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+
+              <div className="space-y-2 p-5 sm:p-6">
+                <p className="font-tech text-[10px] font-semibold uppercase tracking-[0.12em] text-[#f5b72a]">
+                  What You Lose (Honest Trade-Offs)
+                </p>
+                <ul className="space-y-1.5 text-xs leading-relaxed text-[var(--text-secondary)]">
+                  {activePick.tradeoffs.losses.map((loss) => (
+                    <li key={loss} className="flex items-start gap-2">
+                      <span
+                        className="mt-0.5 font-tech text-[#f5b72a]"
+                        aria-hidden="true"
+                      >
+                        −
+                      </span>
+                      <span>{loss}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+
+            {/* Mobile Accordion Trigger for Origin, Trust & Privacy */}
             <div className="md:hidden">
               <button
                 type="button"
@@ -473,8 +698,8 @@ export function AdvisorResultsPanel({
               >
                 <span>
                   {mobileDetailsOpen
-                    ? "Hide runtime, privacy & guardrails"
-                    : "Show runtime, privacy & guardrails"}
+                    ? "Hide origin, trust & privacy"
+                    : "Show origin, trust & privacy"}
                 </span>
                 <ChevronDown
                   className={`h-4 w-4 transition-transform ${
@@ -485,91 +710,120 @@ export function AdvisorResultsPanel({
               </button>
             </div>
 
-            {/* 2-Column Technical Ledger (Always visible on md+, collapsible on mobile) */}
+            {/* B. "Origin, Trust & Privacy" Strip (Verified vs. Unknown) */}
             <div
-              className={`grid-cols-1 divide-y divide-[var(--border-subtle)] md:grid md:grid-cols-2 md:divide-x md:divide-y-0 ${
-                mobileDetailsOpen ? "grid" : "hidden"
+              className={`space-y-4 p-5 sm:p-6 md:block ${
+                mobileDetailsOpen ? "block" : "hidden"
               }`}
             >
-              {/* Left: Runtime & Privacy Posture */}
-              <div className="space-y-3 p-5 sm:p-6">
-                <p className="font-tech text-[10px] font-medium uppercase tracking-[0.12em] text-[var(--accent-text)]">
-                  Runtime &amp; Privacy Posture
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="font-tech text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--accent-text)]">
+                  Origin, Trust &amp; Privacy (Verified vs. Unknown)
                 </p>
-                <dl className="space-y-2 text-xs leading-relaxed">
-                  <div className="flex flex-wrap items-baseline gap-x-2">
-                    <dt className="font-semibold text-[var(--text-primary)]">
-                      Backends:
-                    </dt>
-                    <dd className="font-tech text-[var(--text-secondary)]">
-                      {activePick.compatibleBackends.length > 0
-                        ? activePick.compatibleBackends.join(", ")
-                        : "Hosted Inference API"}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="inline font-semibold text-[var(--text-primary)]">
-                      Offline execution:{" "}
-                    </dt>
-                    <dd className="inline text-[var(--text-secondary)]">
-                      {activePick.privacy.localOfflineAvailability}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="inline font-semibold text-[var(--text-primary)]">
-                      Hosted policy:{" "}
-                    </dt>
-                    <dd className="inline text-[var(--text-secondary)]">
-                      {activePick.privacy.hostedProviderPolicy}
-                    </dd>
-                  </div>
-                </dl>
-              </div>
-
-              {/* Right: Guardrails & Unverified Specs */}
-              <div className="space-y-3 p-5 sm:p-6">
-                <div className="flex items-center justify-between gap-2">
-                  <p className="font-tech text-[10px] font-medium uppercase tracking-[0.12em] text-[var(--accent-text)]">
-                    Guardrails &amp; Unverified Specs
-                  </p>
+                <div className="flex items-center gap-3 font-tech text-[11px]">
+                  <a
+                    href={activePick.hubUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-[var(--text-secondary)] hover:text-[var(--accent-text)]"
+                  >
+                    Model Card ↗
+                  </a>
                   <a
                     href={activePick.filesUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="font-tech text-[11px] text-[var(--text-secondary)] hover:text-[var(--accent-text)]"
+                    className="text-[var(--text-secondary)] hover:text-[var(--accent-text)]"
                   >
-                    Verify repo files ↗
+                    Verify Repo Files ↗
                   </a>
                 </div>
-                <ul className="space-y-1 text-xs leading-relaxed text-[var(--text-secondary)]">
-                  {activePick.privacy.runtimeSecurityNotes.map((note) => (
-                    <li key={note}>• {note}</li>
-                  ))}
-                  {getDistinctLimitations(activePick.limitations).map((lim) => (
-                    <li key={lim} className="text-[var(--text-primary)]">
-                      • {lim}
-                    </li>
-                  ))}
-                </ul>
-                {activePick.privacy.unknownOrUnverified.length > 0 && (
-                  <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
-                    <span className="font-medium">Unverified: </span>
-                    {activePick.privacy.unknownOrUnverified.join(" ")}
-                  </p>
+              </div>
+
+              {/* Weights vs. API Clarity Banner + Provenance Badges */}
+              <div className="flex flex-wrap items-center gap-2">
+                {activePick.deploymentMethod === "Hosted Inference API" ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-xs bg-[#f5b72a]/12 px-2.5 py-1 text-xs font-medium text-[#f5b72a]">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    Data leaves your network (Jurisdiction: {activePick.origin.label})
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 rounded-xs bg-[var(--accent-soft)] px-2.5 py-1 text-xs font-medium text-[var(--accent-text)]">
+                    <Lock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    Safe — math weights only. Cannot connect to the internet.
+                  </span>
                 )}
+
+                <span className="font-tech rounded-xs bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-primary)]">
+                  {activePick.author} · {activePick.origin.label}
+                </span>
+
+                <span className="font-tech rounded-xs bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-secondary)]">
+                  {activePick.origin.isOfficial
+                    ? "Official Release"
+                    : "Community Re-upload"}
+                </span>
+
+                <span className="font-tech rounded-xs bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-secondary)]">
+                  {shortLicense(activePick.licenseDisplayName)} ({activePick.licenseBadge})
+                </span>
+              </div>
+
+              {/* Quick Swap Link when a commonly restricted origin ranks in Any Origin mode */}
+              {activePick.origin.isCommonlyRestricted &&
+                originFilter === "any" &&
+                onSwapToUsEu && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 px-3.5 py-2.5 text-xs">
+                    <span className="text-[var(--text-secondary)]">
+                      Company or IT policy restricts models from{" "}
+                      <strong className="font-semibold text-[var(--text-primary)]">
+                        {activePick.origin.label}
+                      </strong>
+                      ?
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onSwapToUsEu}
+                      className="font-tech inline-flex items-center gap-1.5 font-semibold text-[var(--accent-text)] hover:underline"
+                    >
+                      <span>Swap for closest US &amp; EU equivalent</span>
+                      <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                )}
+
+              {/* Compact Technical Footer: Backends + Unverified Unknowns */}
+              <div className="grid grid-cols-1 gap-3 border-t border-[var(--border-subtle)] pt-3 text-xs md:grid-cols-2">
+                <p className="text-[var(--text-secondary)]">
+                  <span className="font-semibold text-[var(--text-primary)]">
+                    Verified runtimes:{" "}
+                  </span>
+                  <span className="font-tech">
+                    {activePick.compatibleBackends.length > 0
+                      ? activePick.compatibleBackends.join(", ")
+                      : "Hosted Inference API"}
+                  </span>
+                </p>
+                <p className="text-[var(--text-muted)]">
+                  <span className="font-medium text-[var(--text-secondary)]">
+                    Unverified:{" "}
+                  </span>
+                  {activePick.privacy.unknownOrUnverified.join(" ")}
+                </p>
               </div>
             </div>
           </article>
         </div>
       ) : (
         /* ==============================================================
-           COMPACT SPEC TABLE MODE (Pure Comparison View, Zero Duplication)
+           COMPACT SPEC TABLE MODE (With Origin & Trust Column)
            ============================================================== */
         <div className="overflow-x-auto rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)]">
-          <table className="w-full min-w-[720px] border-collapse text-left text-xs">
+          <table className="w-full min-w-[820px] border-collapse text-left text-xs">
             <thead>
               <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] font-tech text-[10px] uppercase tracking-[0.1em] text-[var(--text-muted)]">
                 <th className="py-3 pl-5 pr-4 font-medium">Model</th>
+                <th className="px-4 py-3 font-medium">Origin &amp; Trust</th>
                 <th className="px-4 py-3 font-medium">Memory &amp; Speed</th>
                 <th className="px-4 py-3 font-medium">Format &amp; Runtimes</th>
                 <th className="px-4 py-3 font-medium">Deployment &amp; Licence</th>
@@ -624,8 +878,8 @@ export function AdvisorResultsPanel({
                         >
                           <span>
                             {isExpanded
-                              ? "Hide privacy & rationale"
-                              : "Privacy & rationale"}
+                              ? "Hide trade-offs & privacy"
+                              : "Trade-offs & privacy"}
                           </span>
                           <ChevronDown
                             className={`h-3 w-3 transition-transform ${
@@ -636,15 +890,38 @@ export function AdvisorResultsPanel({
                         </button>
                       </td>
 
+                      {/* Origin & Trust Column */}
+                      <td className="px-4 py-4 align-top">
+                        <div className="flex flex-wrap items-center gap-1.5 font-tech">
+                          <span className="font-semibold text-[var(--text-primary)]">
+                            {rec.origin.code === "UNKNOWN"
+                              ? "Unverified"
+                              : rec.origin.code}
+                          </span>
+                          <span className="rounded-xs bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
+                            {rec.origin.isOfficial ? "Official" : "Derivative"}
+                          </span>
+                        </div>
+                        {rec.zeroInternetReady ? (
+                          <span className="font-tech mt-1.5 inline-flex items-center gap-1 rounded-xs bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent-text)]">
+                            <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+                            Zero-Internet Ready
+                          </span>
+                        ) : (
+                          <span className="font-tech mt-1.5 inline-block text-[10px] text-[var(--text-muted)]">
+                            {rec.requiresCustomCode
+                              ? "Requires custom code"
+                              : "External API"}
+                          </span>
+                        )}
+                      </td>
+
                       <td className="px-4 py-4 align-top">
                         {rec.requiredMemoryGb !== null &&
                         rec.usableMemoryGb !== null ? (
                           <div className="w-44 space-y-1.5">
-                            <p className="font-tech font-medium tabular-nums text-[var(--text-primary)]">
-                              ~{rec.requiredMemoryGb} GB{" "}
-                              <span className="font-normal text-[var(--text-muted)]">
-                                / {rec.usableMemoryGb} GB
-                              </span>
+                            <p className="text-xs font-medium text-[var(--text-primary)]">
+                              {rec.plainEnglish.speedLabel ?? "Verified fit"}
                             </p>
                             <XRayMemoryBar
                               installedTotal={
@@ -666,11 +943,10 @@ export function AdvisorResultsPanel({
                               unit="GB"
                               compact
                             />
-                            {speed && (
-                              <p className="font-tech text-[11px] tabular-nums text-[var(--accent-text)]">
-                                {speed}
-                              </p>
-                            )}
+                            <p className="font-tech text-[10px] tabular-nums text-[var(--text-muted)]">
+                              ~{rec.requiredMemoryGb}/{rec.usableMemoryGb} GB
+                              {speed ? ` · ${speed}` : ""}
+                            </p>
                           </div>
                         ) : (
                           <span className="font-tech text-[var(--text-secondary)]">
@@ -732,34 +1008,33 @@ export function AdvisorResultsPanel({
 
                     {isExpanded && (
                       <tr className="bg-[var(--bg-surface)]/75">
-                        <td colSpan={5} className="px-5 py-4">
+                        <td colSpan={6} className="px-5 py-4">
                           <div className="grid grid-cols-1 gap-5 text-xs leading-relaxed md:grid-cols-3">
                             <div>
                               <p className="font-tech text-[10px] font-semibold uppercase tracking-wider text-[var(--accent-text)]">
-                                Why Selected
+                                What You Gain
                               </p>
-                              <p className="mt-1 text-[var(--text-secondary)]">
-                                {rec.whySelected}
+                              <ul className="mt-1 space-y-1 text-[var(--text-secondary)]">
+                                {rec.tradeoffs.gains.map((g) => (
+                                  <li key={g}>+ {g}</li>
+                                ))}
+                              </ul>
+                            </div>
+                            <div>
+                              <p className="font-tech text-[10px] font-semibold uppercase tracking-wider text-[#f5b72a]">
+                                What You Lose
                               </p>
+                              <ul className="mt-1 space-y-1 text-[var(--text-secondary)]">
+                                {rec.tradeoffs.losses.map((l) => (
+                                  <li key={l}>− {l}</li>
+                                ))}
+                              </ul>
                             </div>
                             <div>
                               <p className="font-tech text-[10px] font-semibold uppercase tracking-wider text-[var(--accent-text)]">
-                                Offline &amp; Hosted Policy
-                              </p>
-                              <p className="mt-1 text-[var(--text-secondary)]">
-                                {rec.privacy.localOfflineAvailability}{" "}
-                                {rec.privacy.hostedProviderPolicy}
-                              </p>
-                            </div>
-                            <div>
-                              <p className="font-tech text-[10px] font-semibold uppercase tracking-wider text-[var(--accent-text)]">
-                                Guardrails &amp; Unverified
-                              </p>
-                              <p className="mt-1 text-[var(--text-secondary)]">
-                                {rec.privacy.runtimeSecurityNotes.join(" ")}
+                                Unverified Unknowns
                               </p>
                               <p className="mt-1 text-[11px] text-[var(--text-muted)]">
-                                Unverified:{" "}
                                 {rec.privacy.unknownOrUnverified.join(" ")}
                               </p>
                             </div>
