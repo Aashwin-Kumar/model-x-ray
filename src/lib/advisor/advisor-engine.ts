@@ -532,12 +532,25 @@ export function evaluateAdvisorCandidates(
         : "local-offline"
       : req.deploymentMode;
 
+  const isColabT4 =
+    effectiveDeployment !== "hosted-api" &&
+    req.computeMode === "cloud-gpu" &&
+    (req.vramGb ?? 24) === 15;
+  const isMultiGpuDatacenter =
+    effectiveDeployment !== "hosted-api" &&
+    (req.computeMode === "cloud-gpu" || req.computeMode === "dedicated-gpu") &&
+    (req.vramGb ?? 0) > 192;
+
   const hardwareSpec = mapComputeToHardwareSpec(req);
   const computeConstraintLabel =
     effectiveDeployment === "hosted-api"
       ? "Remote Serverless API (no local GPU required)"
       : req.computeMode === "cloud-gpu"
-        ? `Cloud GPU (${req.vramGb ?? 24} GB VRAM)`
+        ? isMultiGpuDatacenter
+          ? `Cloud Multi-GPU (${req.vramGb} GB total VRAM · tensor parallel)`
+          : isColabT4
+            ? "Cloud GPU (T4 · ~15 GB Colab Free)"
+            : `Cloud GPU (${req.vramGb ?? 24} GB VRAM)`
         : req.computeMode === "dedicated-gpu"
           ? `Dedicated GPU (${req.vramGb ?? 8} GB VRAM / ${req.ramGb} GB RAM)`
           : req.computeMode === "apple-silicon"
@@ -847,10 +860,23 @@ export function evaluateAdvisorCandidates(
       limitations.push("Validate accuracy and latency on your own domain prompts before production.");
     }
 
+    if (isColabT4) {
+      limitations.push(
+        "NVIDIA T4 (Turing) lacks native BF16 and FlashAttention-2 — run in FP16 or quantized Q4/Q8."
+      );
+    }
+    if (isMultiGpuDatacenter) {
+      limitations.push(
+        `Multi-GPU datacenter pool (${req.vramGb} GB total VRAM) — deploy with tensor parallelism (e.g. vLLM --tensor-parallel-size).`
+      );
+    }
+
     const whySelected =
       effectiveDeployment === "hosted-api"
         ? `Selected as a proven ${report.hardware.parameterDisplay} ${taskCfg.label.toLowerCase()} from ${report.author} with active serverless API availability and ${report.license.badgeText.toLowerCase()} terms.`
-        : `Selected for ${req.priority === "speed" ? "low-latency throughput" : req.priority === "quality" ? "maximum capability within budget" : "balanced capability and memory headroom"}: fits in ~${requiredMemoryGb} GB (${usableMemoryGb} GB budget) with verified ${backends.join(", ")} support.`;
+        : isMultiGpuDatacenter
+          ? `Selected for ${req.priority === "speed" ? "low-latency throughput" : req.priority === "quality" ? "maximum capability within budget" : "balanced capability"} across your multi-GPU pool: fits in ~${requiredMemoryGb} GB (${usableMemoryGb} GB usable VRAM) with multi-GPU tensor parallelism via ${backends.join(", ")}.`
+          : `Selected for ${req.priority === "speed" ? "low-latency throughput" : req.priority === "quality" ? "maximum capability within budget" : "balanced capability and memory headroom"}: fits in ~${requiredMemoryGb} GB (${usableMemoryGb} GB budget) with verified ${backends.join(", ")} support.`;
 
     const taskSuitability: readonly AdvisorTaskSuitability[] | undefined =
       isChatAndCodingHybrid

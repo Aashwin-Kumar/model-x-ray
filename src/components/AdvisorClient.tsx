@@ -6,6 +6,7 @@ import {
   ArrowRight,
   Globe,
   Info,
+  RotateCcw,
   ScanLine,
   ShieldCheck,
   X,
@@ -21,9 +22,12 @@ import type {
   AdvisorTaskId,
 } from "@/lib/advisor/advisor-engine";
 import {
+  DEFAULT_CLOUD_GPU_VRAM_GB,
   getAllowedDeploymentsForCompute,
   getRamOptionsForCompute,
   getVramOptionsForCompute,
+  MAX_CUSTOM_MEMORY_GB,
+  MIN_CUSTOM_MEMORY_GB,
   reconcileAdvisorState,
   validateAdvisorSpec,
 } from "@/lib/advisor/spec-validator";
@@ -165,7 +169,11 @@ export function AdvisorClient() {
   const [notes, setNotes] = useState("");
   const [computeMode, setComputeMode] = useState<AdvisorComputeMode>("cpu-only");
   const [ramGb, setRamGb] = useState<number>(16);
+  const [isCustomRam, setIsCustomRam] = useState<boolean>(false);
+  const [customRamText, setCustomRamText] = useState<string>("16");
   const [vramGb, setVramGb] = useState<number>(8);
+  const [isCustomVram, setIsCustomVram] = useState<boolean>(false);
+  const [customVramText, setCustomVramText] = useState<string>("24");
   const [deploymentMode, setDeploymentMode] =
     useState<AdvisorDeploymentMode>("local-offline");
   const [dataSensitivity, setDataSensitivity] =
@@ -232,6 +240,12 @@ export function AdvisorClient() {
     setComputeMode(next.computeMode);
     setRamGb(next.ramGb);
     setVramGb(next.vramGb);
+    if (patch.computeMode) {
+      setIsCustomVram(false);
+      setCustomVramText(String(next.vramGb));
+      setIsCustomRam(false);
+      setCustomRamText(String(next.ramGb));
+    }
     setDeploymentMode(next.deploymentMode);
     setDataSensitivity(next.dataSensitivity);
     setAdjustmentNote(next.adjustmentNote);
@@ -395,6 +409,52 @@ export function AdvisorClient() {
         setIsLoading(false);
       }
     }
+  };
+
+  const showColabT4Guardrail =
+    !isHostedApi &&
+    computeMode === "cloud-gpu" &&
+    !isCustomVram &&
+    vramGb === 15 &&
+    (dataSensitivity === "internal" ||
+      dataSensitivity === "confidential" ||
+      strictPrivacy);
+
+  const handleCustomRamChange = (raw: string) => {
+    setCustomRamText(raw);
+    const parsed = Number.parseInt(raw, 10);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      setRamGb(parsed);
+    }
+  };
+
+  const handleResetCustomRam = () => {
+    setIsCustomRam(false);
+    const fallback = ramOptions.some((o) => o.value === ramGb)
+      ? ramGb
+      : ramOptions[1]?.value ?? 16;
+    setRamGb(fallback);
+    setCustomRamText(String(fallback));
+  };
+
+  const handleCustomVramChange = (raw: string) => {
+    setCustomVramText(raw);
+    const parsed = Number.parseInt(raw, 10);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      setVramGb(parsed);
+    }
+  };
+
+  const handleResetCustomVram = () => {
+    setIsCustomVram(false);
+    const fallback =
+      computeMode === "cloud-gpu"
+        ? DEFAULT_CLOUD_GPU_VRAM_GB
+        : vramOptions.some((o) => o.value === vramGb)
+          ? vramGb
+          : 8;
+    setVramGb(fallback);
+    setCustomVramText(String(fallback));
   };
 
   const handleSubmit = (e: FormEvent) => {
@@ -574,70 +634,189 @@ export function AdvisorClient() {
               )}
             </div>
 
-            <div className="grid grid-cols-2 gap-3 p-5 sm:p-6 lg:col-span-5 lg:items-center">
-              <div className={needsSystemRam ? "" : "opacity-45"}>
-                <label
-                  htmlFor="advisor-ram"
-                  className="font-tech inline-flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]"
-                >
-                  <RamModuleIcon className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
-                  <span>
-                    {computeMode === "apple-silicon" && !isHostedApi
-                      ? "Unified Memory"
-                      : "System RAM"}
-                  </span>
-                </label>
-                <select
-                  id="advisor-ram"
-                  disabled={!needsSystemRam}
-                  value={ramGb}
-                  onChange={(e) => patchSpec({ ramGb: Number(e.target.value) })}
-                  className="font-tech mt-2 w-full rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-sm font-medium text-[var(--text-primary)] focus:border-[var(--accent-border)] focus:outline-none disabled:cursor-not-allowed"
-                >
-                  {needsSystemRam ? (
-                    ramOptions.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))
+            <div className="space-y-3 p-5 sm:p-6 lg:col-span-5">
+              <div className="grid grid-cols-2 gap-3">
+                <div className={needsSystemRam ? "" : "opacity-45"}>
+                  <div className="flex items-center justify-between gap-1">
+                    <label
+                      htmlFor="advisor-ram"
+                      className="font-tech inline-flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]"
+                    >
+                      <RamModuleIcon className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
+                      <span className="truncate">
+                        {computeMode === "apple-silicon" && !isHostedApi
+                          ? "Unified Memory"
+                          : "System RAM"}
+                      </span>
+                    </label>
+                    {isCustomRam && needsSystemRam && (
+                      <button
+                        type="button"
+                        onClick={handleResetCustomRam}
+                        title="Back to RAM presets"
+                        className="font-tech inline-flex items-center gap-1 text-[10px] text-[var(--accent-text)] hover:underline"
+                      >
+                        <RotateCcw className="h-2.5 w-2.5" aria-hidden="true" />
+                        <span>Presets</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {isCustomRam && needsSystemRam ? (
+                    <div className="mt-2 flex items-center overflow-hidden rounded-sm border border-[var(--accent-border)] bg-[var(--bg-surface)] focus-within:ring-1 focus-within:ring-[var(--accent)]">
+                      <input
+                        id="advisor-ram"
+                        type="number"
+                        inputMode="numeric"
+                        min={MIN_CUSTOM_MEMORY_GB}
+                        max={MAX_CUSTOM_MEMORY_GB}
+                        step={1}
+                        value={customRamText}
+                        onChange={(e) => handleCustomRamChange(e.target.value)}
+                        className="font-tech tabular-nums min-w-0 flex-1 bg-transparent py-2 pl-3 pr-2 text-sm font-medium text-[var(--text-primary)] focus:outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+                      />
+                      <span className="font-tech shrink-0 border-l border-[var(--border-subtle)] px-2.5 py-2 text-xs text-[var(--text-muted)]">
+                        GB
+                      </span>
+                    </div>
                   ) : (
-                    <option value={ramGb}>
-                      {isHostedApi ? "Remote (Hosted API)" : "Host-managed (Cloud)"}
-                    </option>
+                    <select
+                      id="advisor-ram"
+                      disabled={!needsSystemRam}
+                      value={ramGb}
+                      onChange={(e) => {
+                        if (e.target.value === "__custom__") {
+                          setIsCustomRam(true);
+                          setCustomRamText(String(ramGb));
+                          return;
+                        }
+                        patchSpec({ ramGb: Number(e.target.value) });
+                      }}
+                      className="font-tech mt-2 w-full truncate rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-2 pl-3 pr-8 text-sm font-medium text-[var(--text-primary)] focus:border-[var(--accent-border)] focus:outline-none disabled:cursor-not-allowed"
+                    >
+                      {needsSystemRam ? (
+                        <>
+                          {ramOptions.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                          <option value="__custom__">Custom RAM (GB)...</option>
+                        </>
+                      ) : (
+                        <option value={ramGb}>
+                          {isHostedApi ? "Remote API" : "Host-managed"}
+                        </option>
+                      )}
+                    </select>
                   )}
-                </select>
+                </div>
+
+                <div className={needsVram ? "" : "opacity-45"}>
+                  <div className="flex items-center justify-between gap-1">
+                    <label
+                      htmlFor="advisor-vram"
+                      className="font-tech inline-flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]"
+                    >
+                      <GraphicsCardIcon className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
+                      <span>GPU VRAM</span>
+                    </label>
+                    {isCustomVram && needsVram && (
+                      <button
+                        type="button"
+                        onClick={handleResetCustomVram}
+                        title="Back to VRAM presets"
+                        className="font-tech inline-flex items-center gap-1 text-[10px] text-[var(--accent-text)] hover:underline"
+                      >
+                        <RotateCcw className="h-2.5 w-2.5" aria-hidden="true" />
+                        <span>Presets</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {isCustomVram && needsVram ? (
+                    <div className="mt-2 flex items-center overflow-hidden rounded-sm border border-[var(--accent-border)] bg-[var(--bg-surface)] focus-within:ring-1 focus-within:ring-[var(--accent)]">
+                      <input
+                        id="advisor-vram"
+                        type="number"
+                        inputMode="numeric"
+                        min={MIN_CUSTOM_MEMORY_GB}
+                        max={MAX_CUSTOM_MEMORY_GB}
+                        step={1}
+                        value={customVramText}
+                        onChange={(e) => handleCustomVramChange(e.target.value)}
+                        className="font-tech tabular-nums min-w-0 flex-1 bg-transparent py-2 pl-3 pr-2 text-sm font-medium text-[var(--text-primary)] focus:outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+                      />
+                      <span className="font-tech shrink-0 border-l border-[var(--border-subtle)] px-2.5 py-2 text-xs text-[var(--text-muted)]">
+                        GB
+                      </span>
+                    </div>
+                  ) : (
+                    <select
+                      id="advisor-vram"
+                      disabled={!needsVram}
+                      value={vramGb}
+                      onChange={(e) => {
+                        if (e.target.value === "__custom__") {
+                          setIsCustomVram(true);
+                          setCustomVramText(String(vramGb));
+                          return;
+                        }
+                        patchSpec({ vramGb: Number(e.target.value) });
+                      }}
+                      className="font-tech mt-2 w-full truncate rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-2 pl-3 pr-8 text-sm font-medium text-[var(--text-primary)] focus:border-[var(--accent-border)] focus:outline-none disabled:cursor-not-allowed"
+                    >
+                      {needsVram ? (
+                        <>
+                          {vramOptions.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                          <option value="__custom__">
+                            Custom VRAM (GB)...
+                          </option>
+                        </>
+                      ) : (
+                        <option value={vramGb}>
+                          {isHostedApi ? "Remote API" : "N/A (Unified / CPU)"}
+                        </option>
+                      )}
+                    </select>
+                  )}
+                </div>
               </div>
 
-              <div className={needsVram ? "" : "opacity-45"}>
-                <label
-                  htmlFor="advisor-vram"
-                  className="font-tech inline-flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]"
-                >
-                  <GraphicsCardIcon className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
-                  <span>GPU VRAM</span>
-                </label>
-                <select
-                  id="advisor-vram"
-                  disabled={!needsVram}
-                  value={vramGb}
-                  onChange={(e) => patchSpec({ vramGb: Number(e.target.value) })}
-                  className="font-tech mt-2 w-full rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-sm font-medium text-[var(--text-primary)] focus:border-[var(--accent-border)] focus:outline-none disabled:cursor-not-allowed"
-                >
-                  {needsVram ? (
-                    vramOptions.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))
-                  ) : (
-                    <option value={vramGb}>
-                      {isHostedApi ? "Remote (Hosted API)" : "N/A (Unified / CPU)"}
-                    </option>
-                  )}
-                </select>
-              </div>
+              {isCustomVram && needsVram && (
+                <p className="text-[11px] leading-snug text-[var(--text-muted)]">
+                  Enter total VRAM across 1 or more GPUs (e.g., 160 for 2× H100).
+                </p>
+              )}
+              {isCustomRam && needsSystemRam && (
+                <p className="text-[11px] leading-snug text-[var(--text-muted)]">
+                  Enter total {computeMode === "apple-silicon" ? "Unified Memory" : "System RAM"} in GB (e.g., 48, 96, 512).
+                </p>
+              )}
             </div>
           </div>
+
+          {/* Smart Privacy Guardrail for Colab Free T4 */}
+          {showColabT4Guardrail && (
+            <div
+              role="note"
+              className="flex items-start gap-2.5 bg-[#f5b72a]/10 px-5 py-3 text-xs leading-relaxed text-[#f5b72a] sm:px-6"
+            >
+              <AlertTriangle
+                className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                aria-hidden="true"
+              />
+              <span>
+                Colab Free T4 is a temporary public sandbox and not suitable for
+                private/internal production workloads. For private cloud, use a
+                dedicated T4/L4 instance (AWS, GCP, or RunPod Secure Cloud).
+              </span>
+            </div>
+          )}
 
           {/* Row 3: Deployment, Sensitivity, Priority */}
           <div className="grid grid-cols-1 divide-y divide-[var(--border-subtle)] md:grid-cols-3 md:divide-x md:divide-y-0">
@@ -906,7 +1085,7 @@ export function AdvisorClient() {
                 type="text"
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
-                placeholder="e.g. commercial Apache/MIT licence, air-gapped, low latency"
+                placeholder="e.g. commercial Apache/MIT license, air-gapped, low latency"
                 className="mt-1.5 w-full rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-border)] focus:outline-none"
               />
             </div>

@@ -9,6 +9,7 @@ import type {
 export interface MemoryOption {
   readonly value: number;
   readonly label: string;
+  readonly isPrototypingOnly?: boolean;
 }
 
 export const CPU_RAM_OPTIONS: readonly MemoryOption[] = [
@@ -47,14 +48,25 @@ export const DEDICATED_GPU_VRAM_OPTIONS: readonly MemoryOption[] = [
 ];
 
 export const CLOUD_GPU_VRAM_OPTIONS: readonly MemoryOption[] = [
-  { value: 15, label: "15 GB (Colab T4)" },
-  { value: 24, label: "24 GB (L4 / A10G)" },
+  {
+    value: 15,
+    label: "16 GB (T4 · ~15 GB Colab Free)",
+    isPrototypingOnly: true,
+  },
+  { value: 24, label: "24 GB (L4 / A10G / RTX 4090)" },
+  { value: 32, label: "32 GB (RTX 5090 / 5000 Ada)" },
   { value: 40, label: "40 GB (A100 40G)" },
-  { value: 48, label: "48 GB (L40S / Ada)" },
-  { value: 80, label: "80 GB (H100 / A100)" },
+  { value: 48, label: "48 GB (L40S / RTX 6000 Ada)" },
+  { value: 80, label: "80 GB (H100 / A100 80G)" },
+  { value: 96, label: "96 GB (RTX PRO 6000 / H100 NVL)" },
   { value: 141, label: "141 GB (H200)" },
-  { value: 192, label: "192 GB (B200)" },
+  { value: 180, label: "180 GB (B200 SXM)" },
+  { value: 192, label: "192 GB (MI300X / GB200)" },
 ];
+
+export const DEFAULT_CLOUD_GPU_VRAM_GB = 24;
+export const MIN_CUSTOM_MEMORY_GB = 4;
+export const MAX_CUSTOM_MEMORY_GB = 2048;
 
 export function getRamOptionsForCompute(
   computeMode: AdvisorComputeMode
@@ -133,23 +145,35 @@ export function validateAdvisorSpec(
     }
 
     // 3. Hardware × Memory Realism
+    if (req.computeMode !== "cloud-gpu") {
+      if (req.ramGb < MIN_CUSTOM_MEMORY_GB || req.ramGb > MAX_CUSTOM_MEMORY_GB) {
+        errors.push(
+          `System RAM must be between ${MIN_CUSTOM_MEMORY_GB} GB and ${MAX_CUSTOM_MEMORY_GB} GB (${req.ramGb} GB entered).`
+        );
+      }
+    }
+
     if (req.computeMode === "cloud-gpu") {
       const vram = req.vramGb ?? 0;
-      if (vram < 15) {
+      if (vram < 15 || vram > MAX_CUSTOM_MEMORY_GB) {
         errors.push(
-          `Cloud datacenter GPUs start at 15 GB VRAM (T4) up to 192 GB (B200) — ${vram} GB is not a valid cloud GPU tier.`
+          `Cloud datacenter GPUs start at 15 GB VRAM (T4) up to ${MAX_CUSTOM_MEMORY_GB} GB multi-GPU — ${vram} GB is not a valid cloud GPU tier.`
         );
       }
     }
 
     if (req.computeMode === "dedicated-gpu") {
       const vram = req.vramGb ?? 0;
-      if (vram < 4 || vram > 32) {
+      if (vram < MIN_CUSTOM_MEMORY_GB || vram > MAX_CUSTOM_MEMORY_GB) {
         errors.push(
-          `Consumer dedicated GPUs range from 4 GB to 32 GB VRAM (${vram} GB selected). Use Cloud GPU for 40–192 GB accelerators.`
+          `Dedicated GPU VRAM must be between ${MIN_CUSTOM_MEMORY_GB} GB and ${MAX_CUSTOM_MEMORY_GB} GB (${vram} GB entered).`
+        );
+      } else if (vram > 32) {
+        warnings.push(
+          `Multi-GPU / workstation VRAM (${vram} GB) detected — ensure tensor parallelism (e.g. vLLM or llama.cpp split) is configured across GPUs.`
         );
       }
-      if (vram >= 16 && req.ramGb < 16) {
+      if (vram >= 16 && vram <= 64 && req.ramGb < 16) {
         warnings.push(
           `Host System RAM (${req.ramGb} GB) is smaller than GPU VRAM (${vram} GB) — checkpoint loading may bottleneck on system RAM.`
         );
@@ -234,8 +258,18 @@ export function reconcileAdvisorState(
         next.deploymentMode = "private-cloud";
         notes.push("Switched deployment to Private Cloud for Cloud GPU");
       }
-      if (!CLOUD_GPU_VRAM_OPTIONS.some((o) => o.value === next.vramGb)) {
-        next.vramGb = next.vramGb < 15 ? 24 : snapToNearest(next.vramGb, CLOUD_GPU_VRAM_OPTIONS);
+      // Never default Cloud GPU to Colab T4 (15 GB); always default to 24 GB (L4 / A10G / RTX 4090)
+      if (
+        next.vramGb <= 15 ||
+        !CLOUD_GPU_VRAM_OPTIONS.some((o) => o.value === next.vramGb)
+      ) {
+        next.vramGb =
+          next.vramGb <= 24
+            ? DEFAULT_CLOUD_GPU_VRAM_GB
+            : snapToNearest(
+                next.vramGb,
+                CLOUD_GPU_VRAM_OPTIONS.filter((o) => !o.isPrototypingOnly)
+              );
         notes.push(`Adjusted VRAM to ${next.vramGb} GB cloud tier`);
       }
     } else if (patch.computeMode === "dedicated-gpu") {
@@ -272,7 +306,13 @@ export function reconcileAdvisorState(
       next.computeMode === "apple-silicon"
     ) {
       next.computeMode = "cloud-gpu";
-      next.vramGb = next.vramGb < 15 ? 24 : snapToNearest(next.vramGb, CLOUD_GPU_VRAM_OPTIONS);
+      next.vramGb =
+        next.vramGb <= 24
+          ? DEFAULT_CLOUD_GPU_VRAM_GB
+          : snapToNearest(
+              next.vramGb,
+              CLOUD_GPU_VRAM_OPTIONS.filter((o) => !o.isPrototypingOnly)
+            );
       notes.push("Switched hardware to Cloud GPU for Private Cloud");
     } else if (
       patch.deploymentMode === "hosted-api" &&

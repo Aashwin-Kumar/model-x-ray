@@ -143,8 +143,8 @@ describe("Hardware & Memory Realism Validation", () => {
     }
   });
 
-  it("rejects datacenter-only VRAM (> 32 GB) on consumer Dedicated GPU", () => {
-    for (const badVram of [2, 48, 80, 141]) {
+  it("validates Dedicated GPU VRAM bounds (4–2048 GB) and warns on multi-GPU (>32 GB)", () => {
+    for (const badVram of [2, 3, 2049, 4096]) {
       const res = validateAdvisorSpec({
         task: "chat",
         computeMode: "dedicated-gpu",
@@ -154,8 +154,19 @@ describe("Hardware & Memory Realism Validation", () => {
         dataSensitivity: "internal",
       });
       expect(res.valid).toBe(false);
-      expect(res.errors[0]).toMatch(/4 GB to 32 GB/i);
+      expect(res.errors[0]).toMatch(/4 GB and 2048 GB/i);
     }
+
+    const multiGpuRes = validateAdvisorSpec({
+      task: "chat",
+      computeMode: "dedicated-gpu",
+      ramGb: 64,
+      vramGb: 48,
+      deploymentMode: "local-offline",
+      dataSensitivity: "internal",
+    });
+    expect(multiGpuRes.valid).toBe(true);
+    expect(multiGpuRes.warnings.some((w) => /Multi-GPU/i.test(w))).toBe(true);
 
     for (const opt of DEDICATED_GPU_VRAM_OPTIONS) {
       const res = validateAdvisorSpec({
@@ -578,6 +589,80 @@ describe("End-to-End Engine Edge Cases & Spec Verification", () => {
     );
     expect(excludeCn.recommendations.map((r) => r.repoId)).toContain(
       "mistralai/Mistral-7B-Instruct-v0.3"
+    );
+  });
+
+  it("supports Custom VRAM (160 GB & 320 GB multi-GPU), Custom RAM (48 GB), T4 BF16 note, and UK -> GB exclusion", () => {
+    // 1. Custom 160 GB Cloud VRAM (e.g., 2x H100) evaluates cleanly without rejection
+    const custom160 = evaluateAdvisorCandidates(realFixtures, {
+      task: "chat",
+      computeMode: "cloud-gpu",
+      ramGb: 64,
+      vramGb: 160,
+      deploymentMode: "private-cloud",
+      dataSensitivity: "internal",
+      priority: "quality",
+    });
+    expect(custom160.recommendations.length).toBeGreaterThan(0);
+    expect(custom160.appliedConstraints.some((c) => /160 GB VRAM/.test(c))).toBe(
+      true
+    );
+
+    // 2. Custom >192 GB (e.g., 320 GB) notes multi-GPU tensor parallelism
+    const custom320 = evaluateAdvisorCandidates(realFixtures, {
+      task: "chat",
+      computeMode: "cloud-gpu",
+      ramGb: 128,
+      vramGb: 320,
+      deploymentMode: "private-cloud",
+      dataSensitivity: "internal",
+      priority: "quality",
+    });
+    expect(custom320.recommendations.length).toBeGreaterThan(0);
+    expect(
+      custom320.recommendations[0]?.whySelected
+    ).toMatch(/tensor parallelism/i);
+
+    // 3. Custom RAM (48 GB CPU) validates cleanly
+    const customRam = validateAdvisorSpec({
+      task: "chat",
+      computeMode: "cpu-only",
+      ramGb: 48,
+      vramGb: null,
+      deploymentMode: "local-offline",
+      dataSensitivity: "internal",
+    });
+    expect(customRam.valid).toBe(true);
+
+    // 4. Colab T4 (15 GB) includes Turing BF16/FlashAttention-2 caveat
+    const t4Res = evaluateAdvisorCandidates(realFixtures, {
+      task: "chat",
+      computeMode: "cloud-gpu",
+      ramGb: 16,
+      vramGb: 15,
+      deploymentMode: "private-cloud",
+      dataSensitivity: "public",
+      priority: "balanced",
+    });
+    expect(t4Res.recommendations.length).toBeGreaterThan(0);
+    expect(
+      t4Res.recommendations[0]?.limitations.some((l) => /BF16/i.test(l))
+    ).toBe(true);
+
+    // 5. UK -> GB ISO mapping excludes UK models (stabilityai/sdxl-turbo)
+    const excludeUk = evaluateAdvisorCandidates(realFixtures, {
+      task: "image",
+      computeMode: "dedicated-gpu",
+      ramGb: 32,
+      vramGb: 12,
+      deploymentMode: "local-offline",
+      dataSensitivity: "public",
+      priority: "balanced",
+      originFilter: "exclude-regions",
+      excludedRegions: ["GB"],
+    });
+    expect(excludeUk.recommendations.map((r) => r.repoId)).not.toContain(
+      "stabilityai/sdxl-turbo"
     );
   });
 });
