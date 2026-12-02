@@ -481,7 +481,7 @@ export function ModelXRayApp() {
           type="button"
           onClick={handleReset}
           aria-label="MODELXRAY home"
-          className="shrink-0 text-[var(--text-primary)] transition-opacity hover:opacity-75 focus:outline-none focus:ring-2 focus:ring-[var(--accent)] focus:ring-offset-4 focus:ring-offset-[var(--bg-canvas)]"
+          className="shrink-0 cursor-pointer select-none text-[var(--text-primary)] outline-none focus:outline-none"
         >
           <ModelXRayLogo className="h-[22px] w-auto sm:h-[26px]" />
         </button>
