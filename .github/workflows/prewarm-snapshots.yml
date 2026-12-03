@@ -27,6 +27,7 @@ permissions:
 jobs:
   prewarm:
     runs-on: ubuntu-latest
+    environment: HF_TOKEN
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
