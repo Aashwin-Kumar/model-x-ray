@@ -301,3 +301,105 @@ export function ComparePageSkeleton() {
     </div>
   );
 }
+
+/**
+ * Full-route skeleton for `/companies`.
+ */
+export function CompaniesDirectorySkeleton() {
+  return (
+    <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+      <SubpageNav />
+      <main
+        aria-busy="true"
+        aria-label="Loading Company Profiles Directory"
+        className="mx-auto max-w-6xl space-y-8 px-4 py-8 sm:px-6 sm:py-10"
+      >
+        <div className="space-y-3 border-b border-[var(--border-subtle)] pb-6">
+          <LoadingHeaderBadge label="Loading Company Profiles" />
+          <ShimmerBar className="h-10 w-80 max-w-full sm:w-[28rem]" />
+          <ShimmerBar className="h-4 w-full max-w-2xl" />
+          <ShimmerBar className="mt-4 h-12 w-full max-w-2xl rounded-sm" />
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {Array.from({ length: 6 }).map((_, i) => (
+            <div
+              key={i}
+              className="space-y-3 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] p-5"
+            >
+              <div className="flex items-center gap-3">
+                <ShimmerBar className="h-11 w-11 shrink-0 rounded-md" />
+                <div className="min-w-0 flex-1 space-y-2">
+                  <ShimmerBar className="h-4 w-36" />
+                  <ShimmerBar className="h-3 w-24" />
+                </div>
+              </div>
+              <ShimmerBar className="h-3.5 w-full" />
+              <ShimmerBar className="h-3.5 w-4/5" />
+              <div className="flex gap-2 pt-2">
+                <ShimmerBar className="h-5 w-20" />
+                <ShimmerBar className="h-5 w-20" />
+                <ShimmerBar className="h-5 w-20" />
+              </div>
+            </div>
+          ))}
+        </div>
+      </main>
+    </div>
+  );
+}
+
+/**
+ * Full-route skeleton for `/companies/[org]`.
+ */
+export function CompanyProfileSkeleton() {
+  return (
+    <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+      <SubpageNav />
+      <main
+        aria-busy="true"
+        aria-label="Loading Organization Profile"
+        className="mx-auto max-w-6xl space-y-8 px-4 py-8 sm:px-6 sm:py-10"
+      >
+        <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] p-5 sm:p-7">
+          <div className="flex flex-col gap-5 sm:flex-row sm:items-start sm:justify-between">
+            <div className="flex items-start gap-4">
+              <ShimmerBar className="h-14 w-14 shrink-0 rounded-md sm:h-16 sm:w-16" />
+              <div className="space-y-2.5">
+                <LoadingHeaderBadge label="Fetching Organization Data" />
+                <ShimmerBar className="h-8 w-56 max-w-full sm:w-72" />
+                <ShimmerBar className="h-4 w-64 max-w-full sm:w-96" />
+              </div>
+            </div>
+            <div className="flex gap-2">
+              <ShimmerBar className="h-9 w-28 rounded-sm" />
+              <ShimmerBar className="h-9 w-36 rounded-sm" />
+            </div>
+          </div>
+          <div className="mt-6 grid grid-cols-2 gap-3 border-t border-[var(--border-subtle)] pt-5 sm:grid-cols-4">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <div key={i} className="space-y-2">
+                <ShimmerBar className="h-3 w-20" />
+                <ShimmerBar className="h-6 w-16" />
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          {Array.from({ length: 4 }).map((_, i) => (
+            <div
+              key={i}
+              className="space-y-3 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] p-5"
+            >
+              <ShimmerBar className="h-4 w-32" />
+              <ShimmerBar className="h-3.5 w-full" />
+              <ShimmerBar className="h-3.5 w-5/6" />
+              <ShimmerBar className="h-3.5 w-2/3" />
+            </div>
+          ))}
+        </div>
+      </main>
+    </div>
+  );
+}

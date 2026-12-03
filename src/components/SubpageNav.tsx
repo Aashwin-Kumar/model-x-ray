@@ -2,63 +2,79 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Compass, Search } from "lucide-react";
+import { Building2, Compass, Search } from "lucide-react";
 import { ModelXRayLogo } from "./ModelXRayLogo";
 import { ThemeToggle } from "./ThemeToggle";
 
 export function SubpageNav() {
   const pathname = usePathname() ?? "";
   const isAdvisor = pathname.startsWith("/advisor");
+  const isCompanies = pathname.startsWith("/companies");
   const isInspect = pathname === "/" || pathname.startsWith("/models");
 
   return (
     <nav
       aria-label="Primary"
-      className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-4 sm:px-6 sm:py-5"
+      className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-3 gap-y-2.5 px-4 py-3.5 sm:flex-nowrap sm:px-6 sm:py-5"
     >
       <Link
         href="/"
         aria-label="MODELXRAY home"
-        className="shrink-0 cursor-pointer select-none text-[var(--text-primary)] outline-none focus:outline-none"
+        className="order-1 shrink-0 cursor-pointer select-none text-[var(--text-primary)] outline-none focus:outline-none"
       >
-        <ModelXRayLogo className="h-[22px] w-auto sm:h-[26px]" />
+        <ModelXRayLogo className="h-[20px] w-auto sm:h-[26px]" />
       </Link>
 
-      {/* Clean 2-Tool Segmented Switcher */}
+      {/* Clean Responsive 3-Tool Segmented Switcher */}
       <div
         role="group"
         aria-label="Switch tool"
-        className="inline-flex items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5"
+        className="order-3 grid w-full grid-cols-3 items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 sm:order-2 sm:inline-flex sm:w-auto"
       >
         <Link
           href="/"
           aria-current={isInspect ? "page" : undefined}
           title="Already have a model? Check if it runs on your device"
-          className={`inline-flex items-center gap-1.5 rounded-sm px-2.5 py-1.5 text-xs font-semibold transition-colors sm:px-3.5 ${
+          className={`inline-flex min-h-[36px] items-center justify-center gap-1.5 whitespace-nowrap rounded-sm px-2 py-1.5 text-[11px] font-semibold transition-colors sm:px-3.5 sm:text-xs ${
             isInspect
               ? "bg-[var(--accent)] text-[var(--accent-ink)]"
               : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           }`}
         >
-          <Search className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <Search className="hidden h-3.5 w-3.5 shrink-0 sm:inline" aria-hidden="true" />
           <span>Inspect Model</span>
         </Link>
         <Link
           href="/advisor"
           aria-current={isAdvisor ? "page" : undefined}
           title="Tell us your hardware and task to get top matching models"
-          className={`inline-flex items-center gap-1.5 rounded-sm px-2.5 py-1.5 text-xs font-semibold transition-colors sm:px-3.5 ${
+          className={`inline-flex min-h-[36px] items-center justify-center gap-1.5 whitespace-nowrap rounded-sm px-2 py-1.5 text-[11px] font-semibold transition-colors sm:px-3.5 sm:text-xs ${
             isAdvisor
               ? "bg-[var(--accent)] text-[var(--accent-ink)]"
               : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           }`}
         >
-          <Compass className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          <span>Recommend Models</span>
+          <Compass className="hidden h-3.5 w-3.5 shrink-0 sm:inline" aria-hidden="true" />
+          <span>
+            Recommend<span className="hidden sm:inline"> Models</span>
+          </span>
+        </Link>
+        <Link
+          href="/companies"
+          aria-current={isCompanies ? "page" : undefined}
+          title="Explore verified AI organizations and company portfolios"
+          className={`inline-flex min-h-[36px] items-center justify-center gap-1.5 whitespace-nowrap rounded-sm px-2 py-1.5 text-[11px] font-semibold transition-colors sm:px-3.5 sm:text-xs ${
+            isCompanies
+              ? "bg-[var(--accent)] text-[var(--accent-ink)]"
+              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          }`}
+        >
+          <Building2 className="hidden h-3.5 w-3.5 shrink-0 sm:inline" aria-hidden="true" />
+          <span>Companies</span>
         </Link>
       </div>
 
-      <div className="flex shrink-0 items-center">
+      <div className="order-2 flex shrink-0 items-center sm:order-3">
         <ThemeToggle />
       </div>
     </nav>

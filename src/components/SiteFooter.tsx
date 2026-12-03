@@ -4,7 +4,7 @@ import { CURATED_INDEXABLE_MODELS, getModelPagePath } from "@/lib/seo/site-confi
 export function SiteFooter() {
   return (
     <footer className="border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
-      <div className="mx-auto max-w-6xl px-6 py-10">
+      <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6 sm:py-10">
         <div className="grid grid-cols-1 gap-8 sm:grid-cols-2 lg:grid-cols-3">
           <div className="space-y-2">
             <p className="text-xs font-bold uppercase tracking-wider text-[var(--text-primary)]">
@@ -35,6 +35,14 @@ export function SiteFooter() {
                   className="transition-colors hover:text-[var(--accent-text)]"
                 >
                   ModelXray Advisor
+                </Link>
+              </li>
+              <li>
+                <Link
+                  href="/companies"
+                  className="transition-colors hover:text-[var(--accent-text)]"
+                >
+                  AI Company Profiles
                 </Link>
               </li>
               <li>

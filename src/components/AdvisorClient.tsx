@@ -7,6 +7,7 @@ import {
   ChevronDown,
   Globe,
   Info,
+  Loader2,
   RotateCcw,
   ScanLine,
   ShieldCheck,
@@ -709,7 +710,11 @@ export function AdvisorClient() {
                     onClick={() => void handleScanAdvisorGpu()}
                     className="font-tech inline-flex items-center gap-1.5 text-[11px] text-[var(--accent-text)] hover:underline disabled:opacity-55"
                   >
-                    <ScanLine className="h-3 w-3" aria-hidden="true" />
+                    {isScanningGpu ? (
+                      <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <ScanLine className="h-3 w-3" aria-hidden="true" />
+                    )}
                     <span>
                       {isScanningGpu ? "Scanning..." : "Detect my device"}
                     </span>
@@ -757,7 +762,7 @@ export function AdvisorClient() {
               </div>
               {/* Minimal Hairline Device Detection Strip */}
               {detectedDevice && !isHostedApi && (
-                <div className="mt-3 flex items-center justify-between gap-3 border-t border-[var(--border-subtle)] pt-3">
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2.5 border-t border-[var(--border-subtle)] pt-3 sm:flex-nowrap sm:gap-3">
                   <div className="min-w-0">
                     <div className="flex items-center gap-2 text-xs">
                       <span
@@ -815,9 +820,9 @@ export function AdvisorClient() {
               )}
             </div>
 
-            <div className="space-y-2.5 px-4 py-3.5 sm:px-5 sm:py-4 lg:col-span-5">
+            <div className="min-w-0 space-y-2.5 px-4 py-3.5 sm:px-5 sm:py-4 lg:col-span-5">
               <div className="grid grid-cols-2 gap-3">
-                <div className={needsSystemRam ? "" : "opacity-45"}>
+                <div className={`min-w-0 ${needsSystemRam ? "" : "opacity-45"}`}>
                   <div className="flex items-center justify-between gap-1">
                     <label
                       htmlFor="advisor-ram"
@@ -900,7 +905,7 @@ export function AdvisorClient() {
                   )}
                 </div>
 
-                <div className={needsVram ? "" : "opacity-45"}>
+                <div className={`min-w-0 ${needsVram ? "" : "opacity-45"}`}>
                   <div className="flex items-center justify-between gap-1">
                     <label
                       htmlFor="advisor-vram"
@@ -1349,6 +1354,9 @@ export function AdvisorClient() {
               disabled={isLoading || !canSubmit}
               className="font-tech inline-flex w-full items-center justify-center gap-2 rounded-sm bg-[var(--accent)] px-6 py-2.5 text-xs font-semibold uppercase tracking-[0.08em] text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-45 sm:w-auto sm:min-w-[180px]"
             >
+              {isLoading && (
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden="true" />
+              )}
               <span>{isLoading ? "Matching Models..." : "Run Match"}</span>
               {!isLoading && (
                 <ArrowRight className="h-3.5 w-3.5 shrink-0 stroke-[2.25]" aria-hidden="true" />

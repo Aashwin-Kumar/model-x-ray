@@ -4,6 +4,7 @@ const RESERVED_FIRST_SEGMENTS = new Set([
   "api",
   "models",
   "advisor",
+  "companies",
   "compare",
   "guides",
   "privacy",
@@ -79,6 +80,6 @@ export function middleware(request: NextRequest): NextResponse {
 
 export const config = {
   matcher: [
-    "/((?!_next/static|_next/image|api|models|advisor|compare|guides|privacy|favicon.ico|robots.txt|sitemap.xml|icon.svg|apple-icon.png).*)",
+    "/((?!_next/static|_next/image|api|models|advisor|companies|compare|guides|privacy|favicon.ico|robots.txt|sitemap.xml|icon.svg|apple-icon.png).*)",
   ],
 };

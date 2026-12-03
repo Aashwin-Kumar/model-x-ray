@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Anton, IBM_Plex_Mono, IBM_Plex_Sans } from "next/font/google";
 import { AnalyticsScripts } from "@/components/AnalyticsScripts";
+import { RouteProgressBar } from "@/components/RouteProgressBar";
 import {
   getSiteUrl,
   SITE_DESCRIPTION,
@@ -123,6 +124,7 @@ export default function RootLayout({
         <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
       </head>
       <body className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)] antialiased selection:bg-[var(--accent)] selection:text-[var(--accent-ink)]">
+        <RouteProgressBar />
         {children}
         <AnalyticsScripts />
       </body>

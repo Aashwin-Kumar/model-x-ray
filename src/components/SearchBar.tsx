@@ -9,7 +9,9 @@ import {
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
-import { ArrowRight, Clock, Search, ShieldCheck, Sparkles, X } from "lucide-react";
+import Link from "next/link";
+import { ArrowRight, ArrowUpRight, Building2, Clock, Loader2, Search, ShieldCheck, Sparkles, X } from "lucide-react";
+import type { CompanyOrgSearchHit } from "@/lib/company-profile";
 import { normalizeModelInput } from "@/lib/analyzer/normalize";
 import {
   AnalyzerError,
@@ -85,6 +87,8 @@ export function SearchBar({
   const [recentModels, setRecentModels] = useState<readonly RecentCachedModel[]>([]);
   const [indexRevision, setIndexRevision] = useState<number>(0);
   const [highlightedIndex, setHighlightedIndex] = useState<number>(-1);
+  const [companyMatches, setCompanyMatches] = useState<readonly CompanyOrgSearchHit[]>([]);
+  const [searchingCompanies, setSearchingCompanies] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   // Global "/" shortcut to focus and select the search input
@@ -182,6 +186,44 @@ export function SearchBar({
     };
   }, [needsRemoteDbLookup, trimmedQuery]);
 
+  // Parallel lightweight company/organization profile lookup for unified search
+  useEffect(() => {
+    if (!shouldSuggest || trimmedQuery.length < 2) {
+      setCompanyMatches([]);
+      setSearchingCompanies(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    setSearchingCompanies(true);
+    const timer = window.setTimeout(() => {
+      fetch(`/api/companies/search?q=${encodeURIComponent(trimmedQuery)}`, {
+        signal: controller.signal,
+      })
+        .then(async (res) => {
+          if (!res.ok) return;
+          const data = (await res.json()) as {
+            orgs?: readonly CompanyOrgSearchHit[];
+          };
+          if (!controller.signal.aborted && Array.isArray(data.orgs)) {
+            setCompanyMatches(data.orgs.slice(0, 2));
+          }
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          if (!controller.signal.aborted) {
+            setSearchingCompanies(false);
+          }
+        });
+    }, 280);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+      setSearchingCompanies(false);
+    };
+  }, [shouldSuggest, trimmedQuery]);
+
   const handleFocus = () => {
     const recents = getRecentCachedModels(10);
     setRecentModels(recents.slice(0, 5));
@@ -241,7 +283,9 @@ export function SearchBar({
     onAnalyze(repoId);
   };
 
-  const showLiveDropdown = shouldSuggest && liveSuggestions.length > 0;
+  const showLiveDropdown =
+    shouldSuggest &&
+    (liveSuggestions.length > 0 || companyMatches.length > 0 || searchingCompanies);
   const showRecentDropdown =
     isFocused && !isLoading && trimmedQuery.length < 2 && recentModels.length > 0;
 
@@ -301,27 +345,27 @@ export function SearchBar({
       if (error instanceof AnalyzerError) {
         setValidationError(error.message);
       } else {
-        setValidationError("Enter a valid Hugging Face model name or link.");
+        setValidationError("Enter a valid model name or link.");
       }
     }
   };
 
   return (
-    <div className="relative mx-auto w-full max-w-2xl">
+    <div className="relative mx-auto w-full min-w-0 max-w-2xl">
       <form onSubmit={handleSubmit} noValidate>
         <label htmlFor="model-search-input" className="sr-only">
-          Hugging Face model name or link
+          Model link, name, or company
         </label>
         <div
-          className={`group flex items-center rounded-md border bg-[var(--bg-card)] transition-colors duration-150 focus-within:border-[var(--accent-border)] focus-within:ring-1 focus-within:ring-[var(--accent-border)] hover:border-[var(--border-hover)] ${
+          className={`group flex min-w-0 items-center rounded-md border bg-[var(--bg-card)] transition-colors duration-150 focus-within:border-[var(--accent-border)] focus-within:ring-1 focus-within:ring-[var(--accent-border)] hover:border-[var(--border-hover)] ${
             validationError
               ? "border-[var(--border-hover)]"
               : "border-[var(--border-subtle)]"
-          } ${compact ? "p-1.5 pl-4" : "p-2 pl-4 sm:pl-5"}`}
+          } ${compact ? "p-1.5 pl-3 sm:pl-4" : "p-1.5 pl-3 sm:p-2 sm:pl-5"}`}
         >
           <Search
             aria-hidden="true"
-            className="h-5 w-5 shrink-0 text-[var(--text-muted)] transition-colors group-focus-within:text-[var(--accent-text)]"
+            className="h-4 w-4 shrink-0 text-[var(--text-muted)] transition-colors group-focus-within:text-[var(--accent-text)] sm:h-5 sm:w-5"
           />
           <input
             ref={inputRef}
@@ -337,13 +381,13 @@ export function SearchBar({
             onKeyDown={handleInputKeyDown}
             onFocus={handleFocus}
             onBlur={() => setIsFocused(false)}
-            placeholder="Paste a Hugging Face link or type any model name…"
+            placeholder="Paste model link or search model / company…"
             autoComplete="off"
             spellCheck={false}
             aria-invalid={validationError !== null}
             aria-describedby={validationError ? "model-search-error" : undefined}
-            className={`w-full bg-transparent px-3.5 font-medium text-[var(--text-primary)] placeholder:font-normal placeholder:text-[var(--text-muted)] focus:outline-none ${
-              compact ? "py-2 text-[15px]" : "py-2.5 text-base sm:text-[17px]"
+            className={`min-w-0 flex-1 bg-transparent px-2.5 font-medium text-[var(--text-primary)] placeholder:font-normal placeholder:text-[var(--text-muted)] focus:outline-none sm:px-3.5 ${
+              compact ? "py-2 text-base sm:text-[15px]" : "py-2 text-base sm:py-2.5 sm:text-[17px]"
             }`}
           />
 
@@ -375,82 +419,149 @@ export function SearchBar({
           <button
             type="submit"
             disabled={isLoading}
-            className={`inline-flex shrink-0 items-center justify-center gap-1.5 rounded-sm bg-[var(--accent)] font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-50 ${
-              compact ? "px-4 py-2 text-sm" : "px-5 py-2.5 text-sm sm:px-6 sm:text-[15px]"
+            className={`inline-flex min-h-[38px] shrink-0 items-center justify-center gap-1.5 rounded-sm bg-[var(--accent)] font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)] disabled:cursor-wait disabled:opacity-75 ${
+              compact ? "px-3.5 py-2 text-xs sm:px-4 sm:text-sm" : "px-3.5 py-2 text-xs sm:px-6 sm:py-2.5 sm:text-[15px]"
             }`}
           >
+            {isLoading && (
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+            )}
             <span>{isLoading ? "Scanning…" : "Analyze"}</span>
             {!isLoading && <ArrowRight className="h-4 w-4" aria-hidden="true" />}
           </button>
         </div>
 
-        {/* Instant In-Browser DSA Autocomplete Dropdown (0 HF API hits) */}
+        {/* Instant In-Browser DSA Autocomplete Dropdown (Models + Company Profiles) */}
         {showLiveDropdown && (
           <div
             role="listbox"
-            aria-label="Matching Hugging Face models"
+            aria-label="Matching models and companies"
             className="mxr-fade-in absolute left-0 right-0 top-full z-30 mt-1.5 overflow-hidden rounded-md border border-[var(--border-hover)] bg-[var(--bg-card)] text-left shadow-xl"
           >
-            <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2">
-              <span className="font-tech inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--accent-text)]">
-                <Sparkles className="h-3 w-3" aria-hidden="true" />
-                <span>Matching Hugging Face models</span>
-              </span>
-              <span className="font-tech text-[10px] text-[var(--text-muted)]">
-                ↑↓ to select · Esc to close
-              </span>
-            </div>
-
-            <ul className="divide-y divide-[var(--border-subtle)]">
-              {liveSuggestions.map((item, idx) => {
-                const isHighlighted = idx === highlightedIndex;
-                return (
-                  <li key={item.repoId}>
-                    <button
-                      type="button"
-                      role="option"
-                      aria-selected={isHighlighted}
-                      onMouseDown={(e) => e.preventDefault()}
-                      onMouseEnter={() => setHighlightedIndex(idx)}
-                      onClick={() => handleSelectRepo(item.repoId)}
-                      className={`flex w-full cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors ${
-                        isHighlighted
-                          ? "bg-[var(--bg-surface)]"
-                          : "hover:bg-[var(--bg-surface)]/70"
-                      }`}
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <p className="truncate text-sm font-semibold text-[var(--text-primary)]">
-                            <span className="font-normal text-[var(--text-muted)]">
-                              {item.author}/
-                            </span>
-                            {item.modelName}
-                          </p>
-                          {item.isVerifiedOrg && (
-                            <ShieldCheck
-                              className="h-3.5 w-3.5 shrink-0 text-[var(--accent-text)]"
-                              aria-label="Verified publisher"
-                            />
-                          )}
+            {searchingCompanies && companyMatches.length === 0 && (
+              <div className="flex items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 font-tech text-[11px] text-[var(--text-secondary)]">
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent-text)]" aria-hidden="true" />
+                <span>Searching organizations…</span>
+              </div>
+            )}
+            {companyMatches.length > 0 && (
+              <div className="border-b border-[var(--border-subtle)]">
+                <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2">
+                  <span className="font-tech inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--accent-text)]">
+                    <Building2 className="h-3 w-3" aria-hidden="true" />
+                    <span>Company Profiles</span>
+                  </span>
+                  <Link
+                    href="/companies"
+                    onMouseDown={(e) => e.preventDefault()}
+                    className="font-tech text-[10px] text-[var(--text-muted)] hover:text-[var(--accent-text)]"
+                  >
+                    Browse all →
+                  </Link>
+                </div>
+                <ul className="divide-y divide-[var(--border-subtle)]">
+                  {companyMatches.map((org) => (
+                    <li key={org.name}>
+                      <Link
+                        href={org.profilePath}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => setIsFocused(false)}
+                        className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-[var(--bg-surface)]"
+                      >
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <Building2 className="h-4 w-4 shrink-0 text-[var(--accent)]" aria-hidden="true" />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="truncate text-sm font-semibold text-[var(--text-primary)]">
+                                {org.fullname}
+                              </span>
+                              {org.isVerified && (
+                                <ShieldCheck
+                                  className="h-3.5 w-3.5 shrink-0 text-[var(--accent-text)]"
+                                  aria-label="Verified organization"
+                                />
+                              )}
+                            </div>
+                            <p className="font-tech truncate text-[11px] text-[var(--text-muted)]">
+                              @{org.name} · {org.numModels} models · {formatCompactCount(org.numFollowers)} followers
+                            </p>
+                          </div>
                         </div>
-                        <p className="font-tech truncate text-[11px] text-[var(--text-muted)]">
-                          {item.taskLabel}
-                          {item.downloads30d > 0
-                            ? ` · ${formatCompactCount(item.downloads30d)} dl/30d`
-                            : ""}
-                        </p>
-                      </div>
-                      {item.parameterDisplay !== "Unknown" && (
-                        <span className="font-tech tabular-nums shrink-0 rounded-xs bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
-                          {item.parameterDisplay}
+                        <span className="font-tech inline-flex shrink-0 items-center gap-1 rounded-xs bg-[var(--accent-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent-text)]">
+                          <span>Profile</span>
+                          <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
                         </span>
-                      )}
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {liveSuggestions.length > 0 && (
+              <>
+                <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2">
+                  <span className="font-tech inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--accent-text)]">
+                    <Sparkles className="h-3 w-3" aria-hidden="true" />
+                    <span>Matching models</span>
+                  </span>
+                  <span className="font-tech hidden text-[10px] text-[var(--text-muted)] sm:inline">
+                    ↑↓ to select · Esc to close
+                  </span>
+                </div>
+
+                <ul className="divide-y divide-[var(--border-subtle)]">
+                  {liveSuggestions.map((item, idx) => {
+                    const isHighlighted = idx === highlightedIndex;
+                    return (
+                      <li key={item.repoId}>
+                        <button
+                          type="button"
+                          role="option"
+                          aria-selected={isHighlighted}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onMouseEnter={() => setHighlightedIndex(idx)}
+                          onClick={() => handleSelectRepo(item.repoId)}
+                          className={`flex w-full cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors ${
+                            isHighlighted
+                              ? "bg-[var(--bg-surface)]"
+                              : "hover:bg-[var(--bg-surface)]/70"
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <p className="truncate text-sm font-semibold text-[var(--text-primary)]">
+                                <span className="font-normal text-[var(--text-muted)]">
+                                  {item.author}/
+                                </span>
+                                {item.modelName}
+                              </p>
+                              {item.isVerifiedOrg && (
+                                <ShieldCheck
+                                  className="h-3.5 w-3.5 shrink-0 text-[var(--accent-text)]"
+                                  aria-label="Verified publisher"
+                                />
+                              )}
+                            </div>
+                            <p className="font-tech truncate text-[11px] text-[var(--text-muted)]">
+                              {item.taskLabel}
+                              {item.downloads30d > 0
+                                ? ` · ${formatCompactCount(item.downloads30d)} dl/30d`
+                                : ""}
+                            </p>
+                          </div>
+                          {item.parameterDisplay !== "Unknown" && (
+                            <span className="font-tech tabular-nums shrink-0 rounded-xs bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
+                              {item.parameterDisplay}
+                            </span>
+                          )}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </>
+            )}
           </div>
         )}
 

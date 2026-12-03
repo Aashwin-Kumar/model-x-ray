@@ -324,9 +324,8 @@ export function AdvisorResultsPanel({
            UNIFIED WORKSPACE: 3-CARD CANDIDATE DECK + ATTACHED LIVE INSPECTOR
            ============================================================== */
         <div className="overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)]">
-          {/* Layer 1: Equal-Footprint Candidate Selector Deck */}
+          {/* Layer 1: Equal-Footprint Full-Card Clickable Recommendations (Opens Hugging Face Model Page) */}
           <div
-            role="listbox"
             aria-label="Matched model candidates"
             className={`grid grid-cols-1 gap-px border-b border-[var(--border-subtle)] bg-[var(--border-subtle)] ${
               recommendations.length === 2
@@ -345,26 +344,22 @@ export function AdvisorResultsPanel({
                   : extractSpeedNote(rec.hardwareSummary);
 
               return (
-                <button
+                <a
                   key={rec.repoId}
-                  type="button"
-                  role="option"
-                  aria-selected={isSelected}
-                  onClick={() => {
-                    setSelectedRepoId(rec.repoId);
-                    setMobileDetailsOpen(false);
-                    setCopiedAction(null);
-                  }}
-                  className={`group flex flex-col justify-between p-4 text-left transition-colors focus:z-10 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-[var(--accent)] sm:p-5 ${
+                  href={rec.hubUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label={`Open ${rec.repoId} model page (${getRankTag(idx)})`}
+                  className={`group flex min-w-0 cursor-pointer flex-col justify-between p-4 text-left touch-manipulation transition-all duration-150 hover:bg-[var(--bg-surface)] hover:ring-1 hover:ring-inset hover:ring-[var(--accent-border)] focus:z-10 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-[var(--accent)] active:scale-[0.988] active:bg-[var(--bg-surface)] sm:p-5 ${
                     isSelected
                       ? "bg-[var(--bg-surface)] ring-1 ring-inset ring-[var(--accent-border)]"
-                      : "bg-[var(--bg-card)] hover:bg-[var(--bg-surface)]/70"
+                      : "bg-[var(--bg-card)]"
                   }`}
                 >
-                  <div className="space-y-3">
-                    {/* Rank + Origin + Size */}
+                  <div className="min-w-0 space-y-3">
+                    {/* Rank + Origin + Size + HF External Arrow */}
                     <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex min-w-0 items-center gap-1.5">
                         <span
                           className={`font-tech rounded-xs px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider ${
                             isWinner
@@ -382,14 +377,20 @@ export function AdvisorResultsPanel({
                           </span>
                         )}
                       </div>
-                      <span className="font-tech text-[11px] font-medium tabular-nums text-[var(--text-muted)]">
-                        {rec.parameterDisplay}
-                      </span>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <span className="font-tech text-[11px] font-medium tabular-nums text-[var(--text-muted)]">
+                          {rec.parameterDisplay}
+                        </span>
+                        <ArrowUpRight
+                          className="h-3.5 w-3.5 text-[var(--text-muted)] transition-transform duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-[var(--accent-text)]"
+                          aria-hidden="true"
+                        />
+                      </div>
                     </div>
 
                     {/* Model Identity */}
                     <div className="min-w-0">
-                      <h3 className="truncate text-base font-semibold tracking-tight text-[var(--text-primary)] sm:text-lg">
+                      <h3 className="truncate text-base font-semibold tracking-tight text-[var(--text-primary)] transition-colors group-hover:text-[var(--accent-text)] sm:text-lg">
                         {rec.modelName}
                       </h3>
                       <p className="font-tech mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 truncate text-[11px] text-[var(--text-muted)]">
@@ -469,7 +470,7 @@ export function AdvisorResultsPanel({
                     </div>
                   </div>
 
-                  {/* Aligned Micro-Spec Footer (flush left & flush right) */}
+                  {/* Aligned Micro-Spec Footer + Hugging Face Indicator */}
                   <dl className="mt-4 flex items-end justify-between gap-3 border-t border-[var(--border-subtle)] pt-3 font-tech text-[11px]">
                     <div className="min-w-0 text-left">
                       <dt className="text-[9px] uppercase tracking-wider text-[var(--text-muted)]">
@@ -486,7 +487,7 @@ export function AdvisorResultsPanel({
                         {rec.evaluatedFormat.precisionLabel}
                       </dd>
                     </div>
-                    <div className="min-w-0 shrink-0 text-right">
+                    <div className="min-w-0 text-right">
                       <dt className="text-[9px] uppercase tracking-wider text-[var(--text-muted)]">
                         License
                       </dt>
@@ -495,18 +496,65 @@ export function AdvisorResultsPanel({
                       </dd>
                     </div>
                   </dl>
-                </button>
+
+                  <div className="mt-3 flex items-center justify-between gap-2 border-t border-[var(--border-subtle)]/70 pt-2.5 font-tech text-[10px]">
+                    <span className="text-[var(--text-muted)] group-hover:text-[var(--accent-text)]">
+                      Open Model Page
+                    </span>
+                    <span className="inline-flex items-center gap-1 font-semibold text-[var(--accent-text)]">
+                      <span>Model Card</span>
+                      <ArrowUpRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    </span>
+                  </div>
+                </a>
               );
             })}
           </div>
 
-          {/* Layer 2: Live Deep-Dive Inspector (Synced to Selected Candidate) */}
+          {/* Layer 2: Live Deep-Dive Inspector (With Dedicated Candidate Tabs + Responsive Actions) */}
           <article
             aria-label={`Deep-dive details for ${activePick.modelName}`}
             className="divide-y divide-[var(--border-subtle)]"
           >
-            {/* Inspector Header + Actionable Proof & IT Approval Buttons */}
-            <div className="flex flex-col justify-between gap-4 p-5 lg:flex-row lg:items-start sm:p-6">
+            {recommendations.length > 1 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-[var(--bg-surface)]/50 px-4 py-2.5 sm:px-6">
+                <span className="font-tech text-[10px] font-medium uppercase tracking-[0.12em] text-[var(--text-muted)]">
+                  Hardware Deep-Dive Inspector
+                </span>
+                <div
+                  role="tablist"
+                  aria-label="Inspect recommended candidate"
+                  className="flex flex-wrap items-center gap-1.5"
+                >
+                  {recommendations.map((rec, idx) => {
+                    const activeTab = rec.repoId === activePick.repoId;
+                    return (
+                      <button
+                        key={rec.repoId}
+                        type="button"
+                        role="tab"
+                        aria-selected={activeTab}
+                        onClick={() => {
+                          setSelectedRepoId(rec.repoId);
+                          setMobileDetailsOpen(false);
+                          setCopiedAction(null);
+                        }}
+                        className={`font-tech min-h-[32px] rounded-xs border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                          activeTab
+                            ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
+                            : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-secondary)] hover:border-[var(--border-hover)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        #{idx + 1} {rec.modelName}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Inspector Header + Responsive Action Buttons */}
+            <div className="flex flex-col justify-between gap-4 p-4 lg:flex-row lg:items-start sm:p-6">
               <div className="min-w-0 space-y-1.5">
                 <div className="flex flex-wrap items-center gap-1.5 font-tech text-[10px] uppercase tracking-[0.12em]">
                   <span className="text-[var(--accent-text)]">
@@ -557,11 +605,11 @@ export function AdvisorResultsPanel({
                   )}
               </div>
 
-              {/* Action Bar: Open X-Ray + Copy Safe Offline Command + Copy IT Approval */}
-              <div className="flex shrink-0 flex-wrap items-center gap-2">
+              {/* Action Bar: Responsive 2-Col Grid on Mobile, Flex Row on Desktop */}
+              <div className="grid w-full grid-cols-1 gap-2 sm:flex sm:w-auto sm:shrink-0 sm:flex-wrap sm:items-center">
                 <Link
                   href={getModelPagePath(activePick.repoId)}
-                  className="font-tech inline-flex items-center gap-1.5 whitespace-nowrap rounded-sm bg-[var(--accent)] px-3.5 py-2 text-xs font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)]"
+                  className="font-tech inline-flex min-h-[40px] items-center justify-center gap-1.5 whitespace-nowrap rounded-sm bg-[var(--accent)] px-3.5 py-2 text-xs font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)]"
                 >
                   <span>Open X-Ray</span>
                   <ArrowUpRight

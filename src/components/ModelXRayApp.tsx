@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { Compass, Search } from "lucide-react";
+import { Building2, Compass, Search } from "lucide-react";
 import type { HardwareCheckInput } from "@/lib/analyzer/compatibility-engine";
 import type {
   ModelSearchSuggestion,
@@ -581,46 +581,56 @@ export function ModelXRayApp() {
 
   return (
     <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)] selection:bg-[var(--accent)] selection:text-[var(--accent-ink)]">
-      {/* Minimal top bar with 2-tool segmented switcher */}
+      {/* Minimal responsive top bar with 3-tool segmented switcher */}
       <nav
         aria-label="Primary"
-        className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-4 sm:px-6 sm:py-5"
+        className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-3 gap-y-2.5 px-4 py-3.5 sm:flex-nowrap sm:px-6 sm:py-5"
       >
         <button
           type="button"
           onClick={handleReset}
           aria-label="MODELXRAY home"
-          className="shrink-0 cursor-pointer select-none text-[var(--text-primary)] outline-none focus:outline-none"
+          className="order-1 shrink-0 cursor-pointer select-none text-[var(--text-primary)] outline-none focus:outline-none"
         >
-          <ModelXRayLogo className="h-[22px] w-auto sm:h-[26px]" />
+          <ModelXRayLogo className="h-[20px] w-auto sm:h-[26px]" />
         </button>
 
         <div
           role="group"
           aria-label="Switch tool"
-          className="inline-flex items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5"
+          className="order-3 grid w-full grid-cols-3 items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 sm:order-2 sm:inline-flex sm:w-auto"
         >
           <button
             type="button"
             onClick={handleReset}
             aria-current="page"
             title="Already have a model? Check if it runs on your device"
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-sm bg-[var(--accent)] px-2.5 py-1.5 text-xs font-semibold text-[var(--accent-ink)] transition-colors sm:px-3.5"
+            className="inline-flex min-h-[36px] cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-sm bg-[var(--accent)] px-2 py-1.5 text-[11px] font-semibold text-[var(--accent-ink)] transition-colors sm:px-3.5 sm:text-xs"
           >
-            <Search className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <Search className="hidden h-3.5 w-3.5 shrink-0 sm:inline" aria-hidden="true" />
             <span>Inspect Model</span>
           </button>
           <Link
             href="/advisor"
             title="Tell us your hardware and task to get top matching models"
-            className="inline-flex items-center gap-1.5 rounded-sm px-2.5 py-1.5 text-xs font-semibold text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] sm:px-3.5"
+            className="inline-flex min-h-[36px] items-center justify-center gap-1.5 whitespace-nowrap rounded-sm px-2 py-1.5 text-[11px] font-semibold text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] sm:px-3.5 sm:text-xs"
           >
-            <Compass className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>Recommend Models</span>
+            <Compass className="hidden h-3.5 w-3.5 shrink-0 sm:inline" aria-hidden="true" />
+            <span>
+              Recommend<span className="hidden sm:inline"> Models</span>
+            </span>
+          </Link>
+          <Link
+            href="/companies"
+            title="Explore verified AI organizations and company portfolios"
+            className="inline-flex min-h-[36px] items-center justify-center gap-1.5 whitespace-nowrap rounded-sm px-2 py-1.5 text-[11px] font-semibold text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] sm:px-3.5 sm:text-xs"
+          >
+            <Building2 className="hidden h-3.5 w-3.5 shrink-0 sm:inline" aria-hidden="true" />
+            <span>Companies</span>
           </Link>
         </div>
 
-        <div className="flex shrink-0 items-center">
+        <div className="order-2 flex shrink-0 items-center sm:order-3">
           <ThemeToggle />
         </div>
       </nav>
@@ -641,7 +651,7 @@ export function ModelXRayApp() {
                 Before You Run It
               </h1>
               <p className="font-body-alt mx-auto mt-4 max-w-md text-[15px] font-normal leading-[1.6] text-balance text-[var(--text-secondary)] sm:mt-5 sm:max-w-xl sm:text-xl sm:leading-relaxed">
-                Paste a Hugging Face link or name to see if it fits your device,
+                Paste a model link or search a name to see if it fits your device,
                 what it does best, and how you can use it.
               </p>
             </>

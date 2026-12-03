@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import {
   AlertCircle,
   ArrowUpRight,
@@ -622,7 +623,13 @@ export function ReportDashboard({
                     }}
                   />
                 )}
-                <span className="font-semibold text-[var(--text-primary)]">{report.author}</span>
+                <Link
+                  href={`/companies/${encodeURIComponent(report.author)}`}
+                  title={`Explore ${report.author} company profile`}
+                  className="font-semibold text-[var(--text-primary)] underline decoration-[var(--border-hover)] underline-offset-2 transition-colors hover:text-[var(--accent-text)] hover:decoration-[var(--accent-border)]"
+                >
+                  {report.author}
+                </Link>
                 {originProfile.displayBadge && (
                   <span
                     title={

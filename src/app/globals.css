@@ -72,6 +72,12 @@
   --oom-soft: rgba(220, 38, 38, 0.1);
 }
 
+html,
+body {
+  max-width: 100%;
+  overflow-x: clip;
+}
+
 body {
   background-color: var(--bg-canvas);
   color: var(--text-primary);
