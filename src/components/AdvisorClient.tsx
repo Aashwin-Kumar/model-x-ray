@@ -292,7 +292,7 @@ export function AdvisorClient() {
       if (!hint) {
         setDetectedDevice(null);
         setGpuHintNote(
-          "Browser masked GPU hardware info — select your hardware manually."
+          "Browser masked GPU hardware info. Select your hardware manually."
         );
         return;
       }
@@ -1061,7 +1061,7 @@ export function AdvisorClient() {
                       disabled={isDisabledOnCloud}
                       title={
                         isDisabledOnCloud
-                          ? "Cloud GPUs cannot run Local / Offline — use Private Cloud or select local hardware"
+                          ? "Cloud GPUs cannot run Local / Offline. Use Private Cloud or select local hardware."
                           : requiresSwitch
                             ? "Will auto-adjust incompatible hardware or privacy setting"
                             : undefined

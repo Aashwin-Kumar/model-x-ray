@@ -17,7 +17,7 @@ export const revalidate = 3600;
 export const metadata: Metadata = {
   title: "Open-Source AI Model Directory: Architecture, VRAM & Benchmarks",
   description:
-    "Browse open-source Hugging Face AI models with verified parameter counts, hardware compatibility checks, licence terms, and published benchmarks.",
+    "Browse open-source Hugging Face AI models with verified parameter counts, hardware compatibility checks, license terms, and published benchmarks.",
   alternates: {
     canonical: "/models",
   },
@@ -89,7 +89,7 @@ export default async function ModelsDirectoryPage() {
             Open-Source AI Model Directory
           </h1>
           <p className="max-w-2xl text-sm leading-relaxed text-[var(--text-secondary)] sm:text-base">
-            Inspect verified Hugging Face metadata, VRAM requirements, licence
+            Inspect verified Hugging Face metadata, VRAM requirements, license
             terms, and published benchmarks for popular and trending open-source
             models.
           </p>

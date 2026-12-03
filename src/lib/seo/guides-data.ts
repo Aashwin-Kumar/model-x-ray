@@ -29,14 +29,14 @@ export const EDITORIAL_GUIDES: readonly GuideArticle[] = [
     slug: "how-to-evaluate-an-open-source-ai-model",
     title: "How to Evaluate an Open Source AI Model Before Deploying It",
     description:
-      "A practical engineering checklist for evaluating open-source AI models: hardware memory budgets, licence terms, architecture, and benchmark verification.",
+      "A practical engineering checklist for evaluating open-source AI models: hardware memory budgets, license terms, architecture, and benchmark verification.",
     category: "Evaluation",
     readingTimeMinutes: 6,
     publishedAt: "2026-11-26",
     updatedAt: "2026-11-26",
     targetKeyword: "how to evaluate an open source LLM",
     summary:
-      "Before downloading gigabytes of weights, verify four non-negotiables: memory fit on your target hardware, commercial licence compatibility, task alignment, and reproducible benchmarks.",
+      "Before downloading gigabytes of weights, verify four non-negotiables: memory fit on your target hardware, commercial license compatibility, task alignment, and reproducible benchmarks.",
     sections: [
       {
         heading: "1. Start with hardware and memory math, not leaderboard rank",
@@ -51,9 +51,9 @@ export const EDITORIAL_GUIDES: readonly GuideArticle[] = [
         ],
       },
       {
-        heading: "2. Audit licence terms for commercial and redistribution rights",
+        heading: "2. Audit license terms for commercial and redistribution rights",
         paragraphs: [
-          "Open-weights does not automatically mean open-source. Permissive licences like Apache 2.0 and MIT allow commercial use with minimal friction, whereas custom community licences may impose monthly active user caps or acceptable-use restrictions.",
+          "Open-weights does not automatically mean open-source. Permissive licenses like Apache 2.0 and MIT allow commercial use with minimal friction, whereas custom community licenses may impose monthly active user caps or acceptable-use restrictions.",
         ],
       },
       {
@@ -76,7 +76,7 @@ export const EDITORIAL_GUIDES: readonly GuideArticle[] = [
     slug: "how-to-read-a-hugging-face-model-card",
     title: "How to Read a Hugging Face Model Card Like an ML Engineer",
     description:
-      "Learn how to inspect Hugging Face repositories: config.json architecture fields, safetensors metadata, model-index benchmarks, and licence tags.",
+      "Learn how to inspect Hugging Face repositories: config.json architecture fields, safetensors metadata, model-index benchmarks, and license tags.",
     category: "Hugging Face",
     readingTimeMinutes: 5,
     publishedAt: "2026-11-26",
@@ -88,7 +88,7 @@ export const EDITORIAL_GUIDES: readonly GuideArticle[] = [
       {
         heading: "YAML frontmatter and library tags",
         paragraphs: [
-          "At the top of README.md, YAML frontmatter declares licence identifiers, language coverage, pipeline_tag, and structured model-index evaluation results.",
+          "At the top of README.md, YAML frontmatter declares license identifiers, language coverage, pipeline_tag, and structured model-index evaluation results.",
           "The library_name tag (such as transformers, diffusers, sentence-transformers, or mlx) indicates which runtime ecosystem the publisher targets.",
         ],
       },
@@ -148,7 +148,7 @@ export const EDITORIAL_GUIDES: readonly GuideArticle[] = [
     slug: "how-to-compare-two-ai-models",
     title: "How to Compare Two AI Models Objectively",
     description:
-      "Compare open-source AI models across hardware fit, task specialization, context window, licence terms, and latency instead of relying on hype.",
+      "Compare open-source AI models across hardware fit, task specialization, context window, license terms, and latency instead of relying on hype.",
     category: "Comparison",
     readingTimeMinutes: 5,
     publishedAt: "2026-11-26",
@@ -353,7 +353,7 @@ export const EDITORIAL_GUIDES: readonly GuideArticle[] = [
     slug: "how-to-evaluate-newly-released-ai-models",
     title: "How to Evaluate Newly Released AI Models Without Falling for Hype",
     description:
-      "A rapid triage workflow for new Hugging Face model drops: verify weights, check base model lineage, inspect licence terms, and test on your own hardware.",
+      "A rapid triage workflow for new Hugging Face model drops: verify weights, check base model lineage, inspect license terms, and test on your own hardware.",
     category: "New Releases",
     readingTimeMinutes: 5,
     publishedAt: "2026-11-26",
@@ -369,9 +369,9 @@ export const EDITORIAL_GUIDES: readonly GuideArticle[] = [
         ],
       },
       {
-        heading: "Run a quick hardware and licence sanity check",
+        heading: "Run a quick hardware and license sanity check",
         paragraphs: [
-          "Before integrating a trending model, run it through MODELXRAY to confirm exact parameter count, memory footprint on your machine, and commercial licence status.",
+          "Before integrating a trending model, run it through MODELXRAY to confirm exact parameter count, memory footprint on your machine, and commercial license status.",
         ],
       },
     ],

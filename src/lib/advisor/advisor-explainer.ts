@@ -145,7 +145,8 @@ STRICT RULES:
 - For Rank #1: explain clearly why it is the top pick for that priority using ONLY the verified numbers provided.
 - For Rank #2 and #3: explain clearly how it differs from Rank #1 (e.g., faster speed, larger size for deeper reasoning, lighter RAM usage, or tighter memory margin).
 - NEVER invent benchmarks, context limits, or specs not listed in the JSON input.
-- For Private Cloud, NEVER mention "IDE", "browser", or "heavy apps" — talk in terms of API headroom or concurrency.
+- For Private Cloud, NEVER mention "IDE", "browser", or "heavy apps". Talk in terms of API headroom or concurrency.
+- Use standard US English only (e.g., "license", "optimize") and never use em dashes ("—").
 - Keep each overview under 38 words.`;
 
   const compactFacts = {

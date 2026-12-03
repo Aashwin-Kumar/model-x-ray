@@ -298,7 +298,7 @@ export function DiscoverySection({ onSelectModel }: DiscoverySectionProps) {
 
           if (item.licenseName) {
             snapshotCells.push({
-              label: "Licence",
+              label: "License",
               value: item.licenseName,
             });
           }

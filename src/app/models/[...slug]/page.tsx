@@ -48,7 +48,7 @@ export async function generateMetadata({
         ? `${report.hardware.parameterDisplay} parameters, `
         : "";
     const title = `${report.modelName} Analysis: Architecture, Capabilities & Benchmarks`;
-    const description = `Detailed analysis of ${report.repoId} by ${report.author}: ${paramText}${report.taxonomy.taskLabel}, ${report.license.displayName} licence, VRAM requirements, and setup guide.`;
+    const description = `Detailed analysis of ${report.repoId} by ${report.author}: ${paramText}${report.taxonomy.taskLabel}, ${report.license.displayName} license, VRAM requirements, and setup guide.`;
 
     return {
       title,

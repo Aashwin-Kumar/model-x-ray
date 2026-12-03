@@ -71,18 +71,17 @@ export default function AdvisorPage() {
               ·
             </span>
             <span className="font-tech uppercase tracking-wider text-[var(--accent-text)]">
-              Advisor
+              Recommend Models
             </span>
           </div>
 
           <div className="mt-2 flex flex-col justify-between gap-3 lg:flex-row lg:items-end">
             <h1 className="font-display text-3xl uppercase leading-[1.02] tracking-[0.02em] text-[var(--text-primary)] sm:text-5xl">
-              Model Advisor
+              Recommend Models
             </h1>
             <p className="max-w-xl text-sm leading-relaxed text-[var(--text-secondary)] sm:text-[15px]">
-              Deterministic compatibility matching over verified model
-              specifications. Specify your task, memory budget, and privacy
-              rules to compare candidates side by side.
+              Pick your task and hardware, and we&apos;ll recommend the best
+              open-source AI models that fit and run smoothly on your setup.
             </p>
           </div>
         </header>

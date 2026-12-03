@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { Compass, Search } from "lucide-react";
 import type { HardwareCheckInput } from "@/lib/analyzer/compatibility-engine";
 import type {
   ModelSearchSuggestion,
@@ -580,10 +581,10 @@ export function ModelXRayApp() {
 
   return (
     <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)] selection:bg-[var(--accent)] selection:text-[var(--accent-ink)]">
-      {/* Minimal top bar */}
+      {/* Minimal top bar with 2-tool segmented switcher */}
       <nav
         aria-label="Primary"
-        className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-5 sm:px-6 sm:py-6"
+        className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-4 sm:px-6 sm:py-5"
       >
         <button
           type="button"
@@ -594,13 +595,32 @@ export function ModelXRayApp() {
           <ModelXRayLogo className="h-[22px] w-auto sm:h-[26px]" />
         </button>
 
-        <div className="flex shrink-0 items-center gap-2 sm:gap-2.5">
+        <div
+          role="group"
+          aria-label="Switch tool"
+          className="inline-flex items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5"
+        >
+          <button
+            type="button"
+            onClick={handleReset}
+            aria-current="page"
+            title="Already have a model? Check if it runs on your device"
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-sm bg-[var(--accent)] px-2.5 py-1.5 text-xs font-semibold text-[var(--accent-ink)] transition-colors sm:px-3.5"
+          >
+            <Search className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>Inspect Model</span>
+          </button>
           <Link
             href="/advisor"
-            className="inline-flex h-8 items-center rounded-lg border-2 border-[var(--accent-border)] bg-[var(--accent-soft)] px-3 text-xs font-bold text-[var(--accent-text)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--accent-ink)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)] focus:ring-offset-2 focus:ring-offset-[var(--bg-canvas)]"
+            title="Tell us your hardware and task to get top matching models"
+            className="inline-flex items-center gap-1.5 rounded-sm px-2.5 py-1.5 text-xs font-semibold text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] sm:px-3.5"
           >
-            Advisor
+            <Compass className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>Recommend Models</span>
           </Link>
+        </div>
+
+        <div className="flex shrink-0 items-center">
           <ThemeToggle />
         </div>
       </nav>

@@ -61,7 +61,7 @@ function createMinimalReport(
       status: "allowed",
       badgeText: "Commercial OK",
       commercialUseAllowed: true,
-      summary: "Permissive licence.",
+      summary: "Permissive license.",
       requirements: [],
     },
     hostedInference: {
@@ -83,7 +83,7 @@ function createMinimalReport(
       plainSummary:
         "A 7B instruction-tuned language model for general text generation and coding.",
       taskFit: [{ task: "Chat", detail: "Handles general Q&A.", sources: [] }],
-      whyItsUseful: [{ text: "Permissive Apache 2.0 licence.", sources: [] }],
+      whyItsUseful: [{ text: "Permissive Apache 2.0 license.", sources: [] }],
       whatItDoes: { summary: "", points: [], sources: [] },
       howItWorks: { summary: "", points: [], sources: [] },
       whatYouCanBuild: { points: [], missingDocumentationNote: null },

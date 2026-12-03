@@ -231,7 +231,7 @@ export function parseNaturalLanguageNotes(
       combined
     );
   if (requireCommercialLicense) {
-    detected.push("Prioritizing commercially permissive licences");
+    detected.push("Prioritizing commercially permissive licenses");
   }
 
   const forceOffline =
@@ -451,7 +451,7 @@ export function getHeadroomStatus(
     case "private_cloud":
     case "edge_headless": {
       if (freeRatio < 0.1 || freeGiB < 1.5) {
-        return "Tight fit — single-request only (OOM risk under concurrency)";
+        return "Tight fit: single-request only (OOM risk under concurrency)";
       }
       if (freeRatio >= 0.2 && freeGiB >= 2.5) {
         return "Healthy headroom (API server + 4K–8K ctx)";
@@ -712,11 +712,11 @@ function buildTradeoffsSummary(params: {
   const losses: string[] = [];
 
   if (params.effectiveDeployment === "local-offline") {
-    gains.push("100% offline privacy — prompts never leave your machine");
+    gains.push("100% offline privacy: prompts never leave your machine");
   } else if (params.effectiveDeployment === "private-cloud") {
     gains.push("Self-hosted inside your own VPC with zero third-party egress");
   } else {
-    gains.push("Zero local hardware setup — scales instantly via serverless API");
+    gains.push("Zero local hardware setup, scales instantly via serverless API");
   }
 
   if (params.licenseStatus === "allowed") {
@@ -765,8 +765,8 @@ function buildTradeoffsSummary(params: {
   ) {
     losses.push(
       params.effectiveDeployment === "private-cloud"
-        ? "Tight memory margin (<1.5 GiB free) — single-request only; OOM risk under concurrent API traffic"
-        : "Tight memory margin — close heavy apps first"
+        ? "Tight memory margin (<1.5 GiB free): single-request only, OOM risk under concurrent API traffic"
+        : "Tight memory margin: close heavy apps first"
     );
   }
   if (losses.length === 0) {
@@ -829,10 +829,10 @@ function buildComparativeWhySelected(
 ): string {
   if (effectiveDeployment === "hosted-api") {
     if (item.paramBillions > winner.paramBillions * 1.15) {
-      return `Larger ${item.parameterDisplay} hosted alternative to ${winner.modelName} for heavier reasoning — ${item.licenseDisplayName} license.`;
+      return `Larger ${item.parameterDisplay} hosted alternative to ${winner.modelName} for heavier reasoning (${item.licenseDisplayName} license).`;
     }
     if (item.paramBillions < winner.paramBillions * 0.85) {
-      return `Lighter, lower-cost ${item.parameterDisplay} hosted alternative to ${winner.modelName} — ${item.licenseDisplayName} license.`;
+      return `Lighter, lower-cost ${item.parameterDisplay} hosted alternative to ${winner.modelName} (${item.licenseDisplayName} license).`;
     }
     if (item.origin.code !== winner.origin.code && item.origin.code !== "UNKNOWN") {
       return `${item.origin.label} (${item.author}) hosted alternative to ${winner.modelName} with ${item.licenseDisplayName} license.`;
@@ -875,7 +875,7 @@ function buildComparativeWhySelected(
   // 2. Strictly faster alternative (e.g. MoE like gpt-oss-20b vs dense 14B, or compact model)
   if (tok !== null && winTok !== null && tok >= winTok + 4) {
     const caveat = item.concurrencyWarning
-      ? " — tighter memory margin"
+      ? ", with a tighter memory margin"
       : memDelta;
     return `Faster alternative to ${winner.modelName} (${speedCompare})${caveat}.`;
   }
@@ -887,7 +887,7 @@ function buildComparativeWhySelected(
 
   // 4. Different origin / vendor diversity alternative
   if (item.origin.code !== winner.origin.code && item.origin.code !== "UNKNOWN") {
-    return `${item.origin.label} (${item.author}) alternative to ${winner.modelName} — ~${reqGb} GB${speedCompare ? `, ${speedCompare}` : ""}, ${item.licenseDisplayName}.`;
+    return `${item.origin.label} (${item.author}) alternative to ${winner.modelName}: ~${reqGb} GB${speedCompare ? `, ${speedCompare}` : ""}, ${item.licenseDisplayName}.`;
   }
 
   // 5. Fallback specific delta
@@ -1532,7 +1532,7 @@ export function evaluateAdvisorCandidates(
       effectiveDeployment === "private-cloud" &&
         freeGbForWarning !== null &&
         freeGbForWarning < 1.5
-        ? `Tight memory margin (${freeGbForWarning.toFixed(1)} GiB free) — single-request only; OOM risk under concurrent API traffic.`
+        ? `Tight memory margin (${freeGbForWarning.toFixed(1)} GiB free): single-request only, OOM risk under concurrent API traffic.`
         : null;
 
     // --- Deterministic Ranking Score ---
@@ -1592,7 +1592,7 @@ export function evaluateAdvisorCandidates(
           : "Verify SHA checksums and pin a specific repository commit before production deployment.",
         req.dataSensitivity === "confidential"
           ? "Run inside an isolated network/container with outbound egress disabled for confidential data."
-          : "Review publisher model card and licence notice before redistributing.",
+          : "Review publisher model card and license notice before redistributing.",
       ],
       unknownOrUnverified,
     };
@@ -1602,10 +1602,10 @@ export function evaluateAdvisorCandidates(
       limitations.push("Gated repository: requires accepting publisher terms on Hugging Face.");
     }
     if (report.license.status === "conditional") {
-      limitations.push("Conditional licence: check commercial/redistribution terms before launch.");
+      limitations.push("Conditional license: check commercial/redistribution terms before launch.");
     }
     if (report.license.status === "restricted") {
-      limitations.push("Restricted / non-commercial licence.");
+      limitations.push("Restricted / non-commercial license.");
     }
     if (limitations.length === 0) {
       limitations.push("Validate accuracy and latency on your own domain prompts before production.");
@@ -1613,12 +1613,12 @@ export function evaluateAdvisorCandidates(
 
     if (isColabT4) {
       limitations.push(
-        "NVIDIA T4 (Turing) lacks native BF16 and FlashAttention-2 — run in FP16 or quantized Q4/Q8."
+        "NVIDIA T4 (Turing) lacks native BF16 and FlashAttention-2. Run in FP16 or quantized Q4/Q8."
       );
     }
     if (isMultiGpuDatacenter) {
       limitations.push(
-        `Multi-GPU datacenter pool (${req.vramGb} GB total VRAM) — deploy with tensor parallelism (e.g. vLLM --tensor-parallel-size).`
+        `Multi-GPU datacenter pool (${req.vramGb} GB total VRAM): deploy with tensor parallelism (e.g. vLLM --tensor-parallel-size).`
       );
     }
 
@@ -1628,31 +1628,31 @@ export function evaluateAdvisorCandidates(
     if (effectiveDeployment === "hosted-api") {
       switch (req.priority) {
         case "quality":
-          whySelected = `Strongest ${report.hardware.parameterDisplay} ${taskCfg.label.toLowerCase()} model available via hosted API — ${report.license.displayName} license.`;
+          whySelected = `Strongest ${report.hardware.parameterDisplay} ${taskCfg.label.toLowerCase()} model available via hosted API (${report.license.displayName} license).`;
           break;
         case "speed":
-          whySelected = `Fast, low-latency ${report.hardware.parameterDisplay} ${taskCfg.label.toLowerCase()} model on hosted API — ${report.license.displayName} license.`;
+          whySelected = `Fast, low-latency ${report.hardware.parameterDisplay} ${taskCfg.label.toLowerCase()} model on hosted API (${report.license.displayName} license).`;
           break;
         case "low-cost":
-          whySelected = `Cost-efficient ${report.hardware.parameterDisplay} ${taskCfg.label.toLowerCase()} model on hosted API — ${report.license.displayName} license.`;
+          whySelected = `Cost-efficient ${report.hardware.parameterDisplay} ${taskCfg.label.toLowerCase()} model on hosted API (${report.license.displayName} license).`;
           break;
         default:
-          whySelected = `Reliable ${report.hardware.parameterDisplay} ${taskCfg.label.toLowerCase()} model on hosted API — ${report.license.displayName} license.`;
+          whySelected = `Reliable ${report.hardware.parameterDisplay} ${taskCfg.label.toLowerCase()} model on hosted API (${report.license.displayName} license).`;
           break;
       }
     } else {
       switch (req.priority) {
         case "quality":
-          whySelected = `Best answer quality that fits your ${usableMemoryGb} GB memory budget (~${requiredMemoryGb} GB used) — runs via ${backendList}${multiGpuSuffix}.`;
+          whySelected = `Best answer quality that fits your ${usableMemoryGb} GB memory budget (~${requiredMemoryGb} GB used), running via ${backendList}${multiGpuSuffix}.`;
           break;
         case "speed":
-          whySelected = `Fastest replies on your hardware (${estTokPerSec ? `~${estTokPerSec} tok/s, ` : ""}~${requiredMemoryGb} GB used) — runs via ${backendList}${multiGpuSuffix}.`;
+          whySelected = `Fastest replies on your hardware (${estTokPerSec ? `~${estTokPerSec} tok/s, ` : ""}~${requiredMemoryGb} GB used), running via ${backendList}${multiGpuSuffix}.`;
           break;
         case "low-cost":
-          whySelected = `Lightweight, low-cost pick (~${requiredMemoryGb} GB used, ${report.license.displayName}) — runs via ${backendList}${multiGpuSuffix}.`;
+          whySelected = `Lightweight, low-cost pick (~${requiredMemoryGb} GB used, ${report.license.displayName}), running via ${backendList}${multiGpuSuffix}.`;
           break;
         default:
-          whySelected = `Strong balance of quality, speed, and free memory (~${requiredMemoryGb} GB of ${usableMemoryGb} GB budget) — runs via ${backendList}${multiGpuSuffix}.`;
+          whySelected = `Strong balance of quality, speed, and free memory (~${requiredMemoryGb} GB of ${usableMemoryGb} GB budget), running via ${backendList}${multiGpuSuffix}.`;
           break;
       }
     }

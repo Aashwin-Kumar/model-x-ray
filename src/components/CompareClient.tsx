@@ -7,7 +7,9 @@ import {
   ArrowUpRight,
   Check,
   Copy,
+  Download,
   FileText,
+  Heart,
   Info,
   Link2,
   Lock,
@@ -1168,9 +1170,15 @@ export function CompareClient() {
                     {col.markdownCol.downloads30d !== null &&
                     col.markdownCol.downloads30d !== undefined ? (
                       <>
-                        <p className="font-semibold text-[var(--text-primary)]">
-                          {fmtCompact(col.markdownCol.downloads30d)} dl/30d ·{" "}
-                          {fmtCompact(col.markdownCol.likes ?? 0)} likes
+                        <p className="flex flex-wrap items-center gap-2.5 font-semibold text-[var(--text-primary)]">
+                          <span className="inline-flex items-center gap-1">
+                            <Download className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+                            <span>{fmtCompact(col.markdownCol.downloads30d)}</span>
+                          </span>
+                          <span className="inline-flex items-center gap-1">
+                            <Heart className="h-3.5 w-3.5 fill-[var(--accent)] text-[var(--accent)]" aria-hidden="true" />
+                            <span>{fmtCompact(col.markdownCol.likes ?? 0)}</span>
+                          </span>
                         </p>
                         {col.updatedLabel && (
                           <p className="text-[11px] text-[var(--text-muted)]">

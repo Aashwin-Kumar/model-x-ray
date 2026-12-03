@@ -137,7 +137,7 @@ export default function PrivacyPolicyPage() {
           className="rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] p-5 sm:p-6"
         >
           <p className="font-tech text-[11px] font-bold uppercase tracking-[0.12em] text-[var(--accent-text)]">
-            TL;DR — Quick Summary
+            TL;DR: Quick Summary
           </p>
           <ul className="mt-3 space-y-2 text-sm leading-relaxed text-[var(--text-primary)]">
             <li className="flex items-start gap-2.5">

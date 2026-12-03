@@ -6,13 +6,17 @@ import {
   ArrowUpRight,
   BarChart3,
   Brain,
+  Calendar,
   Check,
   ChevronDown,
   Code2,
   Copy,
+  Download,
   Eye,
   FileText,
+  Flame,
   Globe,
+  Heart,
   Info,
   Languages,
   Layers,
@@ -646,7 +650,7 @@ export function ReportDashboard({
                         onClick={() =>
                           onSelectModel(report.taxonomy.baseModel as string)
                         }
-                        title={`Derived from ${report.taxonomy.baseModel} — click to inspect base model`}
+                        title={`Derived from ${report.taxonomy.baseModel}. Click to inspect base model`}
                         className="cursor-pointer rounded-xs text-left transition-colors hover:text-[var(--accent-text)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
                       >
                         Built on{" "}
@@ -731,7 +735,7 @@ export function ReportDashboard({
                   inShortlist
                     ? "Remove from comparison shortlist"
                     : shortlistCount >= MAX_SHORTLIST_ITEMS
-                      ? `Shortlist full (${MAX_SHORTLIST_ITEMS}/${MAX_SHORTLIST_ITEMS}) — remove a model to add another`
+                      ? `Shortlist full (${MAX_SHORTLIST_ITEMS}/${MAX_SHORTLIST_ITEMS}). Remove a model to add another`
                       : shortlistCount === 1
                         ? "Add as 2nd model to unlock side-by-side comparison"
                         : "Add to comparison shortlist (pick at least 2 models to compare)"
@@ -877,8 +881,9 @@ export function ReportDashboard({
         {/* Top Measured Strip + Compact License Mini-Card (Collapsed 1px Grid) */}
         <dl className="grid grid-cols-2 gap-px border-t border-[var(--border-subtle)] bg-[var(--border-subtle)] lg:grid-cols-4">
           <div className="bg-[var(--bg-surface)] px-4 py-3 sm:px-5 sm:py-3.5">
-            <dt className="font-tech text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]">
-              Downloads (30d)
+            <dt className="font-tech flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]">
+              <Download className="h-3 w-3 text-[var(--accent)]" aria-hidden="true" />
+              <span>Downloads (30d)</span>
             </dt>
             <dd className="font-tech tabular-nums mt-1 text-xl font-semibold text-[var(--text-primary)]">
               {formatCompact(report.downloads)}
@@ -891,22 +896,25 @@ export function ReportDashboard({
           </div>
 
           <div className="bg-[var(--bg-surface)] px-4 py-3 sm:px-5 sm:py-3.5">
-            <dt className="font-tech text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]">
-              Community Likes
+            <dt className="font-tech flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]">
+              <Heart className="h-3 w-3 fill-[var(--accent)] text-[var(--accent)]" aria-hidden="true" />
+              <span>Community Likes</span>
             </dt>
             <dd className="font-tech tabular-nums mt-1 text-xl font-semibold text-[var(--text-primary)]">
               {formatCompact(report.likes)}
             </dd>
             {report.trendingScore !== null && report.trendingScore > 0 && (
-              <dd className="font-tech tabular-nums mt-0.5 text-xs text-[var(--text-muted)]">
-                Trending · {Math.round(report.trendingScore)}
+              <dd className="font-tech tabular-nums mt-0.5 flex items-center gap-1 text-xs text-[var(--text-muted)]">
+                <Flame className="h-3 w-3 text-[var(--accent)]" aria-hidden="true" />
+                <span>Trending · {Math.round(report.trendingScore)}</span>
               </dd>
             )}
           </div>
 
           <div className="bg-[var(--bg-surface)] px-4 py-3 sm:px-5 sm:py-3.5">
-            <dt className="font-tech text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]">
-              Repository Timeline
+            <dt className="font-tech flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]">
+              <Calendar className="h-3 w-3 text-[var(--accent)]" aria-hidden="true" />
+              <span>Repository Timeline</span>
             </dt>
             <dd className="font-tech tabular-nums mt-1 text-sm font-medium text-[var(--text-primary)]">
               {createdLabel ? `Released ${createdLabel}` : "Date unlisted"}

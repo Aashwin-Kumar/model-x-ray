@@ -10,7 +10,9 @@ import {
   ChevronDown,
   ClipboardCheck,
   Columns2,
+  Download,
   FileText,
+  Heart,
   LayoutGrid,
   Lock,
   ShieldCheck,
@@ -390,11 +392,18 @@ export function AdvisorResultsPanel({
                       <h3 className="truncate text-base font-semibold tracking-tight text-[var(--text-primary)] sm:text-lg">
                         {rec.modelName}
                       </h3>
-                      <p className="font-tech mt-0.5 truncate text-[11px] text-[var(--text-muted)]">
-                        {rec.author}
-                        <span className="ml-2 opacity-75">
-                          {formatCompactCount(rec.downloads30d)} dl/30d
+                      <p className="font-tech mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 truncate text-[11px] text-[var(--text-muted)]">
+                        <span className="truncate">{rec.author}</span>
+                        <span className="inline-flex items-center gap-1 opacity-85">
+                          <Download className="h-3 w-3 text-[var(--accent)]" aria-hidden="true" />
+                          <span>{formatCompactCount(rec.downloads30d)}</span>
                         </span>
+                        {rec.likes > 0 && (
+                          <span className="inline-flex items-center gap-1 opacity-85">
+                            <Heart className="h-3 w-3 fill-[var(--accent)] text-[var(--accent)]" aria-hidden="true" />
+                            <span>{formatCompactCount(rec.likes)}</span>
+                          </span>
+                        )}
                       </p>
                     </div>
 
@@ -505,7 +514,7 @@ export function AdvisorResultsPanel({
                   </span>
                   {activePick.zeroInternetReady && (
                     <span
-                      title="Works completely offline after download — no internet connection required"
+                      title="Works completely offline after download (no internet connection required)"
                       className="inline-flex items-center gap-1 rounded-xs bg-[var(--accent-soft)] px-1.5 py-0.5 font-medium text-[var(--accent-text)]"
                     >
                       <ShieldCheck className="h-3 w-3" aria-hidden="true" />
@@ -898,7 +907,7 @@ export function AdvisorResultsPanel({
                 ) : (
                   <span className="inline-flex items-center gap-1.5 rounded-xs bg-[var(--accent-soft)] px-2.5 py-1 text-xs font-medium text-[var(--accent-text)]">
                     <Lock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    Runs locally — static model weights only, no data leaves your device.
+                    Runs locally: static model weights only, no data leaves your device.
                   </span>
                 )}
 
@@ -1052,7 +1061,7 @@ export function AdvisorResultsPanel({
                         </div>
                         {rec.zeroInternetReady ? (
                           <span
-                            title="Works completely offline after download — no internet connection required"
+                            title="Works completely offline after download (no internet connection required)"
                             className="font-tech mt-1.5 inline-flex items-center gap-1 rounded-xs bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent-text)]"
                           >
                             <ShieldCheck className="h-3 w-3" aria-hidden="true" />

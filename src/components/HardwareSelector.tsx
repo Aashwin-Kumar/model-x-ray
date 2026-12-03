@@ -629,7 +629,7 @@ export function HardwareSelector({
     const hint = await detectLocalHardwareInBrowserAsync();
     if (!hint) {
       setDetectedRendererBanner(
-        "Browser privacy settings masked your GPU — select your hardware category below."
+        "Browser privacy settings masked your GPU. Select your hardware category below."
       );
       return;
     }
@@ -2480,7 +2480,7 @@ export function HardwareSelector({
                         Same AI model, different compression sizes.
                       </span>{" "}
                       Picking 8-bit or 4-bit does not change the model&apos;s
-                      knowledge — it compresses the weights (like RAW vs. JPEG)
+                      knowledge; it compresses the weights (like RAW vs. JPEG)
                       so it fits in less memory.
                     </p>
                   </InfoTooltip>
@@ -2490,7 +2490,7 @@ export function HardwareSelector({
                 </span>
               </div>
               <p className="mt-1.5 text-xs leading-relaxed text-[var(--text-muted)]">
-                Same model, smaller file sizes — click a format to preview its
+                Same model, smaller file sizes. Click a format to preview its
                 memory fit.
               </p>
 

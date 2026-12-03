@@ -219,7 +219,7 @@ export function validateAdvisorSpec(
       const vram = req.vramGb ?? 0;
       if (!Number.isInteger(vram) || vram < 15 || vram > MAX_CUSTOM_MEMORY_GB) {
         errors.push(
-          `Cloud datacenter GPUs start at 15 GB VRAM (T4) up to ${MAX_CUSTOM_MEMORY_GB} GB multi-GPU — ${vram} GB is not a valid cloud GPU tier.`
+          `Cloud datacenter GPUs start at 15 GB VRAM (T4) up to ${MAX_CUSTOM_MEMORY_GB} GB multi-GPU. ${vram} GB is not a valid cloud GPU tier.`
         );
       }
     }
@@ -236,12 +236,12 @@ export function validateAdvisorSpec(
         );
       } else if (vram > 32) {
         warnings.push(
-          `Multi-GPU / workstation VRAM (${vram} GB) detected — ensure tensor parallelism (e.g. vLLM or llama.cpp split) is configured across GPUs.`
+          `Multi-GPU / workstation VRAM (${vram} GB) detected. Ensure tensor parallelism (e.g. vLLM or llama.cpp split) is configured across GPUs.`
         );
       }
       if (vram >= 16 && vram <= 64 && req.ramGb < 16) {
         warnings.push(
-          `Host System RAM (${req.ramGb} GB) is smaller than GPU VRAM (${vram} GB) — checkpoint loading may bottleneck on system RAM.`
+          `Host System RAM (${req.ramGb} GB) is smaller than GPU VRAM (${vram} GB). Checkpoint loading may bottleneck on system RAM.`
         );
       }
     }
@@ -270,11 +270,11 @@ export function validateAdvisorSpec(
     ) {
       if (req.deploymentMode === "private-cloud") {
         warnings.push(
-          "8 GB System RAM leaves ~7.0 GB usable after headless Linux overhead (~1.0 GB) — best for compact quantized models."
+          "8 GB System RAM leaves ~7.0 GB usable after headless Linux overhead (~1.0 GB). Best for compact quantized models."
         );
       } else {
         warnings.push(
-          "8 GB System RAM leaves ~4.5 GB usable after desktop OS overhead (~3.5 GB) — limited to compact ≤3B quantized models."
+          "8 GB System RAM leaves ~4.5 GB usable after desktop OS overhead (~3.5 GB). Limited to compact <=3B quantized models."
         );
       }
     }

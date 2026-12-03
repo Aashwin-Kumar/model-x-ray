@@ -169,7 +169,7 @@ describe("Advisor SSOT Refactor Invariants", () => {
       "Moderate headroom (limit concurrent requests)"
     );
     expect(getHeadroomStatus(0.8, 15.0, "private_cloud")).toBe(
-      "Tight fit — single-request only (OOM risk under concurrency)"
+      "Tight fit: single-request only (OOM risk under concurrency)"
     );
 
     // Verify desktop tiers
