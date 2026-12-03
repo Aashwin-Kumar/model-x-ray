@@ -8,6 +8,13 @@ import type {
 
 export type CpuMemoryGeneration = "ddr4" | "ddr5";
 export type AppleChipTier = "base" | "pro" | "max" | "ultra";
+export type WeightQuantFormatId =
+  | "fp32"
+  | "fp16"
+  | "int8"
+  | "int4"
+  | "mxfp4"
+  | "bitnet_1_58";
 
 export interface UserHardwareSpec {
   readonly platformId: HardwareTierId;
@@ -15,6 +22,8 @@ export interface UserHardwareSpec {
   readonly primaryMemoryGb: number;
   /** CPU only: DDR4 vs DDR5 bandwidth. */
   readonly cpuMemoryGen?: CpuMemoryGeneration;
+  /** Optional explicit theoretical memory bandwidth in GB/s (e.g. 76 GB/s DDR5 dual-channel). */
+  readonly bandwidthGbPerSec?: number;
   /** Apple Silicon only: Base, Pro, Max, or Ultra memory bus. */
   readonly appleChipTier?: AppleChipTier;
   /** Dedicated GPU PC only: System RAM available for hybrid CPU+GPU layer overflow. */
@@ -175,10 +184,67 @@ function computeUsableMemoryGb(spec: UserHardwareSpec): {
   }
 }
 
+export const CPU_SUSTAINED_EFFICIENCY = 0.75;
+
+export function getBytesPerParamForFormat(format: WeightQuantFormatId): number {
+  switch (format) {
+    case "fp32":
+      return 4.0;
+    case "fp16":
+      return 2.0;
+    case "int8":
+      return 1.06;
+    case "int4":
+    case "mxfp4":
+      return 0.58;
+    case "bitnet_1_58":
+      return 0.22;
+  }
+}
+
+/**
+ * Pure SSOT MoE-aware autoregressive decode speed estimator.
+ * - Memory capacity uses total_params (all experts resident in RAM/VRAM).
+ * - Decode throughput uses active_params ?? total_params (bandwidth-bound on active weights + per-token KV read).
+ */
+export function estimateDecodeTokPerSec(params: {
+  readonly totalParameterBillions: number;
+  readonly activeParameterBillions?: number | null;
+  readonly format: WeightQuantFormatId;
+  readonly sustainedBandwidthGbPerSec: number;
+  readonly kvCache4kGb?: number;
+}): number {
+  const effectiveParamsB = Math.max(
+    0.1,
+    params.activeParameterBillions ?? params.totalParameterBillions
+  );
+  const bytesPerParam = getBytesPerParamForFormat(params.format);
+  const activeWeightGb = Math.max(0.25, effectiveParamsB * bytesPerParam);
+  // Conservative per-token KV cache read overhead (~2K active context = 0.5x 4K KV footprint)
+  const kvReadGbPerToken = Math.max(0, (params.kvCache4kGb ?? 0) * 0.5);
+  const totalBytesReadPerTokenGb = activeWeightGb + kvReadGbPerToken;
+  return Math.min(
+    280,
+    Math.max(1, Math.round(params.sustainedBandwidthGbPerSec / totalBytesReadPerTokenGb))
+  );
+}
+
 function computeSustainedBandwidthGbPerSec(spec: UserHardwareSpec): number {
+  if (
+    typeof spec.bandwidthGbPerSec === "number" &&
+    Number.isFinite(spec.bandwidthGbPerSec) &&
+    spec.bandwidthGbPerSec > 0
+  ) {
+    return spec.platformId === "standard-pc"
+      ? spec.bandwidthGbPerSec * CPU_SUSTAINED_EFFICIENCY
+      : spec.bandwidthGbPerSec;
+  }
   switch (spec.platformId) {
-    case "standard-pc":
-      return spec.cpuMemoryGen === "ddr4" ? 28 : 48;
+    case "standard-pc": {
+      // Theoretical dual-channel DDR4 (~40 GB/s) vs DDR5 (~76 GB/s) × realistic 75% sustained CPU efficiency
+      const theoreticalCpuGbPerSec = spec.cpuMemoryGen === "ddr4" ? 40 : 76;
+      return theoreticalCpuGbPerSec * CPU_SUSTAINED_EFFICIENCY;
+    }
     case "apple-silicon": {
       switch (spec.appleChipTier) {
         case "ultra":
@@ -586,20 +652,27 @@ export function evaluateCustomHardware(
     };
   }
 
-  // Generative LLMs: realistic speed & context limit
-  const bytesPerParam =
-    chosen.id === "fp32"
-      ? 4.0
-      : chosen.id === "fp16"
-        ? 2.0
-        : chosen.id === "int8"
-          ? 1.05
-          : 0.58;
-  const activeWeightGb = Math.max(0.25, activeBillions * bytesPerParam);
-  const estimatedTokPerSec = Math.min(
-    280,
-    Math.max(1, Math.round(bandwidth / activeWeightGb))
-  );
+  // Generative LLMs: MoE-aware bandwidth-bound decode speed & context limit
+  const chosenFormatId: WeightQuantFormatId =
+    report.hardware.nativePrecision === "Native MXFP4"
+      ? "mxfp4"
+      : report.hardware.nativePrecision === "Native 1.58-bit"
+        ? "bitnet_1_58"
+        : chosen.id === "fp32"
+          ? "fp32"
+          : chosen.id === "fp16"
+            ? "fp16"
+            : chosen.id === "int8"
+              ? "int8"
+              : "int4";
+
+  const estimatedTokPerSec = estimateDecodeTokPerSec({
+    totalParameterBillions: report.hardware.parameterBillions ?? activeBillions,
+    activeParameterBillions: report.hardware.activeParameterBillions,
+    format: chosenFormatId,
+    sustainedBandwidthGbPerSec: bandwidth,
+    kvCache4kGb: memory.kvCache4kGb,
+  });
 
   let safeContextTokens: number | null = null;
   if (memory.kvCache4kGb > 0) {

@@ -11,7 +11,10 @@
     "start": "next start",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "ai:healthcheck": "npx tsx scripts/ai-healthcheck.ts",
+    "ai:prewarm": "npx tsx scripts/prewarm-snapshots.ts",
+    "ai:prewarm:dry": "npx tsx scripts/prewarm-snapshots.ts --dry-run --limit=5"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.120.0",

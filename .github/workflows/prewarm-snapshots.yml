@@ -1,0 +1,56 @@
+name: Daily Supabase Summary Pre-Warmer
+
+on:
+  schedule:
+    # Daily at 02:00 UTC
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "Maximum number of models to refresh in this run"
+        required: false
+        default: "25"
+        type: string
+      dry_run:
+        description: "Preview candidates without calling LLMs or writing to Supabase"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: prewarm-snapshots
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  prewarm:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run Supabase summary pre-warmer
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          INPUT_LIMIT: ${{ github.event.inputs.limit || '25' }}
+          INPUT_DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
+        run: |
+          ARGS="--limit=${INPUT_LIMIT}"
+          if [ "${INPUT_DRY_RUN}" = "true" ]; then
+            ARGS="${ARGS} --dry-run"
+          fi
+          npx tsx scripts/prewarm-snapshots.ts ${ARGS}

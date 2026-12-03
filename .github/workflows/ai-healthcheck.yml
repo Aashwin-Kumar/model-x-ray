@@ -1,0 +1,95 @@
+name: Weekly AI Healthcheck Watchdog
+
+on:
+  schedule:
+    # Mondays at 06:00 UTC
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  healthcheck:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run AI model-slug & fallback healthcheck
+        id: healthcheck
+        continue-on-error: true
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: npm run ai:healthcheck
+
+      - name: File or update GitHub Issue on failure
+        if: steps.healthcheck.outcome == 'failure'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require("fs");
+            const reportPath = "healthcheck-report.md";
+            const report = fs.existsSync(reportPath)
+              ? fs.readFileSync(reportPath, "utf8")
+              : "AI healthcheck failed without generating healthcheck-report.md. Check workflow logs.";
+
+            const labelName = "ai-healthcheck";
+            const { owner, repo } = context.repo;
+
+            // Ensure label exists
+            try {
+              await github.rest.issues.getLabel({ owner, repo, name: labelName });
+            } catch {
+              await github.rest.issues.createLabel({
+                owner,
+                repo,
+                name: labelName,
+                color: "d93f0b",
+                description: "Automated AI model-slug and fallback healthcheck alerts",
+              });
+            }
+
+            // Deduplicate: check for existing open issue with label `ai-healthcheck`
+            const { data: openIssues } = await github.rest.issues.listForRepo({
+              owner,
+              repo,
+              state: "open",
+              labels: labelName,
+              per_page: 5,
+            });
+
+            const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
+            const body = `${report}\n---\nWorkflow run: ${runUrl}\n`;
+
+            if (openIssues.length > 0) {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: openIssues[0].number,
+                body,
+              });
+            } else {
+              await github.rest.issues.create({
+                owner,
+                repo,
+                title: "[AI Watchdog] Model slug or fallback check failed",
+                labels: [labelName],
+                body,
+              });
+            }
+
+      - name: Fail job if healthcheck failed
+        if: steps.healthcheck.outcome == 'failure'
+        run: exit 1

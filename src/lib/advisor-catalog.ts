@@ -13,6 +13,8 @@ export interface CuratedAdvisorModel {
   readonly tier: CatalogHardwareTier;
   /** True when the model is explicitly trained/verified for dedicated code generation & debugging. */
   readonly dedicatedCoding?: boolean;
+  /** Optional newer-generation successor in the same family and parameter bracket. */
+  readonly supersededBy?: string;
 }
 
 /**
@@ -91,9 +93,20 @@ export const VERIFIED_ADVISOR_CATALOG: Readonly<
       tier: "edge-<=3b",
     },
     {
+      repoId: "Qwen/Qwen3-4B",
+      task: "chat",
+      tier: "mid-4b-9b",
+    },
+    {
+      repoId: "Qwen/Qwen3-8B",
+      task: "chat",
+      tier: "mid-4b-9b",
+    },
+    {
       repoId: "Qwen/Qwen2.5-7B-Instruct",
       task: "chat",
       tier: "mid-4b-9b",
+      supersededBy: "Qwen/Qwen3-8B",
     },
     {
       repoId: "mistralai/Mistral-7B-Instruct-v0.3",
@@ -116,12 +129,23 @@ export const VERIFIED_ADVISOR_CATALOG: Readonly<
       tier: "mid-4b-9b",
     },
     {
-      repoId: "Qwen/Qwen2.5-14B-Instruct",
+      repoId: "Qwen/Qwen3-14B",
       task: "chat",
       tier: "pro-12b-14b",
     },
     {
+      repoId: "Qwen/Qwen2.5-14B-Instruct",
+      task: "chat",
+      tier: "pro-12b-14b",
+      supersededBy: "Qwen/Qwen3-14B",
+    },
+    {
       repoId: "microsoft/phi-4",
+      task: "chat",
+      tier: "pro-12b-14b",
+    },
+    {
+      repoId: "openai/gpt-oss-20b",
       task: "chat",
       tier: "pro-12b-14b",
     },
@@ -131,9 +155,15 @@ export const VERIFIED_ADVISOR_CATALOG: Readonly<
       tier: "workstation-22b-32b",
     },
     {
+      repoId: "Qwen/Qwen3-32B",
+      task: "chat",
+      tier: "workstation-22b-32b",
+    },
+    {
       repoId: "Qwen/Qwen2.5-32B-Instruct",
       task: "chat",
       tier: "workstation-22b-32b",
+      supersededBy: "Qwen/Qwen3-32B",
     },
     {
       repoId: "meta-llama/Llama-3.3-70B-Instruct",
@@ -234,6 +264,15 @@ export const VERIFIED_ADVISOR_CATALOG: Readonly<
 
 export const CURATED_CODING_REPO_IDS = new Set<string>(
   VERIFIED_ADVISOR_CATALOG.coding.map((m) => m.repoId.toLowerCase())
+);
+
+export const CATALOG_SUPERSEDED_BY: ReadonlyMap<string, string> = new Map(
+  Object.values(VERIFIED_ADVISOR_CATALOG)
+    .flat()
+    .filter((m): m is CuratedAdvisorModel & { readonly supersededBy: string } =>
+      Boolean(m.supersededBy)
+    )
+    .map((m) => [m.repoId.toLowerCase(), m.supersededBy.toLowerCase()])
 );
 
 export function getCuratedRepoIdsForTask(

@@ -11,6 +11,7 @@ import { SharedTtlCache } from "@/lib/analyzer/server-cache";
 import { parseReadme } from "@/lib/analyzer/readme-parser";
 import { analyzeTaxonomy } from "@/lib/analyzer/taxonomy-engine";
 import {
+  CATALOG_SUPERSEDED_BY,
   CURATED_CODING_REPO_IDS,
   getCuratedRepoIdsForTask,
 } from "@/lib/advisor-catalog";
@@ -28,6 +29,7 @@ import { validateAdvisorSpec } from "./spec-validator";
 
 export type AdvisorTaskId = "chat" | "coding" | "speech" | "embeddings" | "image";
 export type AdvisorDeploymentMode = "local-offline" | "private-cloud" | "hosted-api";
+export type DeploymentTarget = "local_desktop" | "private_cloud" | "edge_headless";
 export type AdvisorComputeMode = "cpu-only" | "apple-silicon" | "dedicated-gpu" | "cloud-gpu";
 export type AdvisorDataSensitivity = "public" | "internal" | "confidential";
 export type AdvisorPriority = "balanced" | "speed" | "quality" | "low-cost";
@@ -84,6 +86,8 @@ export interface AdvisorPrivacyAssessment {
 
 export interface EvaluatedFormat {
   readonly precisionLabel: string;
+  readonly weightFormat: string;
+  readonly nativeQuant: string | null;
   readonly repoNativeFormat: string;
   readonly requiresQuantization: boolean;
   readonly memoryGb: number;
@@ -126,6 +130,8 @@ export interface AdvisorRecommendation {
   readonly tradeoffs: AdvisorTradeoffsSummary;
   readonly privacy: AdvisorPrivacyAssessment;
   readonly limitations: readonly string[];
+  /** Structured Private Cloud / headless concurrency OOM warning when free RAM < 1.5 GiB. */
+  readonly concurrencyWarning?: string | null;
   readonly downloads30d: number;
   readonly likes: number;
   readonly score: number;
@@ -261,7 +267,7 @@ function mapComputeToHardwareSpec(
       return {
         platformId: "standard-pc",
         primaryMemoryGb: Math.max(4, req.ramGb),
-        cpuMemoryGen: "ddr4",
+        cpuMemoryGen: "ddr5",
         headlessLinux: effectiveDeployment === "private-cloud",
       };
     case "apple-silicon":
@@ -410,6 +416,243 @@ const COMMONLY_RESTRICTED_JURISDICTIONS = new Set<JurisdictionCode>([
   "HK",
 ]);
 
+export function resolveDeploymentTarget(
+  deploymentMode: AdvisorDeploymentMode
+): DeploymentTarget | null {
+  switch (deploymentMode) {
+    case "local-offline":
+      return "local_desktop";
+    case "private-cloud":
+      return "private_cloud";
+    case "hosted-api":
+      return null;
+  }
+}
+
+/**
+ * Pure, exhaustively-typed SSOT headroom copy formatter.
+ * Enforces deployment isolation so `private_cloud` and `edge_headless` NEVER emit
+ * desktop strings ("IDE", "browser", "heavy apps").
+ */
+export function getHeadroomStatus(
+  freeGiB: number,
+  totalUsableGiB: number,
+  deploymentTarget: DeploymentTarget
+): string {
+  const safeTotal = Math.max(0.1, totalUsableGiB);
+  const freeRatio = freeGiB / safeTotal;
+
+  switch (deploymentTarget) {
+    case "local_desktop": {
+      if (freeRatio >= 0.25) return "Comfortable headroom (IDE + browser safe)";
+      if (freeRatio >= 0.12) return "Moderate headroom (light multitasking)";
+      return "Tight fit (close heavy apps first)";
+    }
+    case "private_cloud":
+    case "edge_headless": {
+      if (freeRatio < 0.1 || freeGiB < 1.5) {
+        return "Tight fit — single-request only (OOM risk under concurrency)";
+      }
+      if (freeRatio >= 0.2 && freeGiB >= 2.5) {
+        return "Healthy headroom (API server + 4K–8K ctx)";
+      }
+      return "Moderate headroom (limit concurrent requests)";
+    }
+    default: {
+      const _exhaustive: never = deploymentTarget;
+      return _exhaustive;
+    }
+  }
+}
+
+export interface StandardizedWeightFormatResult {
+  readonly precisionLabel: string;
+  readonly weightFormat: string;
+  readonly nativeQuant: string | null;
+  readonly requiresQuantization: boolean;
+  readonly weightsGb: number;
+}
+
+/**
+ * Pure SSOT weight & quantization label resolver.
+ * Eliminates mixed `"Q4 (Quantized)"` vs `"GGUF (Q4 Quantized)"` labels, surfaces native
+ * low-bit checkpoints (`Native MXFP4`, `Native 1.58-bit`), and restricts GPU-only schemes
+ * (`AWQ`, `FP8`, `GPTQ`) to dedicated/cloud GPU targets.
+ */
+export function resolveStandardizedWeightFormat(params: {
+  readonly repoNativeFormat: string;
+  readonly nativePrecision: string | null;
+  readonly chosenTitleLower: string;
+  readonly derivedWeightsGb: number;
+  readonly paramsB: number;
+  readonly computeMode: AdvisorComputeMode;
+  readonly isNativeQuantized: boolean;
+  readonly hasMlx: boolean;
+}): StandardizedWeightFormatResult {
+  const {
+    repoNativeFormat,
+    nativePrecision,
+    chosenTitleLower,
+    derivedWeightsGb,
+    paramsB,
+    computeMode,
+    isNativeQuantized,
+    hasMlx,
+  } = params;
+
+  const isDedicatedOrCloudGpu =
+    computeMode === "dedicated-gpu" || computeMode === "cloud-gpu";
+
+  // 1. Native low-bit checkpoints (MXFP4, BitNet 1.58-bit)
+  if (nativePrecision === "Native MXFP4" || /mxfp4/i.test(repoNativeFormat)) {
+    const weightsGb = Math.min(
+      derivedWeightsGb,
+      Math.max(0.1, Math.round(paramsB * 0.58 * 10) / 10)
+    );
+    return {
+      precisionLabel: "Native MXFP4",
+      weightFormat: "Native MXFP4",
+      nativeQuant: "MXFP4",
+      requiresQuantization: false,
+      weightsGb,
+    };
+  }
+
+  if (nativePrecision === "Native 1.58-bit" || /1\.58-?bit/i.test(repoNativeFormat)) {
+    const weightsGb = Math.min(
+      derivedWeightsGb,
+      Math.max(0.1, Math.round(paramsB * 0.22 * 10) / 10)
+    );
+    return {
+      precisionLabel: "Native 1.58-bit",
+      weightFormat: "Native 1.58-bit",
+      nativeQuant: "1.58-bit",
+      requiresQuantization: false,
+      weightsGb,
+    };
+  }
+
+  // 2. 4-bit quantized tier
+  const is4BitChosen =
+    chosenTitleLower.includes("4-bit") ||
+    chosenTitleLower.includes("q4") ||
+    chosenTitleLower.includes("gguf") ||
+    derivedWeightsGb <= paramsB * 0.85;
+
+  if (is4BitChosen) {
+    const weightsGb = Math.min(
+      derivedWeightsGb,
+      Math.max(0.1, Math.round(paramsB * 0.58 * 10) / 10)
+    );
+    const requiresQuantization = !isNativeQuantized;
+
+    if (computeMode === "cpu-only") {
+      return {
+        precisionLabel: "GGUF (Q4_K_M)",
+        weightFormat: "GGUF (Q4_K_M)",
+        nativeQuant: isNativeQuantized ? "GGUF" : null,
+        requiresQuantization,
+        weightsGb,
+      };
+    }
+
+    if (computeMode === "apple-silicon") {
+      const label = hasMlx ? "MLX (4-bit)" : "GGUF (Q4_K_M)";
+      return {
+        precisionLabel: label,
+        weightFormat: label,
+        nativeQuant: hasMlx ? "MLX" : isNativeQuantized ? "GGUF" : null,
+        requiresQuantization,
+        weightsGb,
+      };
+    }
+
+    if (isDedicatedOrCloudGpu) {
+      if (/awq/i.test(repoNativeFormat)) {
+        return {
+          precisionLabel: "AWQ (4-bit)",
+          weightFormat: "AWQ (4-bit)",
+          nativeQuant: "AWQ",
+          requiresQuantization: false,
+          weightsGb,
+        };
+      }
+      if (/gptq/i.test(repoNativeFormat)) {
+        return {
+          precisionLabel: "GPTQ (4-bit)",
+          weightFormat: "GPTQ (4-bit)",
+          nativeQuant: "GPTQ",
+          requiresQuantization: false,
+          weightsGb,
+        };
+      }
+      const label = isNativeQuantized ? "GGUF (Q4_K_M)" : "AWQ / GGUF (4-bit)";
+      return {
+        precisionLabel: label,
+        weightFormat: label,
+        nativeQuant: isNativeQuantized ? "GGUF" : null,
+        requiresQuantization,
+        weightsGb,
+      };
+    }
+  }
+
+  // 3. 8-bit quantized tier
+  const is8BitChosen =
+    chosenTitleLower.includes("8-bit") ||
+    chosenTitleLower.includes("q8") ||
+    chosenTitleLower.includes("fp8") ||
+    derivedWeightsGb < paramsB * 1.8;
+
+  if (is8BitChosen) {
+    const weightsGb = Math.min(
+      derivedWeightsGb,
+      Math.max(0.1, Math.round(paramsB * 1.06 * 10) / 10)
+    );
+    const requiresQuantization = !isNativeQuantized;
+
+    if (computeMode === "cpu-only") {
+      return {
+        precisionLabel: "GGUF (Q8_0)",
+        weightFormat: "GGUF (Q8_0)",
+        nativeQuant: isNativeQuantized ? "GGUF" : null,
+        requiresQuantization,
+        weightsGb,
+      };
+    }
+
+    if (computeMode === "apple-silicon") {
+      const label = hasMlx ? "MLX (8-bit)" : "GGUF (Q8_0)";
+      return {
+        precisionLabel: label,
+        weightFormat: label,
+        nativeQuant: hasMlx ? "MLX" : isNativeQuantized ? "GGUF" : null,
+        requiresQuantization,
+        weightsGb,
+      };
+    }
+
+    const gpuLabel = /fp8/i.test(repoNativeFormat) ? "FP8 (8-bit)" : "FP8 / Q8_0 (8-bit)";
+    return {
+      precisionLabel: gpuLabel,
+      weightFormat: gpuLabel,
+      nativeQuant: /fp8/i.test(repoNativeFormat) ? "FP8" : null,
+      requiresQuantization,
+      weightsGb,
+    };
+  }
+
+  // 4. Full 16-bit (BF16 / FP16) — invariant: weightsGb >= paramsB * 1.8
+  const fullLabel = repoNativeFormat.includes("FP16") ? "FP16 (16-bit)" : "BF16 (16-bit)";
+  return {
+    precisionLabel: fullLabel,
+    weightFormat: fullLabel,
+    nativeQuant: null,
+    requiresQuantization: false,
+    weightsGb: Math.max(derivedWeightsGb, Math.round(paramsB * 2.0 * 10) / 10),
+  };
+}
+
 function buildPlainEnglishSummary(
   estTokPerSec: number | null,
   safeContextTokens: number | null,
@@ -421,9 +664,9 @@ function buildPlainEnglishSummary(
   if (deploymentMode === "hosted-api") {
     speedLabel = "Cloud API speed";
   } else if (estTokPerSec !== null) {
-    if (estTokPerSec >= 50) speedLabel = "Near-instant replies";
-    else if (estTokPerSec >= 20) speedLabel = "Fast real-time replies";
-    else if (estTokPerSec >= 10) speedLabel = "Interactive chat pace";
+    if (estTokPerSec >= 50) speedLabel = "Fast (near-instant replies)";
+    else if (estTokPerSec >= 20) speedLabel = "Fast";
+    else if (estTokPerSec >= 10) speedLabel = "Usable";
     else speedLabel = "Slow generation (noticeable wait)";
   }
 
@@ -442,17 +685,12 @@ function buildPlainEnglishSummary(
   }
 
   let headroomLabel: string | null = null;
-  if (deploymentMode === "hosted-api") {
+  const deploymentTarget = resolveDeploymentTarget(deploymentMode);
+  if (deploymentTarget === null) {
     headroomLabel = "No local RAM used";
   } else if (requiredMemoryGb !== null && usableMemoryGb !== null) {
-    const freeGb = usableMemoryGb - requiredMemoryGb;
-    if (freeGb >= 4) {
-      headroomLabel = "Comfortable headroom (IDE + browser safe)";
-    } else if (freeGb >= 1.5) {
-      headroomLabel = "Moderate headroom (light multitasking)";
-    } else {
-      headroomLabel = "Tight fit (close heavy apps first)";
-    }
+    const freeGb = Math.max(0, usableMemoryGb - requiredMemoryGb);
+    headroomLabel = getHeadroomStatus(freeGb, usableMemoryGb, deploymentTarget);
   }
 
   return { speedLabel, contextLabel, headroomLabel };
@@ -485,14 +723,18 @@ function buildTradeoffsSummary(params: {
     gains.push(`Permissive ${params.licenseDisplayName} (commercial-friendly)`);
   }
   if (params.zeroInternetReady) {
-    gains.push("Safe weight format (math only, no executable pickle code)");
+    gains.push("Safe weight format (no executable code in model files)");
   }
   if (
     params.requiredMemoryGb !== null &&
     params.usableMemoryGb !== null &&
     params.usableMemoryGb - params.requiredMemoryGb >= 3
   ) {
-    gains.push("Fits your hardware with comfortable multitasking headroom");
+    gains.push(
+      params.effectiveDeployment === "private-cloud"
+        ? "Fits your VPC memory budget with healthy API serving headroom"
+        : "Fits your hardware with comfortable multitasking headroom"
+    );
   }
 
   // Honest, grounded limitations
@@ -521,7 +763,11 @@ function buildTradeoffsSummary(params: {
     params.usableMemoryGb !== null &&
     params.usableMemoryGb - params.requiredMemoryGb < 1.5
   ) {
-    losses.push("Tight memory margin — close heavy browser tabs or Docker containers");
+    losses.push(
+      params.effectiveDeployment === "private-cloud"
+        ? "Tight memory margin (<1.5 GiB free) — single-request only; OOM risk under concurrent API traffic"
+        : "Tight memory margin — close heavy apps first"
+    );
   }
   if (losses.length === 0) {
     losses.push("Validate accuracy on your own domain prompts before production rollout");
@@ -545,6 +791,160 @@ interface OptimizationScoreInput {
   readonly licenseStatus: LicenseStatus;
   readonly effectiveDeployment: AdvisorDeploymentMode;
   readonly task: AdvisorTaskId;
+  readonly isSuperseded?: boolean;
+  readonly generationNumber?: number | null;
+}
+
+export interface ModelFamilyGeneration {
+  readonly family: string;
+  readonly generation: number;
+  readonly sizeBracket: string;
+}
+
+/**
+ * Extracts normalized (family, generation, sizeBracket) for generational superseding
+ * so newer generations (e.g. Qwen3-14B) consistently outrank older ones (Qwen2.5-14B-Instruct).
+ */
+/**
+ * Normalizes sibling packaging variants (e.g. `Qwen/Qwen3-4B`, `Qwen/Qwen3-4B-GGUF`,
+ * `mlx-community/Qwen3-4B-4bit`) to a single canonical model key so the same model
+ * never occupies two slots in the Top 3 recommendations.
+ */
+export function getCanonicalModelKey(repoId: string): string {
+  const modelPart = (repoId.includes("/") ? repoId.split("/")[1]! : repoId)
+    .toLowerCase()
+    .trim();
+  return modelPart
+    .replace(
+      /(?:[-_.](?:gguf|mlx|awq|gptq|fp8|fp16|bf16|int4|int8|nvfp4|mxfp4|exl2|bnb|4bit|8bit|1bit|q[2-8]_[a-z0-9_]+))+$/gi,
+      ""
+    )
+    .replace(/[-_]+$/, "");
+}
+
+function buildComparativeWhySelected(
+  item: AdvisorRecommendation & { readonly paramBillions: number },
+  winner: AdvisorRecommendation & { readonly paramBillions: number },
+  effectiveDeployment: AdvisorDeploymentMode
+): string {
+  if (effectiveDeployment === "hosted-api") {
+    if (item.paramBillions > winner.paramBillions * 1.15) {
+      return `Larger ${item.parameterDisplay} hosted alternative to ${winner.modelName} for heavier reasoning — ${item.licenseDisplayName} license.`;
+    }
+    if (item.paramBillions < winner.paramBillions * 0.85) {
+      return `Lighter, lower-cost ${item.parameterDisplay} hosted alternative to ${winner.modelName} — ${item.licenseDisplayName} license.`;
+    }
+    if (item.origin.code !== winner.origin.code && item.origin.code !== "UNKNOWN") {
+      return `${item.origin.label} (${item.author}) hosted alternative to ${winner.modelName} with ${item.licenseDisplayName} license.`;
+    }
+    return `Alternative ${item.parameterDisplay} hosted option from ${item.author} (${item.licenseDisplayName} license).`;
+  }
+
+  const reqGb = item.requiredMemoryGb;
+  const winReqGb = winner.requiredMemoryGb;
+  const tok = item.estTokPerSec;
+  const winTok = winner.estTokPerSec;
+  const freeGb =
+    reqGb !== null && item.usableMemoryGb !== null
+      ? Math.max(0, Math.round((item.usableMemoryGb - reqGb) * 10) / 10)
+      : null;
+
+  const memDelta =
+    reqGb !== null && winReqGb !== null && Math.abs(reqGb - winReqGb) >= 0.4
+      ? reqGb > winReqGb
+        ? ` (+${(reqGb - winReqGb).toFixed(1)} GB RAM)`
+        : ` (${(winReqGb - reqGb).toFixed(1)} GB less RAM)`
+      : "";
+
+  const speedCompare =
+    tok !== null && winTok !== null && Math.abs(tok - winTok) >= 2
+      ? `~${tok} vs. ${winTok} tok/s`
+      : tok !== null
+        ? `~${tok} tok/s`
+        : "";
+
+  // 1. Larger capacity alternative (e.g. 7B vs 4B, or 14B vs 8B)
+  if (item.paramBillions > winner.paramBillions * 1.15) {
+    const trade =
+      tok !== null && winTok !== null && tok < winTok - 2
+        ? `, trading speed (${speedCompare})${memDelta}`
+        : memDelta;
+    return `Larger ${item.parameterDisplay} alternative to ${winner.modelName} for deeper reasoning${trade}.`;
+  }
+
+  // 2. Strictly faster alternative (e.g. MoE like gpt-oss-20b vs dense 14B, or compact model)
+  if (tok !== null && winTok !== null && tok >= winTok + 4) {
+    const caveat = item.concurrencyWarning
+      ? " — tighter memory margin"
+      : memDelta;
+    return `Faster alternative to ${winner.modelName} (${speedCompare})${caveat}.`;
+  }
+
+  // 3. Lighter memory footprint alternative
+  if (reqGb !== null && winReqGb !== null && reqGb <= winReqGb - 0.8) {
+    return `Lighter alternative to ${winner.modelName} (~${reqGb} vs. ${winReqGb} GB${freeGb !== null ? `, leaving ~${freeGb} GB free` : ""}).`;
+  }
+
+  // 4. Different origin / vendor diversity alternative
+  if (item.origin.code !== winner.origin.code && item.origin.code !== "UNKNOWN") {
+    return `${item.origin.label} (${item.author}) alternative to ${winner.modelName} — ~${reqGb} GB${speedCompare ? `, ${speedCompare}` : ""}, ${item.licenseDisplayName}.`;
+  }
+
+  // 5. Fallback specific delta
+  return `Alternative ${item.parameterDisplay} option from ${item.author} (~${reqGb} GB${speedCompare ? `, ${speedCompare}` : ""}) via ${item.compatibleBackends.join(", ")}.`;
+}
+
+export function parseModelFamilyAndGeneration(
+  repoId: string
+): ModelFamilyGeneration | null {
+  const modelPart = (repoId.includes("/") ? repoId.split("/")[1]! : repoId).toLowerCase();
+
+  const qwenCoder = /^qwen(\d+(?:\.\d+)?)-coder-(\d+(?:\.\d+)?b)/i.exec(modelPart);
+  if (qwenCoder) {
+    return {
+      family: "qwen-coder",
+      generation: Number.parseFloat(qwenCoder[1]!),
+      sizeBracket: qwenCoder[2]!.toLowerCase(),
+    };
+  }
+
+  const qwen = /^qwen(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?b)/i.exec(modelPart);
+  if (qwen) {
+    return {
+      family: "qwen",
+      generation: Number.parseFloat(qwen[1]!),
+      sizeBracket: qwen[2]!.toLowerCase(),
+    };
+  }
+
+  const llama = /^llama-(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?b)/i.exec(modelPart);
+  if (llama) {
+    return {
+      family: "llama",
+      generation: Number.parseFloat(llama[1]!),
+      sizeBracket: llama[2]!.toLowerCase(),
+    };
+  }
+
+  const gemma = /^gemma-(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?b)/i.exec(modelPart);
+  if (gemma) {
+    return {
+      family: "gemma",
+      generation: Number.parseFloat(gemma[1]!),
+      sizeBracket: gemma[2]!.toLowerCase(),
+    };
+  }
+
+  const granite = /^granite-(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?b|tiny|small|micro)/i.exec(modelPart);
+  if (granite) {
+    return {
+      family: "granite",
+      generation: Number.parseFloat(granite[1]!),
+      sizeBracket: granite[2]!.toLowerCase(),
+    };
+  }
+
+  return null;
 }
 
 function getModelAgeYears(createdAt: string | null | undefined): number | null {
@@ -572,12 +972,18 @@ function computeOptimizationScore(input: OptimizationScoreInput): number {
     licenseStatus,
     effectiveDeployment,
     task,
+    isSuperseded = false,
+    generationNumber = null,
   } = input;
 
   const isLlmTask = task === "chat" || task === "coding";
   const ratio =
     requiredMemoryGb !== null && usableMemoryGb !== null && usableMemoryGb > 0
       ? requiredMemoryGb / usableMemoryGb
+      : null;
+  const freeGb =
+    requiredMemoryGb !== null && usableMemoryGb !== null
+      ? Math.max(0, usableMemoryGb - requiredMemoryGb)
       : null;
   const ageYears = getModelAgeYears(createdAt);
   const formatLower = modelFormat.toLowerCase();
@@ -605,37 +1011,62 @@ function computeOptimizationScore(input: OptimizationScoreInput): number {
   let delta = 0;
 
   if (effectiveMode === "quality") {
-    // 1. Capacity drives reasoning/coding quality for LLMs
-    delta += isLlmTask ? Math.min(44, capacityLog * 7.5) : Math.min(24, capacityLog * 4.5);
+    // Weighted composite of (qualityScore, usableSpeedScore, memorySafetyScore)
+    let qualityScore = isLlmTask
+      ? Math.min(44, capacityLog * 7.5)
+      : Math.min(24, capacityLog * 4.5);
 
-    // 2. Actively penalize tiny <3B models when the user has >=12 GB budget or Hosted API
+    // Penalize tiny <3B models when the user has >=12 GB budget or Hosted API
     if (
       isLlmTask &&
       paramBillions !== null &&
       paramBillions < 3.0 &&
       (effectiveDeployment === "hosted-api" || (usableMemoryGb ?? 0) >= 12)
     ) {
-      delta -= 16;
+      qualityScore -= 16;
     }
 
-    // 3. Prefer full/high precision over heavy quantization when both fit
-    if (isFullPrecision) delta += 6;
-    else if (isHighPrecision) delta += 4;
+    // Prefer full/high precision over heavy quantization when both fit
+    if (isFullPrecision) qualityScore += 6;
+    else if (isHighPrecision) qualityScore += 4;
 
-    // 4. Strongly favor recent generations and weed out stale >3-year-old checkpoints
+    // Strongly favor recent generations & newer architecture families; penalize superseded predecessors
     if (ageYears !== null) {
-      if (ageYears <= 1.2) delta += 12;
-      else if (ageYears <= 2.2) delta += 6;
-      else if (ageYears > 3.0) delta -= 12;
+      if (ageYears <= 1.2) qualityScore += 12;
+      else if (ageYears <= 2.2) qualityScore += 6;
+      else if (ageYears > 3.0) qualityScore -= 12;
+    }
+    if (generationNumber !== null && generationNumber >= 3.0) {
+      qualityScore += 8;
+    }
+    if (isSuperseded) {
+      qualityScore -= 24;
     }
 
-    // 5. Reward using available hardware capacity productively (45%–88% utilization)
+    // Usable speed score: rewards fast MoE / efficient architectures without overpowering quality
+    let usableSpeedScore = 0;
+    if (estTokPerSec !== null) {
+      if (estTokPerSec >= 25) usableSpeedScore += 8;
+      else if (estTokPerSec >= 12) usableSpeedScore += 5;
+      else if (estTokPerSec >= 6) usableSpeedScore += 2;
+    }
+
+    // Memory safety score: productive utilization + soft OOM risk penalty on private_cloud when freeGiB < 1.5
+    let memorySafetyScore = 0;
     if (ratio !== null) {
-      if (ratio >= 0.45 && ratio <= 0.88) delta += 12;
-      else if (ratio >= 0.25) delta += 6;
+      if (ratio >= 0.45 && ratio <= 0.85) memorySafetyScore += 12;
+      else if (ratio >= 0.25 && ratio <= 0.9) memorySafetyScore += 6;
+    }
+    if (effectiveDeployment === "private-cloud" && freeGb !== null) {
+      if (freeGb < 1.5) {
+        // Soft OOM risk penalty for production concurrency stability
+        memorySafetyScore -= 18;
+      } else if (freeGb >= 2.5) {
+        memorySafetyScore += 6;
+      }
     }
 
-    return delta;
+    return qualityScore + usableSpeedScore + memorySafetyScore;
   }
 
   if (effectiveMode === "speed") {
@@ -723,7 +1154,7 @@ export function evaluateAdvisorCandidates(
 
   const effectiveDeployment: AdvisorDeploymentMode =
     (parsedNotes.forceOffline || strictPrivacy) &&
-    req.deploymentMode === "hosted-api"
+      req.deploymentMode === "hosted-api"
       ? req.computeMode === "cloud-gpu"
         ? "private-cloud"
         : "local-offline"
@@ -762,23 +1193,21 @@ export function evaluateAdvisorCandidates(
     isChatAndCodingHybrid
       ? "Task: Chat + Coding Hybrid (text-generation)"
       : `Task: ${taskCfg.label} (${taskCfg.pipelineTag})`,
-    `Deployment: ${
-      effectiveDeployment === "local-offline"
-        ? "Local / Offline"
-        : effectiveDeployment === "private-cloud"
-          ? "Private Cloud"
-          : "Hosted API"
+    `Deployment: ${effectiveDeployment === "local-offline"
+      ? "Local / Offline"
+      : effectiveDeployment === "private-cloud"
+        ? "Private Cloud"
+        : "Hosted API"
     }`,
     `Compute: ${computeConstraintLabel}`,
     `Data sensitivity: ${req.dataSensitivity}`,
-    `Optimization: ${
-      req.priority === "speed"
-        ? "Low Latency"
-        : req.priority === "quality"
-          ? "Max Quality"
-          : req.priority === "low-cost"
-            ? "Low Cost"
-            : "Balanced"
+    `Optimization: ${req.priority === "speed"
+      ? "Low Latency"
+      : req.priority === "quality"
+        ? "Max Quality"
+        : req.priority === "low-cost"
+          ? "Low Cost"
+          : "Balanced"
     }`,
     ...(strictPrivacy ? ["Strict Privacy Mode"] : []),
     ...(originFilter === "us-eu"
@@ -808,7 +1237,26 @@ export function evaluateAdvisorCandidates(
   }
 
   const seen = new Set<string>();
-  const scored: Array<AdvisorRecommendation & { readonly rawScore: number }> = [];
+  const scored: Array<
+    AdvisorRecommendation & {
+      readonly rawScore: number;
+      readonly paramBillions: number;
+    }
+  > = [];
+
+  // Pre-scan candidate pool for highest generation per (family, sizeBracket) so newer
+  // generations (e.g. Qwen3-14B) supersede older equivalents (e.g. Qwen2.5-14B-Instruct).
+  const candidateIdsLower = new Set(candidates.map((c) => c.id.toLowerCase()));
+  const maxGenByFamilySize = new Map<string, number>();
+  for (const c of candidates) {
+    const fg = parseModelFamilyAndGeneration(c.id);
+    if (!fg) continue;
+    const key = `${fg.family}:${fg.sizeBracket}`;
+    const prev = maxGenByFamilySize.get(key) ?? 0;
+    if (fg.generation > prev) {
+      maxGenByFamilySize.set(key, fg.generation);
+    }
+  }
 
   for (const meta of candidates) {
     const key = meta.id.toLowerCase();
@@ -969,9 +1417,10 @@ export function evaluateAdvisorCandidates(
     const repoNativeFormat = repoNativeFormatRaw
       .replace(/^Safetensors\s*·\s*/i, "")
       .trim();
-    const isNativeQuantized = /gguf|q4|q8|int4|int8|fp8|awq|gptq|quantized/i.test(
+    const isNativeQuantized = /gguf|q4|q8|int4|int8|fp8|awq|gptq|mxfp4|1\.58-?bit|quantized/i.test(
       repoNativeFormat
     );
+    const hasMlxFormat = /mlx/i.test(repoNativeFormatRaw);
     const paramsB = report.hardware.parameterBillions;
 
     // GATE 4 — Real Memory Fit & Single Source of Truth `evaluatedFormat`
@@ -986,6 +1435,8 @@ export function evaluateAdvisorCandidates(
     let estTokPerSec: number | null = null;
     let evaluatedFormat: EvaluatedFormat = {
       precisionLabel: repoNativeFormat,
+      weightFormat: repoNativeFormat,
+      nativeQuant: isNativeQuantized ? repoNativeFormat : null,
       repoNativeFormat,
       requiresQuantization: false,
       memoryGb: 0,
@@ -1014,102 +1465,75 @@ export function evaluateAdvisorCandidates(
       const chosenTitleLower = (hwEval.chosenFormatTitle ?? "").toLowerCase();
       const overheadEst = report.hardware.memory
         ? Math.min(
-            requiredMemoryGb * 0.45,
-            Math.round(
-              (report.hardware.memory.kvCache4kGb +
-                report.hardware.memory.runtimeOverheadGb) *
-                10
-            ) / 10
-          )
+          requiredMemoryGb * 0.45,
+          Math.round(
+            (report.hardware.memory.kvCache4kGb +
+              report.hardware.memory.runtimeOverheadGb) *
+            10
+          ) / 10
+        )
         : Math.round(requiredMemoryGb * 0.14 * 10) / 10;
       const derivedWeights = Math.max(
         0.1,
         Math.round((requiredMemoryGb - Math.max(0.1, overheadEst)) * 10) / 10
       );
 
-      let precisionLabel: string;
-      let requiresQuantization = false;
-      let weightsGb = derivedWeights;
+      const resolvedFormat = resolveStandardizedWeightFormat({
+        repoNativeFormat,
+        nativePrecision: report.hardware.nativePrecision,
+        chosenTitleLower,
+        derivedWeightsGb: derivedWeights,
+        paramsB,
+        computeMode: req.computeMode,
+        isNativeQuantized,
+        hasMlx: hasMlxFormat,
+      });
 
-      if (
-        chosenTitleLower.includes("4-bit") ||
-        chosenTitleLower.includes("q4") ||
-        chosenTitleLower.includes("gguf")
-      ) {
-        requiresQuantization = !isNativeQuantized;
-        precisionLabel = requiresQuantization
-          ? "Q4 (Quantized)"
-          : "GGUF (Q4 Quantized)";
-        weightsGb = Math.min(
-          derivedWeights,
-          Math.max(0.1, Math.round(paramsB * 0.5625 * 10) / 10)
-        );
-      } else if (
-        chosenTitleLower.includes("8-bit") ||
-        chosenTitleLower.includes("q8") ||
-        chosenTitleLower.includes("fp8")
-      ) {
-        requiresQuantization = !isNativeQuantized;
-        precisionLabel = requiresQuantization
-          ? "Q8 (Quantized)"
-          : "FP8 / INT8 (8-bit)";
-        weightsGb = Math.min(
-          derivedWeights,
-          Math.max(0.1, Math.round(paramsB * 1.0625 * 10) / 10)
-        );
-      } else if (
-        (chosenTitleLower.includes("16-bit") ||
-          chosenTitleLower.includes("fp16") ||
-          chosenTitleLower.includes("bf16")) &&
-        derivedWeights >= paramsB * 1.8
-      ) {
-        requiresQuantization = false;
-        precisionLabel = repoNativeFormat.includes("FP16")
-          ? "FP16 (16-bit)"
-          : "BF16 (16-bit)";
-        weightsGb = Math.max(
-          derivedWeights,
-          Math.round(paramsB * 2.0 * 10) / 10
-        );
-      } else if (derivedWeights < paramsB * 1.8) {
-        // Guardrail invariant: NEVER label as BF16/FP16 when weights are smaller than 16-bit!
-        requiresQuantization = !isNativeQuantized;
-        precisionLabel =
-          derivedWeights <= paramsB * 0.85
-            ? requiresQuantization
-              ? "Q4 (Quantized)"
-              : "Q4 / INT4"
-            : requiresQuantization
-              ? "Q8 (Quantized)"
-              : "Q8 / FP8 (8-bit)";
-        weightsGb = derivedWeights;
-      } else {
-        precisionLabel = repoNativeFormat;
-        weightsGb = derivedWeights;
-      }
-
-      weightsMemoryGb = Math.round(weightsGb * 10) / 10;
+      weightsMemoryGb = Math.round(resolvedFormat.weightsGb * 10) / 10;
       kvAndOverheadGb = Math.max(
         0.1,
         Math.round(Math.max(0.1, requiredMemoryGb - weightsMemoryGb) * 10) / 10
       );
 
       evaluatedFormat = {
-        precisionLabel,
+        precisionLabel: resolvedFormat.precisionLabel,
+        weightFormat: resolvedFormat.weightFormat,
+        nativeQuant: resolvedFormat.nativeQuant,
         repoNativeFormat,
-        requiresQuantization,
+        requiresQuantization: resolvedFormat.requiresQuantization,
         memoryGb: requiredMemoryGb,
         weightsGb: weightsMemoryGb,
       };
 
-      hardwareSummary = `Needs ~${evaluatedFormat.memoryGb} GB (${evaluatedFormat.precisionLabel}) of your ${usableMemoryGb} GB usable ${hwEval.memoryKindLabel.toLowerCase()}${
-        estTokPerSec ? ` (est. ${estTokPerSec} tok/s)` : ""
-      }`;
+      hardwareSummary = `Needs ~${evaluatedFormat.memoryGb} GB (${evaluatedFormat.precisionLabel}) of your ${usableMemoryGb} GB usable ${hwEval.memoryKindLabel.toLowerCase()}${estTokPerSec ? ` (est. ${estTokPerSec} tok/s)` : ""
+        }`;
     }
 
     const format = evaluatedFormat.requiresQuantization
       ? `${evaluatedFormat.precisionLabel} (from ${evaluatedFormat.repoNativeFormat})`
       : evaluatedFormat.precisionLabel;
+
+    // Generational superseding check (family + parameter bracket + curated catalog)
+    const familyGen = parseModelFamilyAndGeneration(meta.id);
+    const catalogSuccessor = CATALOG_SUPERSEDED_BY.get(meta.id.toLowerCase());
+    const hasNewerPoolGen =
+      familyGen !== null &&
+      (maxGenByFamilySize.get(`${familyGen.family}:${familyGen.sizeBracket}`) ?? 0) >
+      familyGen.generation;
+    const isSuperseded =
+      hasNewerPoolGen ||
+      (catalogSuccessor !== undefined && candidateIdsLower.has(catalogSuccessor));
+
+    const freeGbForWarning =
+      requiredMemoryGb !== null && usableMemoryGb !== null
+        ? Math.max(0, usableMemoryGb - requiredMemoryGb)
+        : null;
+    const concurrencyWarning: string | null =
+      effectiveDeployment === "private-cloud" &&
+        freeGbForWarning !== null &&
+        freeGbForWarning < 1.5
+        ? `Tight memory margin (${freeGbForWarning.toFixed(1)} GiB free) — single-request only; OOM risk under concurrent API traffic.`
+        : null;
 
     // --- Deterministic Ranking Score ---
     let score = 0;
@@ -1133,6 +1557,8 @@ export function evaluateAdvisorCandidates(
       licenseStatus: report.license.status,
       effectiveDeployment,
       task: req.task,
+      isSuperseded,
+      generationNumber: familyGen?.generation ?? null,
     });
 
     if (evalLevel === "instant") score += 10;
@@ -1196,24 +1622,52 @@ export function evaluateAdvisorCandidates(
       );
     }
 
-    const whySelected =
-      effectiveDeployment === "hosted-api"
-        ? `Selected as a proven ${report.hardware.parameterDisplay} ${taskCfg.label.toLowerCase()} from ${report.author} with active serverless API availability and ${report.license.badgeText.toLowerCase()} terms.`
-        : isMultiGpuDatacenter
-          ? `Selected for ${req.priority === "speed" ? "low-latency throughput" : req.priority === "quality" ? "maximum capability within budget" : "balanced capability"} across your multi-GPU pool: fits in ~${requiredMemoryGb} GB (${usableMemoryGb} GB usable VRAM) with multi-GPU tensor parallelism via ${backends.join(", ")}.`
-          : `Selected for ${req.priority === "speed" ? "low-latency throughput" : req.priority === "quality" ? "maximum capability within budget" : "balanced capability and memory headroom"}: fits in ~${requiredMemoryGb} GB (${usableMemoryGb} GB budget) with verified ${backends.join(", ")} support.`;
+    const backendList = backends.join(", ");
+    const multiGpuSuffix = isMultiGpuDatacenter ? " (multi-GPU tensor parallelism)" : "";
+    let whySelected: string;
+    if (effectiveDeployment === "hosted-api") {
+      switch (req.priority) {
+        case "quality":
+          whySelected = `Strongest ${report.hardware.parameterDisplay} ${taskCfg.label.toLowerCase()} model available via hosted API — ${report.license.displayName} license.`;
+          break;
+        case "speed":
+          whySelected = `Fast, low-latency ${report.hardware.parameterDisplay} ${taskCfg.label.toLowerCase()} model on hosted API — ${report.license.displayName} license.`;
+          break;
+        case "low-cost":
+          whySelected = `Cost-efficient ${report.hardware.parameterDisplay} ${taskCfg.label.toLowerCase()} model on hosted API — ${report.license.displayName} license.`;
+          break;
+        default:
+          whySelected = `Reliable ${report.hardware.parameterDisplay} ${taskCfg.label.toLowerCase()} model on hosted API — ${report.license.displayName} license.`;
+          break;
+      }
+    } else {
+      switch (req.priority) {
+        case "quality":
+          whySelected = `Best answer quality that fits your ${usableMemoryGb} GB memory budget (~${requiredMemoryGb} GB used) — runs via ${backendList}${multiGpuSuffix}.`;
+          break;
+        case "speed":
+          whySelected = `Fastest replies on your hardware (${estTokPerSec ? `~${estTokPerSec} tok/s, ` : ""}~${requiredMemoryGb} GB used) — runs via ${backendList}${multiGpuSuffix}.`;
+          break;
+        case "low-cost":
+          whySelected = `Lightweight, low-cost pick (~${requiredMemoryGb} GB used, ${report.license.displayName}) — runs via ${backendList}${multiGpuSuffix}.`;
+          break;
+        default:
+          whySelected = `Strong balance of quality, speed, and free memory (~${requiredMemoryGb} GB of ${usableMemoryGb} GB budget) — runs via ${backendList}${multiGpuSuffix}.`;
+          break;
+      }
+    }
 
     const taskSuitability: readonly AdvisorTaskSuitability[] | undefined =
       isChatAndCodingHybrid
         ? isDedicatedCoder
           ? [
-              { task: "Coding & Debug", fit: "ideal" },
-              { task: "Chat & Assistant", fit: "capable" },
-            ]
+            { task: "Coding & Debug", fit: "ideal" },
+            { task: "Chat & Assistant", fit: "capable" },
+          ]
           : [
-              { task: "Chat & Assistant", fit: "ideal" },
-              { task: "Coding & Debug", fit: "capable" },
-            ]
+            { task: "Chat & Assistant", fit: "ideal" },
+            { task: "Coding & Debug", fit: "capable" },
+          ]
         : undefined;
 
     if (isChatAndCodingHybrid && isDedicatedCoder) {
@@ -1283,9 +1737,9 @@ export function evaluateAdvisorCandidates(
         effectiveDeployment === "hosted-api"
           ? null
           : Math.max(
-              0.2,
-              Math.round(evaluatedFormat.weightsGb * 1.0737 * 10) / 10
-            ),
+            0.2,
+            Math.round(evaluatedFormat.weightsGb * 1.0737 * 10) / 10
+          ),
       evaluatedFormat,
       estTokPerSec,
       safeContextTokens,
@@ -1307,26 +1761,49 @@ export function evaluateAdvisorCandidates(
       tradeoffs,
       privacy,
       limitations,
+      concurrencyWarning,
       downloads30d: downloads,
       likes,
       score: Math.round(score * 10) / 10,
       rawScore: score,
+      paramBillions: paramsB,
     });
   }
 
   scored.sort((a, b) => b.rawScore - a.rawScore);
 
-  const picked: AdvisorRecommendation[] = [];
+  const pickedWithMeta: Array<
+    AdvisorRecommendation & {
+      readonly rawScore: number;
+      readonly paramBillions: number;
+    }
+  > = [];
   const authorCounts = new Map<string, number>();
+  const seenCanonicalModels = new Set<string>();
 
   for (const item of scored) {
+    // Deduplicate sibling packaging variants (e.g. Qwen3-4B vs Qwen3-4B-GGUF)
+    const canonicalKey = getCanonicalModelKey(item.repoId);
+    if (seenCanonicalModels.has(canonicalKey)) continue;
+
     const count = authorCounts.get(item.author.toLowerCase()) ?? 0;
     if (count >= 2 && scored.length > 3) continue;
+
+    seenCanonicalModels.add(canonicalKey);
     authorCounts.set(item.author.toLowerCase(), count + 1);
-    const { rawScore: _unused, ...clean } = item;
-    picked.push(clean);
-    if (picked.length >= 3) break;
+    pickedWithMeta.push(item);
+    if (pickedWithMeta.length >= 3) break;
   }
+
+  const winner = pickedWithMeta[0];
+  const picked: AdvisorRecommendation[] = pickedWithMeta.map((item, idx) => {
+    const { rawScore: _raw, paramBillions: _pb, ...clean } = item;
+    if (idx === 0 || !winner) return clean;
+    return {
+      ...clean,
+      whySelected: buildComparativeWhySelected(item, winner, effectiveDeployment),
+    };
+  });
 
   return {
     recommendations: picked,
@@ -1427,16 +1904,16 @@ export async function runModelAdvisor(
               }),
               extraSearch
                 ? fetchHfModelList({
-                    sort: "downloads",
-                    pipelineTag: taskCfg.pipelineTag,
-                    search: extraSearch,
-                    limit: 25,
-                  })
+                  sort: "downloads",
+                  pipelineTag: taskCfg.pipelineTag,
+                  search: extraSearch,
+                  limit: 25,
+                })
                 : fetchHfModelList({
-                    sort: "downloads",
-                    pipelineTag: taskCfg.pipelineTag,
-                    limit: 20,
-                  }),
+                  sort: "downloads",
+                  pipelineTag: taskCfg.pipelineTag,
+                  limit: 20,
+                }),
             ]);
           const curatedHydrated = curatedSettled.filter(
             (m): m is HfModelApiResponse => m !== null

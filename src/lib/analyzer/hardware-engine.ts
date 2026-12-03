@@ -140,6 +140,16 @@ function detectNativePrecision(
   metadata: HfModelApiResponse,
   config: HfConfigJson | null
 ): string | null {
+  const quantMethod = config?.quantization_config?.quant_method?.toLowerCase() ?? "";
+  if (quantMethod === "mxfp4" || /mxfp4|gpt-oss-(?:20|120)b/i.test(repoId)) {
+    return "Native MXFP4";
+  }
+  if (
+    quantMethod === "bitnet" ||
+    /bitnet|b1\.58|1\.58-?bit/i.test(repoId)
+  ) {
+    return "Native 1.58-bit";
+  }
   if (config?.quantization_config?.quant_method) {
     const method = config.quantization_config.quant_method.toUpperCase();
     const bits = config.quantization_config.bits;
@@ -280,6 +290,18 @@ function estimateParamsFromSiblings(metadata: HfModelApiResponse): number | null
   return Math.round(weightBytes / 2);
 }
 
+const KNOWN_MOE_ACTIVE_BILLIONS: ReadonlyArray<{
+  readonly pattern: RegExp;
+  readonly activeBillions: number;
+}> = [
+  { pattern: /(?:^|\/)gpt-oss-20b(?:$|[-_])/i, activeBillions: 3.6 },
+  { pattern: /(?:^|\/)gpt-oss-120b(?:$|[-_])/i, activeBillions: 5.1 },
+  { pattern: /deepseek-(?:coder-)?v2-lite/i, activeBillions: 2.4 },
+  { pattern: /mixtral-8x7b/i, activeBillions: 12.9 },
+  { pattern: /mixtral-8x22b/i, activeBillions: 39.0 },
+  { pattern: /deepseek-(?:v3|r1)(?:$|[-_])/i, activeBillions: 37.0 },
+];
+
 function detectActiveParameterBillions(
   repoId: string,
   config: HfConfigJson | null,
@@ -300,8 +322,10 @@ function detectActiveParameterBillions(
   }
 
   const totalExperts =
+    config?.n_routed_experts ??
     config?.num_local_experts ??
     config?.num_experts ??
+    config?.text_config?.n_routed_experts ??
     config?.text_config?.num_local_experts ??
     config?.text_config?.num_experts;
   const activeExperts =
@@ -319,6 +343,15 @@ function detectActiveParameterBillions(
       activeBillions: roundToTwo(totalBillions * activeRatio),
       isMoE: true,
     };
+  }
+
+  for (const known of KNOWN_MOE_ACTIVE_BILLIONS) {
+    if (known.pattern.test(repoId) && known.activeBillions < totalBillions) {
+      return {
+        activeBillions: roundToTwo(known.activeBillions),
+        isMoE: true,
+      };
+    }
   }
 
   return { activeBillions: totalBillions, isMoE: false };
@@ -423,12 +456,30 @@ function buildRelevantPrecisionOptions(
     ];
   }
 
-  // Pre-quantized 4-bit LLM repos (AWQ / GPTQ): only show 4-bit since weights are already 4-bit!
-  if (nativePrecision && /(awq|gptq|4-bit)/i.test(nativePrecision)) {
+  // Native 1.58-bit ternary LLMs (BitNet b1.58): ~0.22 B/param packed weights
+  if (nativePrecision && /1\.58-bit/i.test(nativePrecision)) {
+    const bitnetWeights = roundToTwo(paramsInBillions * 0.22);
+    const bitnetTotal = roundToTwo(bitnetWeights + overhead);
     return [
       {
         id: "int4",
-        label: `Pre-quantized ${nativePrecision}`,
+        label: "Native 1.58-bit",
+        sublabel: "Published natively as ternary {-1, 0, +1} weights (bitnet.cpp)",
+        totalGb: bitnetTotal,
+        weightsGb: bitnetWeights,
+        recommended: true,
+      },
+    ];
+  }
+
+  // Native MXFP4 / Pre-quantized 4-bit LLM repos (MXFP4 / AWQ / GPTQ): only show native 4-bit!
+  if (nativePrecision && /(mxfp4|awq|gptq|4-bit)/i.test(nativePrecision)) {
+    return [
+      {
+        id: "int4",
+        label: /mxfp4/i.test(nativePrecision)
+          ? "Native MXFP4"
+          : `Pre-quantized ${nativePrecision}`,
         sublabel: "Published directly as 4-bit weights + 4K KV cache",
         totalGb: int4Total,
         weightsGb: int4Weights,

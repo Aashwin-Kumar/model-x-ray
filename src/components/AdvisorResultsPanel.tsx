@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import Link from "next/link";
 import {
   AlertTriangle,
@@ -19,9 +19,13 @@ import {
 } from "lucide-react";
 import type {
   AdvisorComputeMode,
+  AdvisorDataSensitivity,
+  AdvisorDeploymentMode,
   AdvisorOriginFilter,
+  AdvisorPriority,
   AdvisorRecommendation,
   AdvisorResponse,
+  AdvisorTaskId,
 } from "@/lib/advisor/advisor-engine";
 import {
   buildItApprovalHtml,
@@ -59,18 +63,33 @@ function shortLicense(name: string): string {
   return name.replace(/\s+License\s*/i, " ").replace(/\s+/g, " ").trim();
 }
 
+export interface AdvisorExplainContext {
+  readonly task: AdvisorTaskId;
+  readonly deploymentMode: AdvisorDeploymentMode;
+  readonly computeMode: AdvisorComputeMode;
+  readonly ramGb: number;
+  readonly vramGb?: number | null;
+  readonly dataSensitivity: AdvisorDataSensitivity;
+  readonly priority: AdvisorPriority;
+  readonly useCase?: string;
+}
+
 interface AdvisorResultsPanelProps {
   readonly result: AdvisorResponse;
   readonly computeMode: AdvisorComputeMode;
   readonly originFilter?: AdvisorOriginFilter;
   readonly onSwapToUsEu?: () => void;
+  readonly advisorContext?: AdvisorExplainContext;
 }
+
+const EXPLAIN_SESSION_PREFIX = "mxr_advisor_explain_v1:";
 
 export function AdvisorResultsPanel({
   result,
   computeMode,
   originFilter = "any",
   onSwapToUsEu,
+  advisorContext,
 }: AdvisorResultsPanelProps) {
   const recommendations = result.recommendations;
   const [selectedRepoId, setSelectedRepoId] = useState<string>(
@@ -82,6 +101,89 @@ export function AdvisorResultsPanel({
     null
   );
   const [copiedAction, setCopiedAction] = useState<"cmd" | "it" | null>(null);
+  const [aiExplanations, setAiExplanations] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    if (!advisorContext || recommendations.length === 0) return;
+
+    const payload = {
+      ...advisorContext,
+      candidates: recommendations.slice(0, 3).map((rec, idx) => ({
+        rank: idx + 1,
+        repoId: rec.repoId,
+        modelName: rec.modelName,
+        author: rec.author,
+        parameterDisplay: rec.parameterDisplay,
+        requiredMemoryGb: rec.requiredMemoryGb,
+        usableMemoryGb: rec.usableMemoryGb,
+        estTokPerSec: rec.estTokPerSec,
+        precisionLabel: rec.evaluatedFormat.precisionLabel,
+        licenseDisplayName: rec.licenseDisplayName,
+        originLabel: rec.origin.label,
+        compatibleBackends: [...rec.compatibleBackends],
+        concurrencyWarning: rec.concurrencyWarning ?? null,
+      })),
+    };
+
+    const storageKey = `${EXPLAIN_SESSION_PREFIX}${JSON.stringify([
+      payload.task,
+      payload.deploymentMode,
+      payload.computeMode,
+      payload.ramGb,
+      payload.vramGb ?? null,
+      payload.priority,
+      payload.useCase ?? "",
+      payload.candidates.map((c) => c.repoId),
+    ])}`;
+
+    try {
+      const cached = window.sessionStorage.getItem(storageKey);
+      if (cached) {
+        const parsed = JSON.parse(cached) as Record<string, string>;
+        if (parsed && Object.keys(parsed).length > 0) {
+          setAiExplanations(parsed);
+          return;
+        }
+      }
+    } catch {
+      // Ignore sessionStorage access issues
+    }
+
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        const res = await fetch("/api/advisor/explain", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify(payload),
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          explanations?: Record<string, string>;
+        };
+        if (
+          data.explanations &&
+          Object.keys(data.explanations).length > 0 &&
+          !controller.signal.aborted
+        ) {
+          setAiExplanations(data.explanations);
+          try {
+            window.sessionStorage.setItem(
+              storageKey,
+              JSON.stringify(data.explanations)
+            );
+          } catch {
+            // Ignore storage quota errors
+          }
+        }
+      } catch {
+        // Keep deterministic comparative fallback silently
+      }
+    })();
+
+    return () => controller.abort();
+  }, [advisorContext, recommendations]);
 
   const activePick: AdvisorRecommendation | null =
     recommendations.find((r) => r.repoId === selectedRepoId) ??
@@ -336,7 +438,13 @@ export function AdvisorResultsPanel({
                             compact
                           />
                           <div className="flex items-baseline justify-between gap-2 text-[11px]">
-                            <span className="truncate text-[var(--text-secondary)]">
+                            <span
+                              className={`truncate ${
+                                rec.concurrencyWarning
+                                  ? "text-[#f5b72a]"
+                                  : "text-[var(--text-secondary)]"
+                              }`}
+                            >
                               {rec.plainEnglish.headroomLabel ?? "Fits hardware"}
                             </span>
                             <span className="font-tech shrink-0 tabular-nums text-[var(--text-muted)]">
@@ -396,9 +504,12 @@ export function AdvisorResultsPanel({
                     Inspecting {getRankTag(activeIndex)}
                   </span>
                   {activePick.zeroInternetReady && (
-                    <span className="inline-flex items-center gap-1 rounded-xs bg-[var(--accent-soft)] px-1.5 py-0.5 font-medium text-[var(--accent-text)]">
+                    <span
+                      title="Works completely offline after download — no internet connection required"
+                      className="inline-flex items-center gap-1 rounded-xs bg-[var(--accent-soft)] px-1.5 py-0.5 font-medium text-[var(--accent-text)]"
+                    >
                       <ShieldCheck className="h-3 w-3" aria-hidden="true" />
-                      Zero-Internet Ready
+                      Runs Offline
                     </span>
                   )}
                   <span className="rounded-xs bg-[var(--bg-surface)] px-1.5 py-0.5 text-[var(--text-secondary)]">
@@ -408,8 +519,14 @@ export function AdvisorResultsPanel({
                 <h2 className="break-words [overflow-wrap:anywhere] text-xl font-semibold tracking-tight text-[var(--text-primary)] sm:text-2xl">
                   {activePick.modelName}
                 </h2>
+                {activePick.concurrencyWarning && (
+                  <p className="flex items-start gap-2 rounded-xs border border-[#f5b72a]/35 bg-[#f5b72a]/10 px-3 py-1.5 text-xs text-[#f5b72a]">
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>{activePick.concurrencyWarning}</span>
+                  </p>
+                )}
                 <p className="max-w-3xl text-sm leading-relaxed text-[var(--text-secondary)]">
-                  {activePick.whySelected}
+                  {aiExplanations[activePick.repoId] ?? activePick.whySelected}
                 </p>
                 {activePick.taskSuitability &&
                   activePick.taskSuitability.length > 0 && (
@@ -634,7 +751,7 @@ export function AdvisorResultsPanel({
                     </div>
                     <div className="bg-[var(--bg-card)] px-4 py-3">
                       <dt className="font-tech text-[9px] uppercase tracking-wider text-[var(--text-muted)]">
-                        Multitasking Headroom
+                        Memory Headroom
                       </dt>
                       <dd className="mt-1 text-xs font-semibold text-[var(--text-primary)]">
                         {activePick.plainEnglish.headroomLabel ??
@@ -781,7 +898,7 @@ export function AdvisorResultsPanel({
                 ) : (
                   <span className="inline-flex items-center gap-1.5 rounded-xs bg-[var(--accent-soft)] px-2.5 py-1 text-xs font-medium text-[var(--accent-text)]">
                     <Lock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    Safe — math weights only. Cannot connect to the internet.
+                    Runs locally — static model weights only, no data leaves your device.
                   </span>
                 )}
 
@@ -934,9 +1051,12 @@ export function AdvisorResultsPanel({
                           </span>
                         </div>
                         {rec.zeroInternetReady ? (
-                          <span className="font-tech mt-1.5 inline-flex items-center gap-1 rounded-xs bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent-text)]">
+                          <span
+                            title="Works completely offline after download — no internet connection required"
+                            className="font-tech mt-1.5 inline-flex items-center gap-1 rounded-xs bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent-text)]"
+                          >
                             <ShieldCheck className="h-3 w-3" aria-hidden="true" />
-                            Zero-Internet Ready
+                            Runs Offline
                           </span>
                         ) : (
                           <span className="font-tech mt-1.5 inline-block text-[10px] text-[var(--text-muted)]">

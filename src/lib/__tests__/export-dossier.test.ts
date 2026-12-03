@@ -31,7 +31,9 @@ function makePhi4Rec(overrides: Partial<AdvisorRecommendation> = {}): AdvisorRec
     kvAndOverheadGb: 1.2,
     diskSpaceGb: 9.2,
     evaluatedFormat: {
-      precisionLabel: "Q4 (4-bit)",
+      precisionLabel: "GGUF (Q4_K_M)",
+      weightFormat: "GGUF (Q4_K_M)",
+      nativeQuant: null,
       repoNativeFormat: "Safetensors · BF16 (16-bit)",
       requiresQuantization: true,
       memoryGb: 9.6,
@@ -98,7 +100,9 @@ describe("export-dossier", () => {
     const cmd = buildSafeOfflineCommand(
       makePhi4Rec({
         evaluatedFormat: {
-          precisionLabel: "GGUF Q4_K_M",
+          precisionLabel: "GGUF (Q4_K_M)",
+          weightFormat: "GGUF (Q4_K_M)",
+          nativeQuant: "GGUF",
           repoNativeFormat: "GGUF",
           requiresQuantization: false,
           memoryGb: 9.6,

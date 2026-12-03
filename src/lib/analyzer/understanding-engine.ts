@@ -1,4 +1,14 @@
 import { z } from "zod";
+import {
+  GEMINI_API_BASE_URL,
+  GEMINI_MODELS,
+  GEMINI_MODEL_TIMEOUT_MS,
+  HF_FALLBACK_MODEL,
+  HF_MODEL_TIMEOUT_MS,
+  HF_PRIMARY_MODEL,
+  HF_ROUTER_URL,
+  HF_TOKEN_COOLDOWN_MS,
+} from "./ai-config";
 import type { HfRawBundle } from "./hf-client";
 import { cleanMarkdownInline } from "./readme-parser";
 import { SharedTtlCache } from "./server-cache";
@@ -562,11 +572,9 @@ function extractCodeUsageEvidence(
   return points;
 }
 
-const HF_ROUTER_URL = "https://router.huggingface.co/v1/chat/completions";
-const HF_PRIMARY_EXPLAINER = "google/gemma-4-31B-it:cheapest";
-const HF_FALLBACK_EXPLAINER = "openai/gpt-oss-120b:cheapest";
+const HF_PRIMARY_EXPLAINER = HF_PRIMARY_MODEL;
+const HF_FALLBACK_EXPLAINER = HF_FALLBACK_MODEL;
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
-const HF_TOKEN_COOLDOWN_MS = 30 * 60 * 1000;
 
 const understandingCache = new SharedTtlCache<ModelUnderstanding | null>(
   "model-understanding",
@@ -741,7 +749,7 @@ async function callHfRouterModel(
   userPrompt: string
 ): Promise<{ status: number; content: string | null }> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 5_000);
+  const timer = setTimeout(() => controller.abort(), HF_MODEL_TIMEOUT_MS);
 
   try {
     const body: Record<string, unknown> = {
@@ -884,17 +892,12 @@ For "unverifiedOrMissing", never mention filenames like "config.json" or "README
     }
     if (!rawJsonText && geminiKey) {
       generatedBy = "llm-grounded";
-      for (const geminiModel of [
-        "gemini-3.5-flash-lite",
-        "gemini-3.1-flash-lite",
-        "gemini-3.6-flash",
-      ]) {
+      for (const geminiModel of GEMINI_MODELS) {
         const controller = new AbortController();
-        const timeoutMs = geminiModel === "gemini-3.6-flash" ? 18_000 : 9_000;
-        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        const timer = setTimeout(() => controller.abort(), GEMINI_MODEL_TIMEOUT_MS);
         try {
           const res = await fetch(
-            `https://generativelanguage.googleapis.com/v1beta/models/${geminiModel}:generateContent?key=${encodeURIComponent(geminiKey)}`,
+            `${GEMINI_API_BASE_URL}/models/${geminiModel}:generateContent?key=${encodeURIComponent(geminiKey)}`,
             {
               method: "POST",
               headers: { "Content-Type": "application/json" },

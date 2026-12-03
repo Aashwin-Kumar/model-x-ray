@@ -4,11 +4,13 @@ import { useMemo, useRef, useState, type FormEvent, type ReactNode } from "react
 import {
   AlertTriangle,
   ArrowRight,
+  ChevronDown,
   Globe,
   Info,
   RotateCcw,
   ScanLine,
   ShieldCheck,
+  SlidersHorizontal,
   X,
   XCircle,
 } from "lucide-react";
@@ -199,6 +201,7 @@ export function AdvisorClient() {
   const [strictPrivacy, setStrictPrivacy] = useState<boolean>(false);
   const [originFilter, setOriginFilter] = useState<AdvisorOriginFilter>("any");
   const [excludedRegions, setExcludedRegions] = useState<string[]>([]);
+  const [showAdvancedOptions, setShowAdvancedOptions] = useState(false);
 
   const [isLoading, setIsLoading] = useState(false);
   const [isScanningGpu, setIsScanningGpu] = useState(false);
@@ -209,6 +212,16 @@ export function AdvisorClient() {
   const [gpuHintNote, setGpuHintNote] = useState<string | null>(null);
   const [adjustmentNote, setAdjustmentNote] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const resultsAnchorRef = useRef<HTMLDivElement | null>(null);
+
+  const scrollToResults = () => {
+    window.requestAnimationFrame(() => {
+      resultsAnchorRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "start",
+      });
+    });
+  };
 
   const isHostedApi = deploymentMode === "hosted-api";
   const needsVram =
@@ -426,6 +439,7 @@ export function AdvisorClient() {
     if (cached) {
       setError(null);
       setResult(cached);
+      scrollToResults();
       return;
     }
 
@@ -436,6 +450,7 @@ export function AdvisorClient() {
 
     setIsLoading(true);
     setError(null);
+    scrollToResults();
 
     try {
       const res = await fetch("/api/advisor", {
@@ -458,6 +473,7 @@ export function AdvisorClient() {
 
       writeClientAdvisorCache(cacheKey, data);
       setResult(data);
+      scrollToResults();
     } catch (err: unknown) {
       if (err instanceof DOMException && err.name === "AbortError") {
         return;
@@ -577,14 +593,14 @@ export function AdvisorClient() {
   };
 
   return (
-    <div className="space-y-10">
+    <div className="space-y-8">
       {/* Precision 1px Hairline Specification Sheet Form */}
       <form
         onSubmit={handleSubmit}
         className="overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)]"
       >
         {/* Top Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5 py-3 sm:px-6">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5 sm:px-5">
           <span className="font-tech text-[11px] font-medium uppercase tracking-[0.12em] text-[var(--text-primary)]">
             System &amp; Workload Specification
           </span>
@@ -592,18 +608,18 @@ export function AdvisorClient() {
 
         <div className="divide-y divide-[var(--border-subtle)]">
           {/* Row 1: Task */}
-          <div className="p-5 sm:p-6">
-            <div className="flex flex-col gap-3.5 lg:flex-row lg:items-center lg:justify-between">
-              <div className="lg:w-48 lg:shrink-0">
+          <div className="px-4 py-3.5 sm:px-5 sm:py-4">
+            <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+              <div className="lg:w-44 lg:shrink-0">
                 <p className="font-tech text-[10px] font-medium uppercase tracking-[0.12em] text-[var(--accent-text)]">
                   01 / Workload
                 </p>
-                <p className="mt-1 text-sm font-semibold text-[var(--text-primary)]">
+                <p className="mt-0.5 text-sm font-semibold text-[var(--text-primary)]">
                   Intended AI task
                 </p>
               </div>
 
-              <div className="flex-1 space-y-2.5">
+              <div className="flex-1 space-y-2">
                 <div className="grid grid-cols-2 gap-px overflow-hidden rounded-sm border border-[var(--border-subtle)] bg-[var(--border-subtle)] sm:grid-cols-6 lg:grid-cols-5">
                   {TASKS.map((t, idx) => {
                     const active = task === t.id;
@@ -620,7 +636,7 @@ export function AdvisorClient() {
                         type="button"
                         aria-pressed={active || isSecondary}
                         onClick={() => handleSelectTask(t.id)}
-                        className={`${taskSpan} flex flex-col justify-between px-3.5 py-3 text-left transition-colors focus:z-10 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-[var(--accent)] ${
+                        className={`${taskSpan} flex flex-col justify-between px-3 py-2.5 text-left transition-colors focus:z-10 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-[var(--accent)] ${
                           active
                             ? "bg-[var(--bg-surface)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-border)]"
                             : isSecondary
@@ -677,7 +693,7 @@ export function AdvisorClient() {
 
           {/* Row 2: Compute & Memory */}
           <div className="grid grid-cols-1 divide-y divide-[var(--border-subtle)] lg:grid-cols-12 lg:divide-x lg:divide-y-0">
-            <div className={`p-5 sm:p-6 lg:col-span-7 transition-opacity ${isHostedApi ? "opacity-55" : ""}`}>
+            <div className={`px-4 py-3.5 sm:px-5 sm:py-4 lg:col-span-7 transition-opacity ${isHostedApi ? "opacity-55" : ""}`}>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="font-tech text-[10px] font-medium uppercase tracking-[0.12em] text-[var(--accent-text)]">
                   02 / Hardware Target
@@ -799,7 +815,7 @@ export function AdvisorClient() {
               )}
             </div>
 
-            <div className="space-y-3 p-5 sm:p-6 lg:col-span-5">
+            <div className="space-y-2.5 px-4 py-3.5 sm:px-5 sm:py-4 lg:col-span-5">
               <div className="grid grid-cols-2 gap-3">
                 <div className={needsSystemRam ? "" : "opacity-45"}>
                   <div className="flex items-center justify-between gap-1">
@@ -1023,11 +1039,11 @@ export function AdvisorClient() {
 
           {/* Row 3: Deployment, Sensitivity, Priority */}
           <div className="grid grid-cols-1 divide-y divide-[var(--border-subtle)] md:grid-cols-3 md:divide-x md:divide-y-0">
-            <div className="p-5 sm:p-6">
+            <div className="px-4 py-3.5 sm:px-5 sm:py-4">
               <p className="font-tech text-[10px] font-medium uppercase tracking-[0.12em] text-[var(--accent-text)]">
                 03 / Deployment
               </p>
-              <div className="mt-2.5 flex flex-wrap gap-1.5">
+              <div className="mt-2 flex flex-wrap gap-1.5">
                 {DEPLOYMENT_MODES.filter(
                   (d) => !(strictPrivacy && d.id === "hosted-api")
                 ).map((d) => {
@@ -1051,7 +1067,7 @@ export function AdvisorClient() {
                             : undefined
                       }
                       onClick={() => patchSpec({ deploymentMode: d.id })}
-                      className={`inline-flex items-center gap-1.5 rounded-sm border px-2.5 py-1.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                      className={`inline-flex items-center gap-1.5 rounded-sm border px-2 py-1.5 text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
                         active
                           ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
                           : requiresSwitch
@@ -1067,11 +1083,11 @@ export function AdvisorClient() {
               </div>
             </div>
 
-            <div className="p-5 sm:p-6">
+            <div className="px-4 py-3.5 sm:px-5 sm:py-4">
               <p className="font-tech text-[10px] font-medium uppercase tracking-[0.12em] text-[var(--accent-text)]">
                 04 / Data Sensitivity
               </p>
-              <div className="mt-2.5 flex flex-wrap gap-1.5">
+              <div className="mt-2 flex flex-wrap gap-1.5">
                 {SENSITIVITY_OPTIONS.map((s) => {
                   const active = dataSensitivity === s.id;
                   return (
@@ -1079,7 +1095,7 @@ export function AdvisorClient() {
                       key={s.id}
                       type="button"
                       onClick={() => patchSpec({ dataSensitivity: s.id })}
-                      className={`rounded-sm border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                      className={`rounded-sm border px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
                         active
                           ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
                           : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-hover)] hover:text-[var(--text-primary)]"
@@ -1092,11 +1108,11 @@ export function AdvisorClient() {
               </div>
             </div>
 
-            <div className="p-5 sm:p-6">
+            <div className="px-4 py-3.5 sm:px-5 sm:py-4">
               <p className="font-tech text-[10px] font-medium uppercase tracking-[0.12em] text-[var(--accent-text)]">
                 05 / Optimization
               </p>
-              <div className="mt-2.5 flex flex-wrap gap-1.5">
+              <div className="mt-2 flex flex-wrap gap-1.5">
                 {PRIORITY_OPTIONS.map((p) => {
                   const active = priority === p.id;
                   return (
@@ -1104,7 +1120,7 @@ export function AdvisorClient() {
                       key={p.id}
                       type="button"
                       onClick={() => setPriority(p.id)}
-                      className={`rounded-sm border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                      className={`rounded-sm border px-2 py-1.5 text-[11px] font-medium transition-colors ${
                         active
                           ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
                           : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-hover)] hover:text-[var(--text-primary)]"
@@ -1118,101 +1134,141 @@ export function AdvisorClient() {
             </div>
           </div>
 
-          {/* Row 3.5: Compliance & Origin Controls (Lightweight 2-Col Strip) */}
-          <div className="grid grid-cols-1 divide-y divide-[var(--border-subtle)] md:grid-cols-2 md:divide-x md:divide-y-0">
-            <div className="flex items-center justify-between gap-4 px-5 py-4 sm:px-6">
-              <div className="min-w-0">
-                <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
-                  <ShieldCheck
-                    className={`h-4 w-4 shrink-0 ${
-                      strictPrivacy
-                        ? "text-[var(--accent-text)]"
-                        : "text-[var(--text-muted)]"
-                    }`}
-                    aria-hidden="true"
-                  />
-                  <span>Strict Privacy Mode</span>
-                </p>
-                <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                  Official publishers, safetensors/GGUF, Apache/MIT, no remote code, zero Hosted APIs.
-                </p>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={strictPrivacy}
-                onClick={handleToggleStrictPrivacy}
-                className={`font-tech shrink-0 rounded-sm border px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider transition-colors ${
-                  strictPrivacy
-                    ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
-                    : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-hover)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                {strictPrivacy ? "On" : "Off"}
-              </button>
-            </div>
-
-            <div className="flex flex-col justify-center gap-2 px-5 py-4 sm:px-6">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <label
-                  htmlFor="advisor-origin-filter"
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]"
-                >
-                  <Globe
-                    className="h-4 w-4 shrink-0 text-[var(--text-muted)]"
-                    aria-hidden="true"
-                  />
-                  <span>Model Origin Filter</span>
-                </label>
-                <select
-                  id="advisor-origin-filter"
-                  value={originFilter}
-                  onChange={(e) =>
-                    setOriginFilter(e.target.value as AdvisorOriginFilter)
-                  }
-                  className="font-tech rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] focus:border-[var(--accent-border)] focus:outline-none"
-                >
-                  <option value="any">Any Origin</option>
-                  <option value="us-eu">US &amp; EU Only</option>
-                  <option value="exclude-regions">
-                    Exclude Specific Regions
-                  </option>
-                </select>
-              </div>
-
-              {originFilter === "exclude-regions" && (
-                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                  <span className="font-tech text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
-                    Exclude:
-                  </span>
-                  {EXCLUDABLE_REGIONS.map((reg) => {
-                    const excluded = excludedRegions.includes(reg.code);
-                    return (
-                      <button
-                        key={reg.code}
-                        type="button"
-                        aria-pressed={excluded}
-                        onClick={() => handleToggleExcludedRegion(reg.code)}
-                        className={`font-tech rounded-xs border px-2 py-0.5 text-[10px] font-medium transition-colors ${
-                          excluded
-                            ? "border-[#f5b72a]/50 bg-[#f5b72a]/12 text-[#f5b72a]"
-                            : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+          {/* Progressive Disclosure: Advanced Privacy, Origin & Custom Notes */}
+          {showAdvancedOptions && (
+            <div className="divide-y divide-[var(--border-subtle)] bg-[var(--bg-surface)]/35">
+              <div className="grid grid-cols-1 divide-y divide-[var(--border-subtle)] md:grid-cols-2 md:divide-x md:divide-y-0">
+                <div className="flex items-center justify-between gap-4 px-4 py-3.5 sm:px-5">
+                  <div className="min-w-0">
+                    <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                      <ShieldCheck
+                        className={`h-4 w-4 shrink-0 ${
+                          strictPrivacy
+                            ? "text-[var(--accent-text)]"
+                            : "text-[var(--text-muted)]"
                         }`}
-                      >
-                        {excluded ? `✕ ${reg.label}` : reg.label}
-                      </button>
-                    );
-                  })}
+                        aria-hidden="true"
+                      />
+                      <span>Strict Privacy Mode</span>
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                      Official publishers, safe weight formats, Apache/MIT, no remote code, no Hosted APIs.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={strictPrivacy}
+                    onClick={handleToggleStrictPrivacy}
+                    className={`font-tech shrink-0 rounded-sm border px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider transition-colors ${
+                      strictPrivacy
+                        ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
+                        : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-hover)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    {strictPrivacy ? "On" : "Off"}
+                  </button>
                 </div>
-              )}
+
+                <div className="flex flex-col justify-center gap-2 px-4 py-3.5 sm:px-5">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <label
+                      htmlFor="advisor-origin-filter"
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]"
+                    >
+                      <Globe
+                        className="h-4 w-4 shrink-0 text-[var(--text-muted)]"
+                        aria-hidden="true"
+                      />
+                      <span>Model Origin Filter</span>
+                    </label>
+                    <select
+                      id="advisor-origin-filter"
+                      value={originFilter}
+                      onChange={(e) =>
+                        setOriginFilter(e.target.value as AdvisorOriginFilter)
+                      }
+                      className="font-tech rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] focus:border-[var(--accent-border)] focus:outline-none"
+                    >
+                      <option value="any">Any Origin</option>
+                      <option value="us-eu">US &amp; EU Only</option>
+                      <option value="exclude-regions">
+                        Exclude Specific Regions
+                      </option>
+                    </select>
+                  </div>
+
+                  {originFilter === "exclude-regions" && (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                      <span className="font-tech text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                        Exclude:
+                      </span>
+                      {EXCLUDABLE_REGIONS.map((reg) => {
+                        const excluded = excludedRegions.includes(reg.code);
+                        return (
+                          <button
+                            key={reg.code}
+                            type="button"
+                            aria-pressed={excluded}
+                            onClick={() => handleToggleExcludedRegion(reg.code)}
+                            className={`font-tech rounded-xs border px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                              excluded
+                                ? "border-[#f5b72a]/50 bg-[#f5b72a]/12 text-[#f5b72a]"
+                                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                            }`}
+                          >
+                            {excluded ? `✕ ${reg.label}` : reg.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 px-4 py-3.5 sm:px-5 lg:grid-cols-2">
+                <div>
+                  <label
+                    htmlFor="advisor-usecase"
+                    className="font-tech block text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]"
+                  >
+                    What are you building? (optional)
+                  </label>
+                  <input
+                    id="advisor-usecase"
+                    type="text"
+                    value={useCase}
+                    onChange={(e) => setUseCase(e.target.value)}
+                    placeholder="e.g. Internal codebase Q&A tool"
+                    className="mt-1 w-full rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-border)] focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="advisor-notes"
+                    className="font-tech block text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]"
+                  >
+                    Extra rules (optional)
+                  </label>
+                  <input
+                    id="advisor-notes"
+                    type="text"
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    placeholder="e.g. commercial Apache/MIT license, air-gapped, low latency"
+                    className="mt-1 w-full rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-border)] focus:outline-none"
+                  />
+                </div>
+              </div>
             </div>
-          </div>
+          )}
 
           {/* Spec Adjustment / Validation Feedback Strip */}
           {(adjustmentNote ||
             specValidation.errors.length > 0 ||
             specValidation.warnings.length > 0) && (
-            <div className="space-y-2 bg-[var(--bg-surface)]/80 px-5 py-3.5 sm:px-6">
+            <div className="space-y-1.5 bg-[var(--bg-surface)]/80 px-4 py-3 sm:px-5">
               {adjustmentNote && (
                 <div className="flex items-start justify-between gap-3 text-xs text-[var(--text-secondary)]">
                   <div className="flex items-start gap-2">
@@ -1262,54 +1318,42 @@ export function AdvisorClient() {
             </div>
           )}
 
-          {/* Row 4: Optional Context + Action Bar */}
-          <div className="grid grid-cols-1 gap-4 bg-[var(--bg-surface)]/55 p-5 sm:p-6 lg:grid-cols-12 lg:items-end">
-            <div className="lg:col-span-4">
-              <label
-                htmlFor="advisor-usecase"
-                className="font-tech block text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]"
-              >
-                What are you building? (optional)
-              </label>
-              <input
-                id="advisor-usecase"
-                type="text"
-                value={useCase}
-                onChange={(e) => setUseCase(e.target.value)}
-                placeholder="e.g. Internal codebase Q&A tool"
-                className="mt-1.5 w-full rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-border)] focus:outline-none"
+          {/* Docked Action Footer (Always Above the Fold) */}
+          <div className="flex flex-col gap-3 bg-[var(--bg-surface)]/65 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+            <button
+              type="button"
+              aria-expanded={showAdvancedOptions}
+              onClick={() => setShowAdvancedOptions((prev) => !prev)}
+              className="inline-flex items-center gap-2 self-start rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-hover)] hover:text-[var(--text-primary)] sm:self-auto"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5 shrink-0 text-[var(--accent-text)]" aria-hidden="true" />
+              <span>Privacy, Origin &amp; Notes</span>
+              {(strictPrivacy ||
+                originFilter !== "any" ||
+                useCase.trim().length > 0 ||
+                notes.trim().length > 0) && (
+                <span className="font-tech rounded-xs bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent-text)]">
+                  Active
+                </span>
+              )}
+              <ChevronDown
+                className={`h-3.5 w-3.5 shrink-0 transition-transform ${
+                  showAdvancedOptions ? "rotate-180" : ""
+                }`}
+                aria-hidden="true"
               />
-            </div>
+            </button>
 
-            <div className="lg:col-span-5">
-              <label
-                htmlFor="advisor-notes"
-                className="font-tech block text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]"
-              >
-                Extra rules (optional)
-              </label>
-              <input
-                id="advisor-notes"
-                type="text"
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                placeholder="e.g. commercial Apache/MIT license, air-gapped, low latency"
-                className="mt-1.5 w-full rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-border)] focus:outline-none"
-              />
-            </div>
-
-            <div className="lg:col-span-3">
-              <button
-                type="submit"
-                disabled={isLoading || !canSubmit}
-                className="font-tech inline-flex w-full items-center justify-center gap-2 rounded-sm bg-[var(--accent)] px-5 py-2.5 text-xs font-semibold uppercase tracking-[0.08em] text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-45"
-              >
-                <span>{isLoading ? "Matching Models..." : "Run Match"}</span>
-                {!isLoading && (
-                  <ArrowRight className="h-3.5 w-3.5 shrink-0 stroke-[2.25]" aria-hidden="true" />
-                )}
-              </button>
-            </div>
+            <button
+              type="submit"
+              disabled={isLoading || !canSubmit}
+              className="font-tech inline-flex w-full items-center justify-center gap-2 rounded-sm bg-[var(--accent)] px-6 py-2.5 text-xs font-semibold uppercase tracking-[0.08em] text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-45 sm:w-auto sm:min-w-[180px]"
+            >
+              <span>{isLoading ? "Matching Models..." : "Run Match"}</span>
+              {!isLoading && (
+                <ArrowRight className="h-3.5 w-3.5 shrink-0 stroke-[2.25]" aria-hidden="true" />
+              )}
+            </button>
           </div>
         </div>
       </form>
@@ -1333,19 +1377,32 @@ export function AdvisorClient() {
         </div>
       )}
 
-      {/* Loading Skeleton while matching */}
-      {isLoading && <AdvisorResultsSkeleton />}
+      {/* Results Anchor: smooth-scrolls into view when user runs a match */}
+      <div ref={resultsAnchorRef} className="scroll-mt-20 space-y-5">
+        {/* Loading Skeleton while matching */}
+        {isLoading && <AdvisorResultsSkeleton />}
 
-      {/* Recommendation Results */}
-      {!isLoading && result && (
-        <AdvisorResultsPanel
-          key={result.recommendations.map((r) => r.repoId).join(",") || "empty"}
-          result={result}
-          computeMode={computeMode}
-          originFilter={originFilter}
-          onSwapToUsEu={handleSwapToUsEu}
-        />
-      )}
+        {/* Recommendation Results */}
+        {!isLoading && result && (
+          <AdvisorResultsPanel
+            key={`${priority}:${deploymentMode}:${computeMode}:${ramGb}:${vramGb ?? ""}:${result.recommendations.map((r) => r.repoId).join(",") || "empty"}`}
+            result={result}
+            computeMode={computeMode}
+            originFilter={originFilter}
+            onSwapToUsEu={handleSwapToUsEu}
+            advisorContext={{
+              task,
+              deploymentMode,
+              computeMode,
+              ramGb,
+              vramGb: needsVram ? vramGb : null,
+              dataSensitivity,
+              priority,
+              useCase: useCase.trim() || undefined,
+            }}
+          />
+        )}
+      </div>
     </div>
   );
 }

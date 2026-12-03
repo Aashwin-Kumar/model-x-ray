@@ -231,7 +231,7 @@ export function buildItApprovalMarkdown(
     `| **Weight Format** | ${formatLine} |`,
     `| **Code Execution Safety** | ${codeExecLine} |`,
     `| **Network Posture** | ${networkLine} |`,
-    `| **Zero-Internet Ready** | ${rec.zeroInternetReady ? "Yes — verified offline-capable" : "No — review custom code or external API dependency"} |`,
+    `| **Offline Capability** | ${rec.zeroInternetReady ? "Runs Offline — no internet needed after download" : "Requires review — custom code or external API"} |`,
     `| **Compatible Runtimes** | ${rec.compatibleBackends.length > 0 ? rec.compatibleBackends.join(", ") : "Hosted Inference API"} |`,
   ];
 
@@ -716,7 +716,7 @@ export function buildItApprovalHtml(
           <span class="chip">${escapeHtml(rec.parameterDisplay)}</span>
           <span class="chip">${escapeHtml(rec.deploymentMethod)}</span>
           <span class="chip ${rec.zeroInternetReady ? "chip-ok" : "chip-warn"}">
-            ${rec.zeroInternetReady ? "Zero-Internet Ready" : rec.requiresCustomCode ? "Custom Code Review Needed" : "External API"}
+            ${rec.zeroInternetReady ? "Runs Offline" : rec.requiresCustomCode ? "Custom Code Review Needed" : "External API"}
           </span>
           <span class="chip ${rec.licenseStatus === "allowed" ? "chip-ok" : "chip-warn"}">
             ${escapeHtml(rec.licenseDisplayName)} · ${escapeHtml(rec.licenseBadge)}
