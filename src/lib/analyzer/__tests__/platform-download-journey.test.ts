@@ -258,6 +258,7 @@ describe("Platform Detection, Verified Downloads & Connected Run Journey", () =>
       compatibility: smallCompat,
     });
     expect(mobileOkGuide.executionVerdict).toBe("run-locally");
+    expect(mobileOkGuide.headlineAction.toLowerCase()).toContain("pocketpal");
     expect(mobileOkGuide.guiApps.some((a) => a.id === "pocketpal-android")).toBe(true);
 
     // 8B model on 8 GiB mobile should NOT promise local execution
@@ -282,12 +283,14 @@ describe("Platform Detection, Verified Downloads & Connected Run Journey", () =>
       gated: true,
       taxonomy: { ...BASE_TAXONOMY, quantizationFormat: null },
       hardware: LARGE_LLM_HW,
-      hostedInference: NO_HOSTED,
+      hostedInference: { available: true, status: "live", providers: [{ provider: "hf-inference", status: "live", task: "text-generation", latencyMs: null }] },
       installation: smallInstall,
       osFamily: "android",
       compatibility: largeCompat,
     });
     expect(mobileHeavyGuide.executionVerdict).toBe("needs-remote-or-desktop");
+    expect(mobileHeavyGuide.canUseOnlineNow).toBe(true);
+    expect(mobileHeavyGuide.headlineAction.toLowerCase()).toContain("online");
     expect(mobileHeavyGuide.guiApps).toEqual([]);
 
     // Florence-2 on mobile has no compatible backend -> needs-remote-or-desktop

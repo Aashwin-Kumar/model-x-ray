@@ -654,6 +654,27 @@ export function HardwareSelector({
     navigateStage("ask-details", true);
   };
 
+  const handleTestDetectedPhone = () => {
+    const isIos = osFamily === "ios";
+    const targetPlatform: HardwareTierId = isIos ? "apple-silicon" : "standard-pc";
+    const targetPresetId = isIos ? "apple-iphone-pro" : "android-mobile";
+    const preset = findDevicePreset(targetPresetId);
+    setPickedPlatform(targetPlatform);
+    setSelectedVariantId("");
+    setDetectedRendererBanner(null);
+    if (preset) {
+      setPresetId(preset.id);
+      setInstalledGiB(preset.defaultMemoryGiB);
+      setBackend(
+        resolveCompatibleBackends(meta, workloadFamily, preset).defaultBackend
+      );
+      setUseCustomInstalled(false);
+      setCustomInstalled("");
+      setGpuCount(1);
+    }
+    navigateStage("ask-details", true);
+  };
+
   const handleAutoDetectDevice = async () => {
     const hint = await detectLocalHardwareInBrowserAsync();
     if (!hint) {
@@ -886,32 +907,62 @@ export function HardwareSelector({
       aria-label="System compatibility checker"
       className="scroll-mt-6 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] p-5 sm:p-7"
     >
-      {/* STAGE 1: Architecture Selection + Browser GPU Probe */}
-      {stage === "pick-system" && (
+      {/* STAGE 1: Architecture Selection + Honest Mobile Routing */}
+      {stage === "pick-system" && (() => {
+        const phonePlausible =
+          workloadFamily === "llm" &&
+          meta.totalParameters !== null &&
+          meta.totalParameters <= 4_500_000_000;
+        const mobileLabel = osFamily === "ios" ? "iPhone / iPad" : "Android";
+        return (
         <div className="space-y-6">
           <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
             <div>
               <p className="font-tech text-[11px] font-medium uppercase tracking-[0.12em] text-[var(--accent-text)]">
-                01 · Hardware X-Ray
+                01 · Device Compatibility
               </p>
               <h3 className="mt-1.5 text-xl font-semibold tracking-tight text-[var(--text-primary)] sm:text-2xl">
-                Choose your target hardware
+                Which machine do you want to run this on?
               </h3>
               <p className="mt-1 text-sm text-[var(--text-secondary)]">
-                Match model weights, KV cache, and bus bandwidth to your exact
-                memory architecture.
+                Pick a computer, GPU, or server to check memory fit, speed, and software needed.
               </p>
             </div>
 
-            <button
-              type="button"
-              onClick={() => void handleAutoDetectDevice()}
-              className="font-tech inline-flex w-fit shrink-0 items-center gap-2 rounded-sm border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3.5 py-2 text-xs font-medium text-[var(--accent-text)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--accent-ink)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
-            >
-              <ScanLine className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Scan browser GPU</span>
-            </button>
+            {!(detectedIsMobile && !phonePlausible) && (
+              <button
+                type="button"
+                onClick={() => void handleAutoDetectDevice()}
+                className="font-tech inline-flex w-fit shrink-0 items-center gap-2 rounded-sm border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3.5 py-2 text-xs font-medium text-[var(--accent-text)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--accent-ink)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
+              >
+                <ScanLine className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Detect this device</span>
+              </button>
+            )}
           </div>
+
+          {detectedIsMobile && (
+            <div className="flex flex-col justify-between gap-3 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 sm:flex-row sm:items-center">
+              <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
+                <span className="font-semibold text-[var(--text-primary)]">
+                  Browsing on {mobileLabel}:{" "}
+                </span>
+                {phonePlausible
+                  ? "This compact model may fit inside a phone app, or you can pick your PC / Mac below."
+                  : `${meta.modelName} won't run locally on a phone. Pick the PC, Mac, or cloud GPU you plan to use below, or check online options further down.`}
+              </p>
+              {phonePlausible && (
+                <button
+                  type="button"
+                  onClick={handleTestDetectedPhone}
+                  className="font-tech inline-flex w-fit shrink-0 items-center gap-1.5 rounded-sm bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)]"
+                >
+                  <span>Check on {mobileLabel}</span>
+                  <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          )}
 
           {detectedRendererBanner && (
             <p className="font-tech border-l-2 border-[var(--accent)] bg-[var(--bg-surface)] px-3.5 py-2 text-xs text-[var(--text-secondary)]">
@@ -983,7 +1034,8 @@ export function HardwareSelector({
             </div>
           )}
         </div>
-      )}
+        );
+      })()}
 
       {/* STAGE 2: Real Hardware Selection & System-Specific Fields */}
       {stage === "ask-details" && pickedPlatform && activePreset && (

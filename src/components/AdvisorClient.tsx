@@ -180,6 +180,7 @@ interface DetectedDevicePreview {
   readonly suggestedComputeLabel: string;
   readonly suggestedVramGb: number | null;
   readonly isRamBrowserCapped: boolean;
+  readonly isMobilePhone?: boolean;
 }
 
 export function AdvisorClient() {
@@ -307,14 +308,24 @@ export function AdvisorClient() {
       const isRamBrowserCapped =
         hint.approximateRamGb === null || hint.approximateRamGb >= 8;
 
-      if (hint.platformId === "apple-silicon") {
+      if (hint.osFamily === "ios" || hint.osFamily === "android") {
+        setDetectedDevice({
+          hardwareLabel:
+            hint.osFamily === "ios"
+              ? "iPhone / iPad (iOS)"
+              : "Android Phone / Tablet",
+          suggestedCompute: "cpu-only",
+          suggestedComputeLabel:
+            hint.osFamily === "ios" ? "iOS Mobile" : "Android Mobile",
+          suggestedVramGb: null,
+          isRamBrowserCapped: true,
+          isMobilePhone: true,
+        });
+      } else if (hint.platformId === "apple-silicon") {
         setDetectedDevice({
           hardwareLabel: cleanLabel,
           suggestedCompute: "apple-silicon",
-          suggestedComputeLabel:
-            hint.osFamily === "ios"
-              ? "Apple Mobile (iOS / iPadOS)"
-              : "Apple Silicon",
+          suggestedComputeLabel: "Apple Silicon",
           suggestedVramGb: null,
           isRamBrowserCapped,
         });
@@ -338,8 +349,7 @@ export function AdvisorClient() {
         setDetectedDevice({
           hardwareLabel: cleanLabel,
           suggestedCompute: "cpu-only",
-          suggestedComputeLabel:
-            hint.osFamily === "android" ? "Android Mobile (ARM64)" : "CPU Only",
+          suggestedComputeLabel: "CPU Only",
           suggestedVramGb: null,
           isRamBrowserCapped,
         });
@@ -777,25 +787,43 @@ export function AdvisorClient() {
                         {detectedDevice.hardwareLabel}
                       </span>
                     </div>
-                    <p className="font-tech mt-0.5 truncate pl-3.5 text-[10px] text-[var(--text-muted)]">
-                      {detectedDevice.suggestedComputeLabel}
-                      {detectedDevice.suggestedVramGb !== null
-                        ? ` · ~${detectedDevice.suggestedVramGb} GB VRAM`
-                        : detectedDevice.isRamBrowserCapped
-                          ? " · RAM ≥8 GB (select exact RAM →)"
-                          : ""}
+                    <p className="font-tech mt-0.5 pl-3.5 text-[10px] text-[var(--text-muted)]">
+                      {detectedDevice.isMobilePhone
+                        ? "Phones can't run large models well locally—use Hosted API or pick your PC / Mac specs above."
+                        : `${detectedDevice.suggestedComputeLabel}${
+                            detectedDevice.suggestedVramGb !== null
+                              ? ` · ~${detectedDevice.suggestedVramGb} GB VRAM`
+                              : detectedDevice.isRamBrowserCapped
+                                ? " · RAM ≥8 GB (select exact RAM →)"
+                                : ""
+                          }`}
                     </p>
                   </div>
 
                   <div className="flex shrink-0 items-center gap-1.5">
-                    {computeMode !== detectedDevice.suggestedCompute && (
-                      <button
-                        type="button"
-                        onClick={handleApplyDetectedDevice}
-                        className="font-tech whitespace-nowrap rounded-xs bg-[var(--accent-soft)] px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--accent-text)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--accent-ink)]"
-                      >
-                        Use {detectedDevice.suggestedComputeLabel}
-                      </button>
+                    {detectedDevice.isMobilePhone ? (
+                      !strictPrivacy && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            patchSpec({ deploymentMode: "hosted-api" });
+                            setDetectedDevice(null);
+                          }}
+                          className="font-tech whitespace-nowrap rounded-xs bg-[var(--accent-soft)] px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--accent-text)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--accent-ink)]"
+                        >
+                          Use Hosted API
+                        </button>
+                      )
+                    ) : (
+                      computeMode !== detectedDevice.suggestedCompute && (
+                        <button
+                          type="button"
+                          onClick={handleApplyDetectedDevice}
+                          className="font-tech whitespace-nowrap rounded-xs bg-[var(--accent-soft)] px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--accent-text)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--accent-ink)]"
+                        >
+                          Use {detectedDevice.suggestedComputeLabel}
+                        </button>
+                      )
                     )}
                     <button
                       type="button"

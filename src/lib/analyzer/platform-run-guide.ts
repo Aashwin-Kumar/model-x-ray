@@ -39,6 +39,8 @@ export interface PlatformRunGuide {
   readonly executionVerdict: PlatformExecutionVerdict;
   readonly verdictLabel: string;
   readonly verdictSummary: string;
+  readonly headlineAction: string;
+  readonly canUseOnlineNow: boolean;
   readonly storageRequiredLabel: string | null;
   readonly guiApps: readonly GuiApplicationGuide[];
   readonly cliOptions: readonly CliExecutionOption[];
@@ -228,11 +230,14 @@ export function buildPlatformRunGuide(options: {
     };
   });
 
-  // Determine honest execution verdict (never assume RAM alone = runnable!)
+  // Determine honest execution verdict & plain-English next action (never promise fake steps!)
   let executionVerdict: PlatformExecutionVerdict = "run-locally";
-  let verdictLabel = "Can run locally with compatible runtime";
+  let verdictLabel = `Ready to run on ${osInfo.label}`;
   let verdictSummary =
-    "Memory, architecture, and runtime requirements appear compatible for this platform. Confirm free disk storage and driver/app versions before running.";
+    "Memory, format, and runtime match this machine. Make sure you have enough free storage before downloading.";
+  let headlineAction =
+    "Use an easy app (LM Studio / Ollama) or copy the terminal command below.";
+  const canUseOnlineNow = hostedInference.available;
 
   if (
     compatibility &&
@@ -240,8 +245,15 @@ export function buildPlatformRunGuide(options: {
       compatibility.diagnosticStatus === "BACKEND_UNSUPPORTED")
   ) {
     executionVerdict = "needs-remote-or-desktop";
-    verdictLabel = "Use a desktop, workstation, or remote server";
-    verdictSummary = `${taxonomy.taskLabel} (${taxonomy.architecture ?? "this architecture"}) lacks a supported on-device runtime on ${osInfo.label}. Run it on a compatible desktop/Linux host or via a remote API.`;
+    verdictLabel = osInfo.isMobile
+      ? `Won't run on ${osInfo.label}`
+      : "Needs a different OS or GPU runtime";
+    verdictSummary = osInfo.isMobile
+      ? `${taxonomy.taskLabel} requires desktop or server software that doesn't run on phones.`
+      : `${taxonomy.taskLabel} (${taxonomy.architecture ?? "this architecture"}) lacks a supported runtime on this ${osInfo.label} setup.`;
+    headlineAction = canUseOnlineNow
+      ? "Use it online via a hosted provider below, or check your PC / Mac / Linux server specs instead."
+      : "Pick a supported computer or Linux cloud GPU above instead of running locally here.";
   } else if (compatibility?.diagnosticStatus === "INSUFFICIENT_MEMORY") {
     const canDropToSmallerQuant =
       isTextGen &&
@@ -249,46 +261,76 @@ export function buildPlatformRunGuide(options: {
       hardware.parameterBillions <= (osInfo.isMobile ? 3.5 : 14);
     if (canDropToSmallerQuant) {
       executionVerdict = "needs-smaller-quant";
-      verdictLabel = "Requires a smaller quantization";
-      verdictSummary = `The current checkpoint exceeds available ${osInfo.label} memory headroom. Select a lighter quantization (such as Q4_K_M) or smaller context window, or use a remote server.`;
+      verdictLabel = osInfo.isMobile
+        ? "Needs a smaller version to fit on a phone"
+        : "Needs a smaller version to fit cleanly";
+      verdictSummary = `This version exceeds your ${osInfo.label} memory budget. Pick a lighter quantization (such as Q4_K_M) or use a remote server.`;
+      headlineAction = osInfo.isMobile
+        ? "Look for a Q4_K_M GGUF version in PocketPal AI, or use it online instead."
+        : "Switch to a smaller quantization (Q4_K_M) in the hardware selector above.";
     } else {
       executionVerdict = "needs-remote-or-desktop";
       verdictLabel = osInfo.isMobile
-        ? "Too heavy for mobile — use remote server or desktop"
-        : "Exceeds local device budget — use remote server or larger GPU";
-      verdictSummary = `Even with quantization, memory, OS limits, and runtime overhead exceed this ${osInfo.label} configuration.`;
+        ? `Won't run on ${osInfo.label} (too heavy)`
+        : "Too large for this machine";
+      verdictSummary = osInfo.isMobile
+        ? "Even compressed, this model needs more memory and sustained compute than a phone provides."
+        : `Even compressed, this model exceeds your ${osInfo.label} memory budget.`;
+      headlineAction = canUseOnlineNow
+        ? "Use it online without downloading, or check specs for a larger PC, Mac, or cloud GPU."
+        : "Check specs for a larger PC, Mac, or cloud GPU instead.";
     }
   } else if (compatibility?.diagnosticStatus === "NEEDS_QUANTIZATION") {
     executionVerdict = "needs-smaller-quant";
-    verdictLabel = "Requires a smaller quantization";
+    verdictLabel = "Switch to a compressed (4-bit) runtime to fit";
     verdictSummary =
-      "Full-precision weights do not fit comfortably—switch to a quantized variant (such as Q4_K_M or Q8_0) that matches a supported runtime.";
+      "The full-size 16-bit files won't fit comfortably here. Run the 4-bit quantized version instead (llama.cpp / Ollama / MLX).";
+    headlineAction =
+      "Switch the runtime above to llama.cpp or Ollama, or pull the Q4 version directly.";
   } else if (osInfo.isMobile) {
     if (!isTextGen) {
       executionVerdict = "needs-remote-or-desktop";
-      verdictLabel = "Recommended for desktop or remote server";
-      verdictSummary = `${taxonomy.taskLabel} workloads typically rely on desktop Python runtimes not available natively on ${osInfo.label}.`;
+      verdictLabel = `Won't run on ${osInfo.label}`;
+      verdictSummary = `${taxonomy.taskLabel} models need desktop Python libraries that aren't available natively on phones.`;
+      headlineAction = canUseOnlineNow
+        ? "Use this model online, or check your PC / Mac / cloud GPU specs instead."
+        : "Check your PC, Mac, or cloud GPU specs above instead.";
     } else if (!hasGguf && (hardware.parameterBillions ?? 99) <= 4) {
       executionVerdict = "needs-smaller-quant";
-      verdictLabel = "Needs a mobile-ready GGUF quantization";
-      verdictSummary = `This official repository does not host .gguf weights. Use a verified Q4_K_M GGUF conversion in a mobile app (or run on desktop/remote server) rather than downloading raw safetensors to your phone.`;
+      verdictLabel = "Don't download raw files here — needs a GGUF version";
+      verdictSummary =
+        "This page only lists full desktop files, not phone-ready GGUF files. Don't download them directly to your phone.";
+      headlineAction = canUseOnlineNow
+        ? "Use it online, or search for a Q4_K_M GGUF version inside PocketPal AI."
+        : "Install PocketPal AI and search inside it for a Q4_K_M GGUF version.";
     } else if ((hardware.parameterBillions ?? 99) > 4.5) {
       executionVerdict = "needs-remote-or-desktop";
-      verdictLabel = "Needs a remote server or desktop";
-      verdictSummary = `Models over ~4B parameters generally exceed practical mobile memory, thermal, and storage limits on ${osInfo.label}—even if raw RAM looks close.`;
+      verdictLabel = `Won't run well on ${osInfo.label}`;
+      verdictSummary =
+        "Models over ~4B parameters exceed practical phone memory, battery, and storage limits—even when advertised RAM looks close.";
+      headlineAction = canUseOnlineNow
+        ? "Use it online from your phone, or switch above to check your PC / Mac."
+        : "Switch the target device above to your PC, Mac, or cloud server.";
     } else if (gated && !hostedInference.available) {
       executionVerdict = "needs-smaller-quant";
-      verdictLabel = "Requires repository approval before local use";
+      verdictLabel = "Creator approval needed before downloading";
       verdictSummary =
-        "Approval is required to download weights from this gated repository. Once approved, import a fitting Q4 GGUF file in a supported mobile app.";
+        "This model requires creator approval on Hugging Face before anyone can download the files.";
+      headlineAction =
+        "Request access on the official model page first, then load a Q4 GGUF file in PocketPal AI.";
     } else {
-      verdictLabel = `Runnable locally on ${osInfo.label} (with compatible app)`;
-      verdictSummary = `Fits mobile memory guidelines when paired with a GGUF-compatible app on ${osInfo.label}. Actual performance still depends on your specific device, OS memory limits, and available storage.`;
+      verdictLabel = `Can run on ${osInfo.label} (compact model)`;
+      verdictSummary = `Small enough for GGUF phone apps on ${osInfo.label}. Real speed still depends on your exact phone chip, free storage, and OS memory limits.`;
+      headlineAction = hasGguf
+        ? "Install PocketPal AI (or ChatterUI), download the Q4 GGUF file below, and open it in the app."
+        : "Install PocketPal AI and search for the Q4 GGUF file inside the app.";
     }
   } else if (compatibility === null) {
-    verdictLabel = `Check hardware compatibility for ${osInfo.label}`;
+    verdictLabel = `Pick your ${osInfo.label} hardware above to verify fit`;
     verdictSummary =
-      "Select your exact device preset and memory above to verify runtime, format, storage, and memory fit before downloading.";
+      "Choose your CPU, RAM, or GPU above to confirm whether this model fits locally before downloading anything.";
+    headlineAction =
+      "Scroll up to Hardware Check to test your exact machine, or browse the files/commands below.";
   }
 
   const storageBytes =
@@ -297,7 +339,7 @@ export function buildPlatformRunGuide(options: {
     null;
   const storageRequiredLabel =
     storageBytes !== null
-      ? `~${(storageBytes / 1024 ** 3).toFixed(1)} GiB free disk space needed`
+      ? `~${(storageBytes / 1024 ** 3).toFixed(1)} GiB free space needed`
       : null;
 
   const guiApps = buildGuiAppsForPlatform(
@@ -308,11 +350,17 @@ export function buildPlatformRunGuide(options: {
     executionVerdict
   );
 
+  if (!osInfo.isMobile && executionVerdict === "run-locally" && guiApps.length === 0) {
+    headlineAction = "Run the Terminal / Python command below on your machine.";
+  }
+
   return {
     osInfo,
     executionVerdict,
     verdictLabel,
     verdictSummary,
+    headlineAction,
+    canUseOnlineNow,
     storageRequiredLabel,
     guiApps,
     cliOptions,
