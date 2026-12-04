@@ -412,6 +412,23 @@ interface HardwareSelectorProps {
   onSelectModel: (repoId: string) => void;
 }
 
+function renderPreventOrphanHeadline(headline: string): ReactNode {
+  // Keep compact parenthesized tags like `(x86-64)`, `(ARM64)`, `(24 GiB)` intact so
+  // browsers never split inside a badge/spec token across lines.
+  const parts = headline.split(/(\([^)]{1,22}\))/g);
+  return parts.map((part, idx) =>
+    part.startsWith("(") && part.endsWith(")") ? (
+      <span key={idx} className="inline-block whitespace-nowrap">
+        {part}
+      </span>
+    ) : (
+      <span key={idx}>{part}</span>
+    )
+  );
+}
+
+const BANDWIDTH_CHIP_CLASS = "whitespace-nowrap";
+
 export function HardwareSelector({
   meta,
   workloadFamily,
@@ -1707,26 +1724,37 @@ export function HardwareSelector({
       {stage === "results" && compatibility && (
         <div aria-live="polite" className="space-y-6">
           {/* Header Bar */}
-          <div className="flex flex-col gap-3 border-b border-[var(--border-subtle)] pb-5 sm:flex-row sm:items-center sm:justify-between">
-            <div className="space-y-1">
+          <div className="flex flex-col gap-3 border-b border-[var(--border-subtle)] pb-5 lg:flex-row lg:items-start lg:justify-between">
+            <div className="min-w-0 space-y-1.5">
               <p className="font-tech text-[11px] font-medium uppercase tracking-[0.12em] text-[var(--accent-text)]">
                 03 · Diagnostic Verdict
               </p>
-              <p className="font-tech tabular-nums text-xs text-[var(--text-secondary)]">
+              <div className="font-tech flex flex-wrap items-center gap-x-2 gap-y-1 tabular-nums text-xs text-[var(--text-secondary)]">
                 <span className="font-medium text-[var(--text-primary)]">
                   {compatibility.deviceName}
-                </span>{" "}
-                · {compatibility.backend}
-                {workloadFamily === "llm"
-                  ? ` · ${compatibility.contextTokensUsed.toLocaleString()} ctx`
-                  : ""}
-                {compatibility.deviceBandwidthGBps !== null
-                  ? ` · ${compatibility.deviceBandwidthGBps} GB/s`
-                  : ""}
-              </p>
+                </span>
+                <span aria-hidden="true" className="text-[var(--text-muted)]">·</span>
+                <span className="whitespace-nowrap">{compatibility.backend}</span>
+                {workloadFamily === "llm" && (
+                  <>
+                    <span aria-hidden="true" className="text-[var(--text-muted)]">·</span>
+                    <span className="whitespace-nowrap">
+                      {compatibility.contextTokensUsed.toLocaleString()} ctx
+                    </span>
+                  </>
+                )}
+                {compatibility.deviceBandwidthGBps !== null && (
+                  <>
+                    <span aria-hidden="true" className="text-[var(--text-muted)]">·</span>
+                    <span className={BANDWIDTH_CHIP_CLASS}>
+                      {compatibility.deviceBandwidthGBps}&nbsp;GB/s
+                    </span>
+                  </>
+                )}
+              </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
               <button
                 type="button"
                 title={buildSyncedRunCommand(meta, compatibility)}
@@ -1893,8 +1921,8 @@ export function HardwareSelector({
                   );
                 })()}
 
-                <h3 className="text-2xl font-semibold tracking-tight text-[var(--text-primary)] sm:text-3xl">
-                  {compatibility.headline}
+                <h3 className="text-[clamp(1.25rem,2.4vw,1.65rem)] font-semibold leading-[1.2] tracking-tight text-balance text-[var(--text-primary)]">
+                  {renderPreventOrphanHeadline(compatibility.headline)}
                 </h3>
 
                 <p className="text-sm leading-relaxed text-[var(--text-secondary)] sm:text-[15px]">
