@@ -584,7 +584,7 @@ export function ModelXRayApp() {
       {/* Minimal responsive top bar with 3-tool segmented switcher */}
       <nav
         aria-label="Primary"
-        className="mx-auto grid max-w-6xl grid-cols-2 items-center gap-x-4 gap-y-5 px-5 pb-3 pt-5 sm:px-6 sm:pb-5 sm:pt-7 md:grid-cols-[1fr_auto_1fr] md:gap-x-8"
+        className="mx-auto grid max-w-6xl grid-cols-2 items-center gap-x-4 gap-y-9 px-5 pb-4 pt-6 sm:px-6 sm:pb-6 sm:pt-8 lg:grid-cols-[1fr_auto_1fr] lg:gap-x-12 xl:gap-x-16"
       >
         <button
           type="button"
@@ -598,7 +598,7 @@ export function ModelXRayApp() {
         <div
           role="group"
           aria-label="Switch tool"
-          className="order-3 col-span-2 grid w-full grid-cols-3 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 md:order-2 md:col-span-1 md:inline-flex md:w-auto md:justify-self-center"
+          className="order-3 col-span-2 grid w-full grid-cols-3 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 sm:inline-flex sm:w-auto sm:justify-self-center lg:order-2 lg:col-span-1"
         >
           <button
             type="button"
@@ -630,7 +630,7 @@ export function ModelXRayApp() {
           </Link>
         </div>
 
-        <div className="order-2 flex shrink-0 items-center justify-self-end md:order-3">
+        <div className="order-2 flex shrink-0 items-center justify-self-end lg:order-3">
           <ThemeToggle />
         </div>
       </nav>
