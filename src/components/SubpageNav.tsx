@@ -15,12 +15,12 @@ export function SubpageNav() {
   return (
     <nav
       aria-label="Primary"
-      className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-3 gap-y-2.5 px-4 py-3.5 sm:flex-nowrap sm:px-6 sm:py-5"
+      className="mx-auto grid max-w-6xl grid-cols-2 items-center gap-x-3 gap-y-2.5 px-4 py-3.5 sm:px-6 sm:py-5 md:grid-cols-[1fr_auto_1fr]"
     >
       <Link
         href="/"
         aria-label="MODELXRAY home"
-        className="order-1 shrink-0 cursor-pointer select-none text-[var(--text-primary)] outline-none focus:outline-none"
+        className="order-1 justify-self-start shrink-0 cursor-pointer select-none text-[var(--text-primary)] outline-none focus:outline-none"
       >
         <ModelXRayLogo className="h-[20px] w-auto sm:h-[26px]" />
       </Link>
@@ -29,7 +29,7 @@ export function SubpageNav() {
       <div
         role="group"
         aria-label="Switch tool"
-        className="order-3 grid w-full grid-cols-3 items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 sm:order-2 sm:inline-flex sm:w-auto"
+        className="order-3 col-span-2 grid w-full grid-cols-3 items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 md:order-2 md:col-span-1 md:inline-flex md:w-auto md:justify-self-center"
       >
         <Link
           href="/"
@@ -74,7 +74,7 @@ export function SubpageNav() {
         </Link>
       </div>
 
-      <div className="order-2 flex shrink-0 items-center sm:order-3">
+      <div className="order-2 flex shrink-0 items-center justify-self-end md:order-3">
         <ThemeToggle />
       </div>
     </nav>
