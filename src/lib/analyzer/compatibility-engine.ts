@@ -717,31 +717,6 @@ export function extractVerifiedModelMetadata(
   }
 
   const nativeInfo = describeNativeWeightFormat(repoId, metadata, config);
-  const variants: QuantizationVariant[] = [];
-
-  // 1. Official GGUF files (listed individually, never summed together!)
-  if (ggufFiles.length > 0) {
-    const sortedGguf = [...ggufFiles].sort((a, b) => a.bytes - b.bytes);
-    for (const file of sortedGguf.slice(0, 6)) {
-      const quantMatch = file.filename.match(/(Q[2-8]_[A-Z0-9_]+|F16|BF16|IQ[1-4]_[A-Z0-9_]+)/i);
-      const quantLabel = quantMatch?.[1]?.toUpperCase() ?? "GGUF";
-      const overheadBytes = Math.round(file.bytes * 0.03);
-      variants.push({
-        id: `gguf-${file.filename}`,
-        label: `Official ${quantLabel} (${file.filename})`,
-        precisionFormat: quantLabel,
-        provenance: "official-checkpoint",
-        provenanceLabel: "Official checkpoint in repository",
-        checkpointBytes: file.bytes,
-        weightMemoryBytes: file.bytes + overheadBytes,
-        quantizationOverheadBytes: overheadBytes,
-        supportedBackends: ["llama.cpp", "ollama"],
-        requiresNvfp4OrDequant: false,
-        note: `Measured ${formatGiB(file.bytes)} GGUF file (${formatGBDecimal(file.bytes)}).`,
-      });
-    }
-  }
-
   const archLower = (architectureName ?? "").toLowerCase();
   const repoLower = repoId.toLowerCase();
   const tagsLower = (metadata.tags ?? []).map((t) => t.toLowerCase());
@@ -755,6 +730,39 @@ export function extractVerifiedModelMetadata(
   const isNative1Bit =
     /bitnet|b1\.58|1\.58-?bit|ternary/i.test(`${repoLower} ${archLower} ${modelTypeLower}`) ||
     /bitnet/i.test(quantMethodLower);
+
+  const variants: QuantizationVariant[] = [];
+
+  // 1. Official GGUF files (listed individually, never summed together!)
+  // Map compatibility strictly by architecture/quantization, NOT bare `.gguf` extension:
+  // custom i2_s / TL1 / TL2 ternary BitNet files require bitnet.cpp and crash standard llama.cpp/Ollama.
+  if (ggufFiles.length > 0) {
+    const sortedGguf = [...ggufFiles].sort((a, b) => a.bytes - b.bytes);
+    for (const file of sortedGguf.slice(0, 6)) {
+      const quantMatch = file.filename.match(
+        /(Q[2-8]_[A-Z0-9_]+|F16|BF16|IQ[1-4]_[A-Z0-9_]+|TQ[12]_[0-9]+|I2_S|TL1|TL2)/i
+      );
+      const quantLabel = quantMatch?.[1]?.toUpperCase() ?? "GGUF";
+      const isBitNetGguf =
+        isNative1Bit || /i2_s|tl1|tl2|tq[12]_/i.test(file.filename);
+      const overheadBytes = Math.round(file.bytes * 0.03);
+      variants.push({
+        id: `gguf-${file.filename}`,
+        label: `Official ${quantLabel} (${file.filename})`,
+        precisionFormat: isBitNetGguf ? `1.58-bit (${quantLabel})` : quantLabel,
+        provenance: "official-checkpoint",
+        provenanceLabel: "Official checkpoint in repository",
+        checkpointBytes: file.bytes,
+        weightMemoryBytes: file.bytes + overheadBytes,
+        quantizationOverheadBytes: overheadBytes,
+        supportedBackends: isBitNetGguf ? ["bitnet.cpp"] : ["llama.cpp", "ollama"],
+        requiresNvfp4OrDequant: false,
+        note: isBitNetGguf
+          ? `Measured ${formatGiB(file.bytes)} BitNet ternary GGUF (${formatGBDecimal(file.bytes)}) — requires bitnet.cpp (not compatible with LM Studio / Ollama / standard llama.cpp).`
+          : `Measured ${formatGiB(file.bytes)} GGUF file (${formatGBDecimal(file.bytes)}).`,
+      });
+    }
+  }
 
   const ssmStateSize =
     config?.d_state ?? config?.state_size ?? config?.mamba_d_state ?? null;
@@ -874,7 +882,7 @@ export function extractVerifiedModelMetadata(
       : Math.round(primaryBytes * 0.03);
 
     const backends: InferenceBackendId[] = isNative1Bit
-      ? ["bitnet.cpp", "llama.cpp", "transformers"]
+      ? ["bitnet.cpp", "transformers"]
       : nativeInfo.isNvfp4
         ? ["vllm", "sglang", "tensorrt-llm", "transformers"]
         : isMlxRepo

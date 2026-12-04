@@ -294,4 +294,37 @@ describe("Sprint 5: KV precision, chat capabilities, gated HF_TOKEN & Colab T4",
     expect(colab?.peakBandwidthGBps).toBe(320);
     expect(colab?.supportsMultiGpu).toBe(false);
   });
+
+  it("prioritizes bitnet.cpp and omits llama-cli/vllm for BitNet 1.58-bit models", () => {
+    const bitnetSnippets = buildInstallationSnippets(
+      "microsoft/bitnet-b1.58-2B-4T-gguf",
+      null,
+      {
+        ...MISTRAL_TAXONOMY,
+        architecture: "BitNetForCausalLM",
+        modelType: "bitnet",
+        quantizationFormat: "GGUF",
+      },
+      {
+        ...MISTRAL_HARDWARE,
+        parameterCount: 2_400_000_000,
+        parameterBillions: 2.4,
+        nativePrecision: "1.58-bit Ternary",
+      },
+      NO_HOSTED,
+      { hasGgufFiles: true, hasChatTemplate: true }
+    );
+
+    expect(bitnetSnippets[0]?.id).toBe("bitnet-cpp");
+    expect(bitnetSnippets.some((s) => s.id === "llama-cpp")).toBe(false);
+    expect(bitnetSnippets.some((s) => s.id === "vllm")).toBe(false);
+    expect(bitnetSnippets[0]?.code).toContain("https://github.com/microsoft/BitNet.git");
+    expect(bitnetSnippets[0]?.code).toContain("-q i2_s");
+
+    const customized = customizeSnippetForWizard(bitnetSnippets[0]!, {
+      contextTokens: 8192,
+      selectedVariant: null,
+    });
+    expect(customized).toContain("-c 8192");
+  });
 });

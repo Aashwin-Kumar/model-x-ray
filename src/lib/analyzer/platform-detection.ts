@@ -196,7 +196,14 @@ export function checkBackendOsSupport(
   os: ClientOsFamily
 ): RuntimeOsCompatibility {
   if (os === "ios") {
-    if (backend === "llama.cpp" || backend === "bitnet.cpp") {
+    if (backend === "bitnet.cpp") {
+      return {
+        supported: true,
+        mode: "mobile-app",
+        note: "Not yet supported in PocketPal AI or App Store GGUF runners; requires building microsoft/BitNet (bitnet.cpp ARM64) manually or using a desktop host.",
+      };
+    }
+    if (backend === "llama.cpp") {
       return {
         supported: true,
         mode: "mobile-app",
@@ -218,7 +225,14 @@ export function checkBackendOsSupport(
   }
 
   if (os === "android") {
-    if (backend === "llama.cpp" || backend === "bitnet.cpp") {
+    if (backend === "bitnet.cpp") {
+      return {
+        supported: true,
+        mode: "mobile-app",
+        note: "Not supported in PocketPal AI; runs via developer setup compiling microsoft/BitNet (bitnet.cpp ARM64) inside Termux + proot-distro Debian/Ubuntu.",
+      };
+    }
+    if (backend === "llama.cpp") {
       return {
         supported: true,
         mode: "mobile-app",
@@ -240,6 +254,13 @@ export function checkBackendOsSupport(
         note: "MLX requires Apple Silicon macOS and cannot run on Windows.",
       };
     }
+    if (backend === "bitnet.cpp") {
+      return {
+        supported: true,
+        mode: "native",
+        note: "CPU-native ternary inference (no official one-click Windows GUI; LM Studio & Ollama will fail on i2_s). Recommended via WSL2 (Ubuntu) or native Visual Studio Build Tools + Clang/LLVM + CMake + Python.",
+      };
+    }
     if (
       backend === "vllm" ||
       backend === "sglang" ||
@@ -259,6 +280,13 @@ export function checkBackendOsSupport(
   }
 
   if (os === "macos") {
+    if (backend === "bitnet.cpp") {
+      return {
+        supported: true,
+        mode: "native",
+        note: "Runs natively on macOS via microsoft/BitNet (bitnet.cpp) CPU lookup-table kernels (TL1 on Apple Silicon) — does not use Metal GPU offload, LM Studio, or Ollama.",
+      };
+    }
     if (
       backend === "vllm" ||
       backend === "sglang" ||
@@ -283,6 +311,13 @@ export function checkBackendOsSupport(
         supported: false,
         mode: "unsupported",
         note: "MLX requires Apple Silicon macOS and cannot run on Linux.",
+      };
+    }
+    if (backend === "bitnet.cpp") {
+      return {
+        supported: true,
+        mode: "native",
+        note: "Runs natively on Linux via microsoft/BitNet (bitnet.cpp) CPU lookup-table kernels (I2_S / TL2 on x86-64; TL1 on ARM64) — not supported by standard LM Studio or Ollama.",
       };
     }
     return {

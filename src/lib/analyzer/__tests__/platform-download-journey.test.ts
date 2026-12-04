@@ -5,7 +5,10 @@ import {
   resolveCompatibleBackends,
   resolveDeviceClass,
 } from "../compatibility-engine";
-import { buildModelDownloadSummary } from "../download-catalog";
+import {
+  buildModelDownloadSummary,
+  summarizeDownloadOptionsForUser,
+} from "../download-catalog";
 import { findDevicePreset } from "../hardware-catalog";
 import { buildInstallationSnippets } from "../installation-engine";
 import { analyzeLicenseFromId } from "../license-engine";
@@ -309,5 +312,156 @@ describe("Platform Detection, Verified Downloads & Connected Run Journey", () =>
       androidPreset
     );
     expect(florenceResolved.noSupportedBackendOnDevice).toBe(true);
+  });
+
+  it("explains multi-part safetensors shards and GGUF quant choices in plain English", () => {
+    const shardedSummary = buildModelDownloadSummary(
+      "Qwen/Qwen3-8B",
+      [
+        { rfilename: "model-00001-of-00005.safetensors", size: 3_970_000_000 },
+        { rfilename: "model-00002-of-00005.safetensors", size: 3_970_000_000 },
+        { rfilename: "model-00003-of-00005.safetensors", size: 3_970_000_000 },
+        { rfilename: "model-00004-of-00005.safetensors", size: 3_220_000_000 },
+        { rfilename: "model-00005-of-00005.safetensors", size: 1_250_000_000 },
+      ],
+      false,
+      analyzeLicenseFromId("apache-2.0")
+    );
+    const shardGuide = summarizeDownloadOptionsForUser(shardedSummary);
+    expect(shardGuide.kind).toBe("split-parts");
+    expect(shardGuide.splitPartCount).toBe(5);
+    expect(shardGuide.collapseFilesByDefault).toBe(true);
+    expect(shardGuide.entries[0]?.plainBadge).toBe("Part 1 of 5 (needed together)");
+
+    const ggufSummary = buildModelDownloadSummary(
+      "Qwen/Qwen3-4B-GGUF",
+      [
+        { rfilename: "qwen3-4b-q2_k.gguf", size: 1_550_000_000 },
+        { rfilename: "qwen3-4b-q4_k_m.gguf", size: 2_500_000_000 },
+        { rfilename: "qwen3-4b-q8_0.gguf", size: 4_300_000_000 },
+      ],
+      false,
+      analyzeLicenseFromId("apache-2.0")
+    );
+    const ggufGuide = summarizeDownloadOptionsForUser(ggufSummary);
+    expect(ggufGuide.kind).toBe("pick-one-gguf");
+    expect(ggufGuide.collapseFilesByDefault).toBe(false);
+    const q4Entry = ggufGuide.entries.find((e) => e.file.quantTag === "Q4_K_M");
+    expect(q4Entry?.isRecommended).toBe(true);
+    expect(q4Entry?.plainBadge).toContain("Best balance");
+  });
+
+  it("routes BitNet 1.58-bit i2_s to bitnet.cpp CLI without LM Studio/Ollama and strips Metal/MLX from Windows/Linux cards", () => {
+    const bitnetRepo = "microsoft/bitnet-b1.58-2B-4T-gguf";
+    const bitnetSiblings = [
+      { rfilename: "ggml-model-i2_s.gguf", size: 1_190_000_000 },
+    ];
+    const bitnetMeta = extractVerifiedModelMetadata(
+      bitnetRepo,
+      {
+        id: bitnetRepo,
+        pipeline_tag: "text-generation",
+        tags: ["gguf"],
+        siblings: bitnetSiblings,
+      },
+      {
+        architectures: ["BitNetForCausalLM"],
+        model_type: "bitnet",
+        num_hidden_layers: 30,
+        hidden_size: 2560,
+        num_attention_heads: 20,
+        num_key_value_heads: 5,
+        max_position_embeddings: 4096,
+      }
+    );
+
+    const winCompat = evaluateHardwareCompatibility(bitnetMeta, "llm", {
+      platformId: "standard-pc",
+      devicePresetId: "cpu-intel-core",
+      installedMemoryGiB: 16,
+      backend: "bitnet.cpp",
+      osFamily: "windows",
+    });
+    const bitnetInstall = buildInstallationSnippets(
+      bitnetRepo,
+      null,
+      { ...BASE_TAXONOMY, architecture: "BitNetForCausalLM", modelType: "bitnet" },
+      SMALL_LLM_HW,
+      NO_HOSTED,
+      { hasGgufFiles: true, hasChatTemplate: true }
+    );
+    const bitnetDownloads = buildModelDownloadSummary(
+      bitnetRepo,
+      bitnetSiblings,
+      false,
+      analyzeLicenseFromId("mit")
+    );
+    const bitnetDownloadGuide = summarizeDownloadOptionsForUser(bitnetDownloads, winCompat);
+    expect(bitnetDownloadGuide.explanation).toContain("bitnet.cpp");
+    expect(bitnetDownloadGuide.entries[0]?.plainBadge).toContain("bitnet.cpp");
+
+    const bitnetWinGuide = buildPlatformRunGuide({
+      repoId: bitnetRepo,
+      gated: false,
+      taxonomy: { ...BASE_TAXONOMY, architecture: "BitNetForCausalLM", modelType: "bitnet" },
+      hardware: SMALL_LLM_HW,
+      hostedInference: NO_HOSTED,
+      installation: bitnetInstall,
+      downloads: bitnetDownloads,
+      osFamily: "windows",
+      compatibility: winCompat,
+    });
+
+    expect(bitnetWinGuide.guiApps).toEqual([]);
+    expect(bitnetWinGuide.computeTarget).toBe("cpu-only");
+    expect(bitnetWinGuide.supportedRuntimes).toEqual(["bitnet.cpp"]);
+    expect(bitnetWinGuide.cliRequiredNotice?.title).toBe("CLI / custom runtime required");
+    expect(bitnetWinGuide.cliRequiredNotice?.detail).toContain("WSL2");
+    expect(bitnetWinGuide.cliRequiredNotice?.detail).toContain("Visual Studio Build Tools");
+    expect(bitnetWinGuide.cliOptions[0]?.snippet.id).toBe("bitnet-cpp");
+    expect(bitnetWinGuide.cliOptions[0]?.osNote).toContain("WSL2");
+
+    // Standard GGUF on Windows & Linux must never leak macOS-only "Metal" or "MLX" copy
+    const qwenRepo = "Qwen/Qwen3-4B-GGUF";
+    const qwenInstall = buildInstallationSnippets(
+      qwenRepo,
+      null,
+      BASE_TAXONOMY,
+      SMALL_LLM_HW,
+      NO_HOSTED,
+      { hasGgufFiles: true, hasChatTemplate: true }
+    );
+    for (const desktopOs of ["windows", "linux"] as const) {
+      const desktopGuide = buildPlatformRunGuide({
+        repoId: qwenRepo,
+        gated: false,
+        taxonomy: BASE_TAXONOMY,
+        hardware: SMALL_LLM_HW,
+        hostedInference: NO_HOSTED,
+        installation: qwenInstall,
+        osFamily: desktopOs,
+        compatibility: null,
+      });
+      expect(desktopGuide.guiApps.some((a) => a.id === "lm-studio")).toBe(true);
+      const lmStudio = desktopGuide.guiApps.find((a) => a.id === "lm-studio")!;
+      const serialized = `${lmStudio.summary} ${lmStudio.steps.join(" ")}`;
+      expect(serialized).not.toMatch(/\bMetal\b/i);
+      expect(serialized).not.toMatch(/\bMLX\b/i);
+    }
+
+    // macOS retains Metal and MLX copy appropriately
+    const macGuide = buildPlatformRunGuide({
+      repoId: qwenRepo,
+      gated: false,
+      taxonomy: BASE_TAXONOMY,
+      hardware: SMALL_LLM_HW,
+      hostedInference: NO_HOSTED,
+      installation: qwenInstall,
+      osFamily: "macos",
+      compatibility: null,
+    });
+    const macLmStudio = macGuide.guiApps.find((a) => a.id === "lm-studio")!;
+    expect(`${macLmStudio.summary} ${macLmStudio.steps.join(" ")}`).toContain("Metal");
+    expect(macLmStudio.summary).toContain("MLX");
   });
 });

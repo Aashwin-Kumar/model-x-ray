@@ -21,7 +21,10 @@ import {
   Terminal,
 } from "lucide-react";
 import type { CompatibilityReport, HardwareCheckInput } from "@/lib/analyzer/compatibility-engine";
-import type { ModelDownloadSummary } from "@/lib/analyzer/download-catalog";
+import {
+  summarizeDownloadOptionsForUser,
+  type ModelDownloadSummary,
+} from "@/lib/analyzer/download-catalog";
 import {
   CLIENT_OS_OPTIONS,
   detectClientOsFromNavigator,
@@ -65,6 +68,7 @@ export function ModelGetAndRunSection({
   const [detectedOs, setDetectedOs] = useState<ClientOsFamily>("unknown");
   const [runPathTab, setRunPathTab] = useState<"gui" | "cli">("gui");
   const [showAllFiles, setShowAllFiles] = useState(false);
+  const [showSplitShards, setShowSplitShards] = useState(false);
   const [showDesktopDetails, setShowDesktopDetails] = useState(false);
   const [copiedPageUrl, setCopiedPageUrl] = useState(false);
 
@@ -113,10 +117,17 @@ export function ModelGetAndRunSection({
   }, [runGuide.guiApps.length]);
 
   const downloads: ModelDownloadSummary | undefined = report.downloadCatalog;
-  const visibleFiles = downloads
+  const downloadGuide = useMemo(
+    () =>
+      downloads
+        ? summarizeDownloadOptionsForUser(downloads, compatibility)
+        : null,
+    [downloads, compatibility]
+  );
+  const visibleEntries = downloadGuide
     ? showAllFiles
-      ? downloads.files
-      : downloads.files.slice(0, 4)
+      ? downloadGuide.entries
+      : downloadGuide.entries.slice(0, 4)
     : [];
 
   const activeCliOption =
@@ -383,8 +394,10 @@ export function ModelGetAndRunSection({
                 {downloads.redistributionNote}
               </p>
 
-              {downloads.downloadPermission === "public" && visibleFiles.length > 0 ? (
-                <div className="space-y-2.5">
+              {downloads.downloadPermission === "public" &&
+              downloadGuide &&
+              visibleEntries.length > 0 ? (
+                <div className="space-y-3">
                   {runGuide.osInfo.isMobile &&
                     runGuide.executionVerdict !== "run-locally" && (
                       <div className="flex items-start gap-2 rounded-sm border border-[var(--warn-text)]/30 bg-[var(--warn-soft)] px-3 py-2 text-xs text-[var(--warn-text)]">
@@ -395,54 +408,109 @@ export function ModelGetAndRunSection({
                       </div>
                     )}
 
-                  <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-md border border-[var(--border-subtle)]">
-                    {visibleFiles.map((file) => (
-                      <div
-                        key={file.filename}
-                        className="flex flex-col justify-between gap-2 bg-[var(--bg-surface)]/40 px-4 py-3 sm:flex-row sm:items-center"
-                      >
-                        <div className="min-w-0 space-y-1">
-                          <p className="font-tech truncate text-xs font-semibold text-[var(--text-primary)]">
-                            {file.filename}
-                          </p>
-                          <div className="font-tech flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-muted)]">
-                            <span className="rounded-xs border border-[var(--border-subtle)] bg-[var(--bg-card)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--text-secondary)]">
-                              {file.format}
-                            </span>
-                            {file.quantTag && (
-                              <span className="rounded-xs bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent-text)]">
-                                {file.quantTag}
-                              </span>
-                            )}
-                            <span className="tabular-nums">{file.sizeLabel}</span>
-                            <span>·</span>
-                            <span>{file.sourceLabel}</span>
-                          </div>
-                        </div>
-
-                        <a
-                          href={file.downloadUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="font-tech inline-flex min-h-[32px] shrink-0 items-center justify-center gap-1.5 rounded-sm border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-text)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--accent-ink)]"
+                  {/* Subtle Layman File Guidance Card */}
+                  <div className="rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)]/55 px-4 py-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-semibold text-[var(--text-primary)]">
+                        {downloadGuide.headline}
+                      </p>
+                      {downloadGuide.collapseFilesByDefault && (
+                        <button
+                          type="button"
+                          onClick={() => setShowSplitShards((prev) => !prev)}
+                          className="font-tech inline-flex items-center gap-1 rounded-xs border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-1 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-border)] hover:text-[var(--accent-text)]"
                         >
-                          <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Download</span>
-                        </a>
-                      </div>
-                    ))}
+                          <span>
+                            {showSplitShards
+                              ? "Hide individual parts"
+                              : `Manual download (${downloads.files.length} files)`}
+                          </span>
+                          <ChevronDown
+                            className={`h-3 w-3 transition-transform ${
+                              showSplitShards ? "rotate-180" : ""
+                            }`}
+                            aria-hidden="true"
+                          />
+                        </button>
+                      )}
+                    </div>
+                    <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
+                      {downloadGuide.explanation}
+                    </p>
                   </div>
 
-                  {downloads.files.length > 4 && (
-                    <button
-                      type="button"
-                      onClick={() => setShowAllFiles((prev) => !prev)}
-                      className="font-tech text-xs font-medium text-[var(--accent-text)] hover:underline"
-                    >
-                      {showAllFiles
-                        ? "Show fewer files"
-                        : `Show all ${downloads.files.length} files`}
-                    </button>
+                  {(!downloadGuide.collapseFilesByDefault || showSplitShards) && (
+                    <>
+                      <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-sm border border-[var(--border-subtle)]">
+                        {visibleEntries.map(({ file, plainBadge, isRecommended, fitsDeviceBudget }) => (
+                          <div
+                            key={file.filename}
+                            className={`flex flex-col justify-between gap-2 px-4 py-3 sm:flex-row sm:items-center ${
+                              isRecommended
+                                ? "bg-[var(--accent-soft)]/35"
+                                : "bg-[var(--bg-surface)]/35"
+                            }`}
+                          >
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <p className="font-tech truncate text-xs font-semibold text-[var(--text-primary)]">
+                                  {file.filename}
+                                </p>
+                                {isRecommended && (
+                                  <span className="font-tech rounded-xs bg-[var(--accent)] px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-[var(--accent-ink)]">
+                                    Recommended
+                                  </span>
+                                )}
+                              </div>
+                              <div className="font-tech flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-[var(--text-muted)]">
+                                <span className="rounded-xs border border-[var(--border-subtle)] bg-[var(--bg-card)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--text-secondary)]">
+                                  {file.format}
+                                </span>
+                                {file.quantTag && (
+                                  <span className="rounded-xs bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent-text)]">
+                                    {file.quantTag}
+                                  </span>
+                                )}
+                                <span className="tabular-nums text-[var(--text-secondary)]">
+                                  {file.sizeLabel}
+                                </span>
+                                <span aria-hidden="true">·</span>
+                                <span className="font-sans text-[11px] text-[var(--text-secondary)]">
+                                  {plainBadge}
+                                </span>
+                                {fitsDeviceBudget === false && (
+                                  <span className="text-[10px] text-[var(--warn-text)]">
+                                    · Exceeds your device RAM
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            <a
+                              href={file.downloadUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="font-tech inline-flex min-h-[32px] shrink-0 items-center justify-center gap-1.5 rounded-sm border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-text)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--accent-ink)]"
+                            >
+                              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Download</span>
+                            </a>
+                          </div>
+                        ))}
+                      </div>
+
+                      {downloads.files.length > 4 && (
+                        <button
+                          type="button"
+                          onClick={() => setShowAllFiles((prev) => !prev)}
+                          className="font-tech text-xs font-medium text-[var(--accent-text)] hover:underline"
+                        >
+                          {showAllFiles
+                            ? "Show fewer files"
+                            : `Show all ${downloads.files.length} files`}
+                        </button>
+                      )}
+                    </>
                   )}
 
                   <p className="text-[11px] text-[var(--text-muted)]">
@@ -498,7 +566,9 @@ export function ModelGetAndRunSection({
                     <span>How to run on {runGuide.osInfo.label}</span>
                   </h4>
                   <p className="mt-0.5 text-xs text-[var(--text-muted)]">
-                    Pick either a simple app or a command-line setup.
+                    {runGuide.guiApps.length > 0
+                      ? "Pick either a simple app or a command-line setup."
+                      : "CLI / custom runtime path — no verified one-click GUI app for this model."}
                   </p>
                 </div>
 
@@ -580,6 +650,21 @@ export function ModelGetAndRunSection({
               ) : (
                 activeSnippet && (
                   <div className="space-y-3">
+                    {runGuide.guiApps.length === 0 && runGuide.cliRequiredNotice && (
+                      <div className="space-y-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 p-3.5 text-xs">
+                        <p className="font-tech text-[10px] font-semibold uppercase tracking-wider text-[var(--warn-text)]">
+                          {runGuide.cliRequiredNotice.title}
+                        </p>
+                        <p className="font-medium text-[var(--text-primary)]">
+                          {runGuide.cliRequiredNotice.summary}
+                        </p>
+                        {runGuide.cliRequiredNotice.detail && (
+                          <p className="text-[var(--text-secondary)]">
+                            {runGuide.cliRequiredNotice.detail}
+                          </p>
+                        )}
+                      </div>
+                    )}
                     <div className="flex flex-wrap gap-2">
                       {runGuide.cliOptions.map((opt) => {
                         const isActive = opt.snippet.id === activeSnippet.id;

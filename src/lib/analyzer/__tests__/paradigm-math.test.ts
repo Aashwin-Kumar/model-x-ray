@@ -243,5 +243,20 @@ describe("Architecture Paradigm Identity & Exact State Math", () => {
     // Exact standard GQA KV cache: 32 * 2 * 8 * 128 * 2 * 4096 = 536,870,912 bytes
     const kv = calculateExactKvCacheBytes(meta, "llm", 4096, 1, "fp16");
     expect(kv.bytes).toBe(536_870_912);
+
+    // Custom BitNet i2_s GGUF repo must whitelist ONLY bitnet.cpp (never standard llama.cpp or ollama)
+    const bitnetGgufMeta = extractVerifiedModelMetadata(
+      "microsoft/bitnet-b1.58-2B-4T-gguf",
+      {
+        id: "microsoft/bitnet-b1.58-2B-4T-gguf",
+        pipeline_tag: "text-generation",
+        siblings: [{ rfilename: "ggml-model-i2_s.gguf", size: 1_190_000_000 }],
+      },
+      { architectures: ["BitNetForCausalLM"], model_type: "bitnet" }
+    );
+    expect(bitnetGgufMeta.isNative1Bit).toBe(true);
+    expect(bitnetGgufMeta.variants[0]?.supportedBackends).toEqual(["bitnet.cpp"]);
+    expect(bitnetGgufMeta.variants[0]?.supportedBackends).not.toContain("llama.cpp");
+    expect(bitnetGgufMeta.variants[0]?.supportedBackends).not.toContain("ollama");
   });
 });

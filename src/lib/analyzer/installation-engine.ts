@@ -104,14 +104,37 @@ print(result["text"])`,
     return snippets;
   }
 
+  const isNative1Bit =
+    /bitnet|b1\.58|1\.58-?bit|ternary/i.test(
+      `${repoId} ${taxonomy.architecture ?? ""} ${taxonomy.modelType ?? ""} ${hardware.nativePrecision ?? ""} ${taxonomy.quantizationFormat ?? ""}`
+    );
+
   const isGgufRepo =
     options?.hasGgufFiles ??
     (taxonomy.quantizationFormat?.startsWith("GGUF") ?? false);
 
   const modelShortName = repoId.includes("/") ? repoId.split("/")[1]! : repoId;
 
-  const llamaCppSnippet: InstallationSnippet | null =
-    isGgufRepo
+  const bitnetCppSnippet: InstallationSnippet | null = isNative1Bit
+    ? {
+        id: "bitnet-cpp",
+        label: "Local CLI (bitnet.cpp)",
+        language: "bash",
+        note: "Native 1.58-bit ternary (i2_s) CPU lookup-table runtime. Standard llama.cpp, LM Studio, and Ollama Desktop cannot load i2_s weights. On Windows, run inside WSL2 Ubuntu (recommended) or compile natively with Visual Studio Build Tools + Clang/LLVM + CMake + Python.",
+        code: `# Custom bitnet.cpp runtime required (not supported in LM Studio / Ollama / standard llama.cpp)
+# Windows: run inside WSL2 (Ubuntu) or VS Build Tools + Clang/LLVM + CMake shell
+git clone --recursive https://github.com/microsoft/BitNet.git
+cd BitNet
+pip install -r requirements.txt
+python setup_env.py --hf-repo ${repoId} -q i2_s
+python run_inference.py -m models/${modelShortName}/ggml-model-i2_s.gguf -p "Hello!" -c 4096`,
+        requiresGgufConversion: false,
+      }
+    : null;
+
+  const llamaCppSnippet: InstallationSnippet | null = isNative1Bit
+    ? null
+    : isGgufRepo
       ? {
           id: "llama-cpp",
           label: "Local CLI (llama.cpp)",
@@ -136,7 +159,9 @@ llama-cli -hf bartowski/${modelShortName}-GGUF:Q4_K_M${cnvFlag} -c 4096`,
     id: "transformers",
     label: "Python (Transformers)",
     language: "python",
-    note: "Install with: pip install transformers torch accelerate",
+    note: isNative1Bit
+      ? "PyTorch fallback for official safetensors checkpoints (dequantizes ternary weights unless using BitNet kernels)."
+      : "Install with: pip install transformers torch accelerate",
     code:
       pipeline === "text-generation"
         ? `from transformers import pipeline
@@ -151,7 +176,9 @@ model = AutoModel.from_pretrained("${repoId}")`,
   };
 
   const vllmSnippet: InstallationSnippet | null =
-    pipeline === "text-generation" && (hardware.parameterBillions ?? 0) >= 7
+    !isNative1Bit &&
+    pipeline === "text-generation" &&
+    (hardware.parameterBillions ?? 0) >= 7
       ? {
           id: "vllm",
           label: "Production Server (vLLM)",
@@ -162,9 +189,15 @@ vllm serve ${repoId} --port 8000 --max-model-len 4096`,
         }
       : null;
 
+  // Native 1.58-bit models ALWAYS prioritize bitnet.cpp first;
   // When verified .gguf files exist, prioritize Local CLI first;
   // when safetensors-only, default to Python (Transformers) / vLLM so the active tab works out-of-the-box!
-  if (isGgufRepo) {
+  if (bitnetCppSnippet) {
+    snippets.push(bitnetCppSnippet);
+    if (!isGgufRepo) {
+      snippets.push(transformersSnippet);
+    }
+  } else if (isGgufRepo) {
     if (llamaCppSnippet) snippets.push(llamaCppSnippet);
     snippets.push(transformersSnippet);
     if (vllmSnippet) snippets.push(vllmSnippet);
@@ -205,7 +238,15 @@ export function customizeSnippetForWizard(
   const ctx = options.contextTokens;
   const kv = options.kvPrecision ?? "fp16";
 
-  if (snippet.id === "llama-cpp") {
+  if (snippet.id === "bitnet-cpp") {
+    if (ctx && ctx > 0) {
+      if (/\s-c\s+\d+/.test(code)) {
+        code = code.replace(/\s-c\s+\d+/, ` -c ${ctx}`);
+      } else {
+        code = `${code} -c ${ctx}`;
+      }
+    }
+  } else if (snippet.id === "llama-cpp") {
     if (ctx && ctx > 0) {
       if (/\s-c\s+\d+/.test(code)) {
         code = code.replace(/\s-c\s+\d+/, ` -c ${ctx}`);
@@ -271,7 +312,7 @@ export function estimateSnippetDownloadBytes(
 ): number | null {
   if (snippet.id === "hosted-api") return 0;
 
-  if (snippet.id === "llama-cpp") {
+  if (snippet.id === "llama-cpp" || snippet.id === "bitnet-cpp") {
     const selectedBytes =
       options.selectedVariant?.checkpointBytes ??
       options.selectedVariant?.weightMemoryBytes ??

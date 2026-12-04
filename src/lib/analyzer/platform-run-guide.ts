@@ -35,6 +35,26 @@ export interface CliExecutionOption {
   readonly osNote: string;
 }
 
+export type SupportedRuntimeId =
+  | "bitnet.cpp"
+  | "llama.cpp"
+  | "ollama"
+  | "lmstudio"
+  | "mlx"
+  | "transformers"
+  | "vllm"
+  | "sentence-transformers"
+  | "diffusers"
+  | "faster-whisper";
+
+export type ComputeTargetId = "cpu-only" | "gpu-offload" | "apple-silicon";
+
+export interface CliRequiredNotice {
+  readonly title: string;
+  readonly summary: string;
+  readonly detail: string | null;
+}
+
 export interface PlatformRunGuide {
   readonly osInfo: OsPlatformCapability;
   readonly executionVerdict: PlatformExecutionVerdict;
@@ -43,6 +63,9 @@ export interface PlatformRunGuide {
   readonly headlineAction: string;
   readonly canUseOnlineNow: boolean;
   readonly storageRequiredLabel: string | null;
+  readonly supportedRuntimes: readonly SupportedRuntimeId[];
+  readonly computeTarget: ComputeTargetId;
+  readonly cliRequiredNotice: CliRequiredNotice | null;
   readonly guiApps: readonly GuiApplicationGuide[];
   readonly cliOptions: readonly CliExecutionOption[];
 }
@@ -51,16 +74,20 @@ function buildGuiAppsForPlatform(
   os: ClientOsFamily,
   repoId: string,
   hasGguf: boolean,
-  isTextGen: boolean,
+  supportedRuntimes: readonly SupportedRuntimeId[],
+  computeTarget: ComputeTargetId,
   verdict: PlatformExecutionVerdict
 ): readonly GuiApplicationGuide[] {
-  if (!isTextGen) {
+  const supportsLmStudio = supportedRuntimes.includes("lmstudio");
+  const supportsOllama = supportedRuntimes.includes("ollama");
+  const supportsMobileGguf = supportedRuntimes.includes("llama.cpp");
+
+  if (!supportsLmStudio && !supportsOllama && !supportsMobileGguf) {
     return [];
   }
 
   if (os === "ios") {
-    if (verdict !== "run-locally") return [];
-    if (/bitnet|1\.58/i.test(repoId)) return [];
+    if (verdict !== "run-locally" || !supportsMobileGguf) return [];
     const apps: GuiApplicationGuide[] = [
       {
         id: "pocketpal-ios",
@@ -99,8 +126,7 @@ function buildGuiAppsForPlatform(
   }
 
   if (os === "android") {
-    if (verdict !== "run-locally") return [];
-    if (/bitnet|1\.58/i.test(repoId)) return [];
+    if (verdict !== "run-locally" || !supportsMobileGguf) return [];
     return [
       {
         id: "pocketpal-android",
@@ -147,9 +173,19 @@ function buildGuiAppsForPlatform(
     ];
   }
 
-  // Desktop OS (macOS, Windows, Linux, unknown)
-  const apps: GuiApplicationGuide[] = [
-    {
+  // Desktop OS (macOS, Windows, Linux, unknown) — rendered strictly from supportedRuntimes + computeTarget
+  const apps: GuiApplicationGuide[] = [];
+  const shortModelName = repoId.split("/")[1] ?? repoId;
+
+  if (supportsLmStudio) {
+    const offloadStep =
+      os === "macos"
+        ? "Click Load Model and verify Metal GPU offload layers before chatting."
+        : computeTarget === "cpu-only"
+          ? "Click Load Model and keep GPU offload at 0 layers for CPU inference before chatting."
+          : "Click Load Model and configure GPU layer offload (CUDA/Vulkan, or CPU fallback) before chatting.";
+
+    apps.push({
       id: "lm-studio",
       name: "LM Studio",
       platformsLabel:
@@ -161,18 +197,23 @@ function buildGuiAppsForPlatform(
               ? "Linux (AppImage)"
               : "macOS · Windows · Linux",
       summary:
-        "Desktop GUI for browsing, downloading, and chatting with local GGUF (and MLX on Mac) models offline.",
+        os === "macos"
+          ? "Desktop GUI for browsing, downloading, and chatting with local GGUF and MLX models offline."
+          : "Desktop GUI for browsing, downloading, and chatting with local GGUF models offline.",
       steps: [
         "Open LM Studio and go to the Discover / Search tab.",
         hasGguf
           ? `Search "${repoId}" (or import your downloaded .gguf file).`
-          : `Search "${repoId.split("/")[1] ?? repoId}" and pick a GGUF${os === "macos" ? " or MLX" : ""} quantization that fits your RAM/VRAM.`,
-        "Click Load Model and verify GPU/Metal offload layers before chatting.",
+          : `Search "${shortModelName}" and pick a GGUF${os === "macos" ? " or MLX" : ""} quantization that fits your RAM/VRAM.`,
+        offloadStep,
       ],
       linkUrl: "https://lmstudio.ai",
       linkLabel: "LM Studio",
-    },
-    {
+    });
+  }
+
+  if (supportsOllama) {
+    apps.push({
       id: "ollama-app",
       name: "Ollama Desktop",
       platformsLabel:
@@ -189,12 +230,12 @@ function buildGuiAppsForPlatform(
         "Install Ollama for your operating system.",
         hasGguf
           ? `Run: ollama run hf.co/${repoId}`
-          : `Pull a matching model tag from Ollama's library or hf.co GGUF mirror.`,
+          : "Pull a matching model tag from Ollama's library or hf.co GGUF mirror.",
       ],
       linkUrl: "https://ollama.com",
       linkLabel: "Ollama",
-    },
-  ];
+    });
+  }
 
   return apps;
 }
@@ -234,17 +275,19 @@ export function buildPlatformRunGuide(options: {
 
   const cliOptions: CliExecutionOption[] = installation.map((snippet) => {
     const backendGuess =
-      snippet.id === "llama-cpp"
-        ? "llama.cpp"
-        : snippet.id === "vllm"
-          ? "vllm"
-          : snippet.id === "ollama"
-            ? "ollama"
-            : snippet.id === "sentence-transformers"
-              ? "sentence-transformers"
-              : snippet.id === "transformers" || snippet.id === "transformers-asr"
-                ? "transformers"
-                : null;
+      snippet.id === "bitnet-cpp"
+        ? "bitnet.cpp"
+        : snippet.id === "llama-cpp"
+          ? "llama.cpp"
+          : snippet.id === "vllm"
+            ? "vllm"
+            : snippet.id === "ollama"
+              ? "ollama"
+              : snippet.id === "sentence-transformers"
+                ? "sentence-transformers"
+                : snippet.id === "transformers" || snippet.id === "transformers-asr"
+                  ? "transformers"
+                  : null;
 
     if (!backendGuess) {
       return {
@@ -262,11 +305,73 @@ export function buildPlatformRunGuide(options: {
     };
   });
 
+  const isNative1Bit =
+    Boolean(compatibility?.selectedVariant?.supportedBackends.includes("bitnet.cpp")) ||
+    installation.some((s) => s.id === "bitnet-cpp") ||
+    /bitnet|b1\.58|1\.58-?bit|ternary/i.test(
+      `${repoId} ${taxonomy.architecture ?? ""} ${taxonomy.modelType ?? ""} ${hardware.nativePrecision ?? ""} ${taxonomy.quantizationFormat ?? ""}`
+    );
+
+  const selectedVariantBackends =
+    compatibility?.selectedVariant?.supportedBackends ?? [];
+
+  const isMlxOnly =
+    Boolean(taxonomy.quantizationFormat?.toLowerCase().includes("mlx")) ||
+    /(?:^|\/|[-_])mlx(?:$|[-_])/i.test(repoId) ||
+    (selectedVariantBackends.length > 0 &&
+      selectedVariantBackends.every((b) => b === "mlx"));
+
+  const supportedRuntimes: SupportedRuntimeId[] = (() => {
+    if (isNative1Bit) {
+      const hasTransformers =
+        installation.some((s) => s.id === "transformers") ||
+        selectedVariantBackends.includes("transformers");
+      return hasTransformers ? ["bitnet.cpp", "transformers"] : ["bitnet.cpp"];
+    }
+    if (isMlxOnly) {
+      return ["mlx"];
+    }
+    if (taxonomy.workloadFamily === "embedding") {
+      return ["sentence-transformers", "transformers"];
+    }
+    if (taxonomy.workloadFamily === "classifier") {
+      return ["transformers"];
+    }
+    if (taxonomy.workloadFamily === "diffusion") {
+      return ["diffusers", "transformers"];
+    }
+    if (taxonomy.workloadFamily === "audio") {
+      return /whisper/i.test(`${repoId} ${taxonomy.architecture ?? ""}`)
+        ? ["faster-whisper", "transformers"]
+        : ["transformers"];
+    }
+    if (
+      !isTextGen ||
+      (selectedVariantBackends.length === 1 &&
+        selectedVariantBackends[0] === "transformers")
+    ) {
+      return ["transformers"];
+    }
+    const runtimes: SupportedRuntimeId[] = ["llama.cpp", "ollama", "lmstudio", "transformers"];
+    if (osFamily === "macos") runtimes.push("mlx");
+    if (installation.some((s) => s.id === "vllm")) runtimes.push("vllm");
+    return runtimes;
+  })();
+
+  const computeTarget: ComputeTargetId = isNative1Bit
+    ? "cpu-only"
+    : osFamily === "macos"
+      ? "apple-silicon"
+      : compatibility?.deviceClass === "cpu_only"
+        ? "cpu-only"
+        : "gpu-offload";
+
   // Determine honest execution verdict & plain-English next action (never promise fake steps!)
   let executionVerdict: PlatformExecutionVerdict = "run-locally";
   let verdictLabel = `Ready to run on ${osInfo.label}`;
-  let verdictSummary =
-    "Memory, format, and runtime match this machine. Make sure you have enough free storage before downloading.";
+  let verdictSummary = isNative1Bit
+    ? "Memory, format, and CPU lookup-table runtime (bitnet.cpp) match this machine. Make sure you have enough free storage before downloading."
+    : "Memory, format, and runtime match this machine. Make sure you have enough free storage before downloading.";
   let headlineAction =
     "Use an easy app (LM Studio / Ollama) or copy the terminal command below.";
   const canUseOnlineNow = hostedInference.available;
@@ -316,7 +421,9 @@ export function buildPlatformRunGuide(options: {
     executionVerdict = "needs-smaller-quant";
     verdictLabel = "Switch to a compressed (4-bit) runtime to fit";
     verdictSummary =
-      "The full-size 16-bit files won't fit comfortably here. Run the 4-bit quantized version instead (llama.cpp / Ollama / MLX).";
+      osFamily === "macos"
+        ? "The full-size 16-bit files won't fit comfortably here. Run the 4-bit quantized version instead (llama.cpp / Ollama / MLX)."
+        : "The full-size 16-bit files won't fit comfortably here. Run the 4-bit quantized version instead (llama.cpp / Ollama).";
     headlineAction =
       "Switch the runtime above to llama.cpp or Ollama, or pull the Q4 version directly.";
   } else if (osInfo.isMobile) {
@@ -327,7 +434,23 @@ export function buildPlatformRunGuide(options: {
       installedGiB,
       osFamily === "ios" ? "ios" : "android"
     ).maxParamBillions;
-    if (!isTextGen) {
+    if (isNative1Bit) {
+      if (osFamily === "android") {
+        verdictLabel = "Runs on Android via Termux + bitnet.cpp (CLI setup)";
+        verdictSummary =
+          "PocketPal AI and Ollama cannot load i2_s 1.58-bit ternary GGUFs. Compile microsoft/BitNet inside Termux + proot-distro Debian on ARM64, or run on desktop.";
+        headlineAction =
+          "PocketPal AI does not support i2_s yet — compile bitnet.cpp via Termux on Android, or use a desktop host.";
+      } else {
+        executionVerdict = "needs-remote-or-desktop";
+        verdictLabel = "No App Store runner for BitNet i2_s yet";
+        verdictSummary =
+          "PocketPal AI and standard iOS GGUF apps only support llama.cpp weights, not Microsoft's custom i2_s ternary format.";
+        headlineAction = canUseOnlineNow
+          ? "Use it online from your phone, or run bitnet.cpp on your PC / Mac / Linux machine."
+          : "Run microsoft/BitNet (bitnet.cpp) on your PC, Mac, or Linux machine instead.";
+      }
+    } else if (!isTextGen) {
       executionVerdict = "needs-remote-or-desktop";
       verdictLabel = `Won't run on ${osInfo.label}`;
       verdictSummary = `${taxonomy.taskLabel} models need desktop Python libraries that aren't available natively on phones.`;
@@ -384,12 +507,50 @@ export function buildPlatformRunGuide(options: {
     osFamily,
     repoId,
     hasGguf,
-    isTextGen,
+    supportedRuntimes,
+    computeTarget,
     executionVerdict
   );
 
-  if (!osInfo.isMobile && executionVerdict === "run-locally" && guiApps.length === 0) {
-    headlineAction = "Run the Terminal / Python command below on your machine.";
+  let cliRequiredNotice: CliRequiredNotice | null = null;
+  if (!osInfo.isMobile && guiApps.length === 0 && executionVerdict === "run-locally") {
+    if (isNative1Bit) {
+      cliRequiredNotice = {
+        title: "CLI / custom runtime required",
+        summary:
+          "No official one-click GUI app — BitNet uses a custom 1.58-bit ternary format (i2_s) built for microsoft/BitNet (bitnet.cpp) CPU kernels, not standard llama.cpp.",
+        detail:
+          osFamily === "windows"
+            ? "LM Studio and Ollama Desktop fail to load i2_s files. On Windows, run bitnet.cpp inside WSL2 (Ubuntu, recommended) or build natively with Visual Studio Build Tools, Clang/LLVM, CMake, and Python."
+            : "LM Studio and Ollama Desktop cannot load i2_s files. Clone and run microsoft/BitNet (bitnet.cpp) using the terminal setup below.",
+      };
+      headlineAction =
+        osFamily === "windows"
+          ? "Use bitnet.cpp in Terminal / Code below (via WSL2 Ubuntu or VS Build Tools + Clang + CMake) — LM Studio & Ollama cannot load i2_s."
+          : "Use bitnet.cpp in Terminal / Code below — LM Studio & Ollama cannot load i2_s.";
+    } else if (isMlxOnly) {
+      cliRequiredNotice = {
+        title: "Apple Silicon MLX runtime required",
+        summary:
+          "This repository packages Apple MLX weights rather than standard cross-platform GGUF files.",
+        detail:
+          osFamily === "macos"
+            ? "Run with Apple's mlx-lm toolkit or LM Studio's Mac MLX engine."
+            : `MLX targets Apple Silicon Macs and cannot run in LM Studio or Ollama on ${osInfo.label}.`,
+      };
+      headlineAction =
+        osFamily === "macos"
+          ? "Run via MLX on Apple Silicon below."
+          : `Switch to Apple Silicon macOS or choose a standard GGUF / safetensors model for ${osInfo.label}.`;
+    } else {
+      cliRequiredNotice = {
+        title: "Terminal / Python runtime required",
+        summary:
+          "This model runs through Python / CLI libraries rather than LM Studio or Ollama Desktop.",
+        detail: null,
+      };
+      headlineAction = "Run the Terminal / Python command below on your machine.";
+    }
   }
 
   return {
@@ -400,6 +561,9 @@ export function buildPlatformRunGuide(options: {
     headlineAction,
     canUseOnlineNow,
     storageRequiredLabel,
+    supportedRuntimes,
+    computeTarget,
+    cliRequiredNotice,
     guiApps,
     cliOptions,
   };
