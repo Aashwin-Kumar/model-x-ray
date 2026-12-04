@@ -584,13 +584,13 @@ export function ModelXRayApp() {
       {/* Minimal responsive top bar with 3-tool segmented switcher */}
       <nav
         aria-label="Primary"
-        className="mx-auto grid max-w-6xl grid-cols-2 items-center gap-x-3 gap-y-2.5 px-4 py-3.5 sm:px-6 sm:py-5 md:grid-cols-[1fr_auto_1fr]"
+        className="mx-auto grid max-w-6xl grid-cols-2 items-center gap-x-4 gap-y-5 px-5 pb-3 pt-5 sm:px-6 sm:pb-5 sm:pt-7 md:grid-cols-[1fr_auto_1fr] md:gap-x-8"
       >
         <button
           type="button"
           onClick={handleReset}
           aria-label="MODELXRAY home"
-          className="order-1 justify-self-start shrink-0 cursor-pointer select-none text-[var(--text-primary)] outline-none focus:outline-none"
+          className="order-1 shrink-0 cursor-pointer select-none justify-self-start text-[var(--text-primary)] outline-none focus:outline-none"
         >
           <ModelXRayLogo className="h-[20px] w-auto sm:h-[26px]" />
         </button>
@@ -598,7 +598,7 @@ export function ModelXRayApp() {
         <div
           role="group"
           aria-label="Switch tool"
-          className="order-3 col-span-2 grid w-full grid-cols-3 items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 md:order-2 md:col-span-1 md:inline-flex md:w-auto md:justify-self-center"
+          className="order-3 col-span-2 grid w-full grid-cols-3 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 md:order-2 md:col-span-1 md:inline-flex md:w-auto md:justify-self-center"
         >
           <button
             type="button"
@@ -635,12 +635,12 @@ export function ModelXRayApp() {
         </div>
       </nav>
 
-      <main className="mx-auto max-w-6xl px-4 pb-24 sm:px-6">
+      <main className="mx-auto max-w-6xl px-5 pb-16 sm:px-6 sm:pb-24">
         {/* Hero */}
         <section
           aria-label="Search any model"
           className={`mx-auto max-w-3xl text-center transition-all duration-300 ${
-            hasResultsView ? "pb-5 pt-1 sm:pb-6" : "pb-10 pt-8 sm:pb-14 sm:pt-20"
+            hasResultsView ? "pb-5 pt-3 sm:pb-6 sm:pt-2" : "pb-12 pt-12 sm:pb-16 sm:pt-20"
           }`}
         >
           {!hasResultsView && (
@@ -650,14 +650,14 @@ export function ModelXRayApp() {
                 <br />
                 Before You Run It
               </h1>
-              <p className="font-body-alt mx-auto mt-4 max-w-md text-[15px] font-normal leading-[1.6] text-balance text-[var(--text-secondary)] sm:mt-5 sm:max-w-xl sm:text-xl sm:leading-relaxed">
+              <p className="font-body-alt mx-auto mt-5 max-w-md text-[15px] font-normal leading-[1.6] text-balance text-[var(--text-secondary)] sm:mt-6 sm:max-w-xl sm:text-xl sm:leading-relaxed">
                 Paste a model link or search a name to see if it fits your device,
                 what it does best, and how you can use it.
               </p>
             </>
           )}
 
-          <div className={hasResultsView ? "" : "mt-7 sm:mt-9"}>
+          <div className={hasResultsView ? "" : "mt-9 sm:mt-10"}>
             <SearchBar
               value={input}
               onChange={setInput}
