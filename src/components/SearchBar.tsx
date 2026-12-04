@@ -10,7 +10,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 import Link from "next/link";
-import { ArrowRight, ArrowUpRight, Building2, Clock, Loader2, Search, ShieldCheck, Sparkles, X } from "lucide-react";
+import { ArrowRight, ArrowUpRight, Building2, Clock, Download, Loader2, Search, ShieldCheck, Sparkles, X } from "lucide-react";
 import type { CompanyOrgSearchHit } from "@/lib/company-profile";
 import { normalizeModelInput } from "@/lib/analyzer/normalize";
 import {
@@ -543,11 +543,17 @@ export function SearchBar({
                                 />
                               )}
                             </div>
-                            <p className="font-tech truncate text-[11px] text-[var(--text-muted)]">
-                              {item.taskLabel}
-                              {item.downloads30d > 0
-                                ? ` · ${formatCompactCount(item.downloads30d)} dl/30d`
-                                : ""}
+                            <p className="font-tech flex items-center gap-2 truncate text-[11px] text-[var(--text-muted)]">
+                              <span className="truncate">{item.taskLabel}</span>
+                              {item.downloads30d > 0 && (
+                                <span
+                                  title="30-day downloads"
+                                  className="inline-flex shrink-0 items-center gap-1"
+                                >
+                                  <Download className="h-3 w-3 text-[var(--accent)]" aria-hidden="true" />
+                                  <span>{formatCompactCount(item.downloads30d)}</span>
+                                </span>
+                              )}
                             </p>
                           </div>
                           {item.parameterDisplay !== "Unknown" && (

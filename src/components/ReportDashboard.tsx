@@ -1461,8 +1461,13 @@ export function ReportDashboard({
                         Needs {usableMemGb} GB ({precisionTag})
                       </span>
                     )}
-                    <span className="shrink-0 font-medium text-[var(--text-muted)]">
-                      {formatCompact(alt.downloads30d)} / 30d
+                    <span
+                      title="30-day downloads"
+                      aria-label={`${formatCompact(alt.downloads30d)} 30-day downloads`}
+                      className="inline-flex shrink-0 items-center gap-1 font-medium text-[var(--text-muted)]"
+                    >
+                      <Download className="h-3 w-3 text-[var(--accent)]" aria-hidden="true" />
+                      <span>{formatCompact(alt.downloads30d)}</span>
                     </span>
                   </div>
                 </div>

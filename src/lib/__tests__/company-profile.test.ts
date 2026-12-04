@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  cleanDisplayText,
   fetchCompanyProfile,
   normalizeOrgAvatar,
   searchHuggingFaceCompanies,
@@ -346,5 +347,129 @@ describe("Hugging Face Company Profiles", () => {
     );
     const missing = await fetchCompanyProfile("definitely-not-a-real-org-99999");
     expect(missing).toBeNull();
+  });
+
+  it("strips stray backslashes and escape artifacts cleanly via cleanDisplayText", () => {
+    expect(cleanDisplayText('AI\\nLab \\"Meta\\" \\\\ research\\tteam')).toBe(
+      'AI Lab "Meta" research team'
+    );
+    expect(cleanDisplayText("   ")).toBeNull();
+    expect(cleanDisplayText(null)).toBeNull();
+  });
+
+  it("surfaces verified origin, hosted OpenRouter models, and honest limited-data notice when HF has 0 models", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/api/organizations/anthropic/overview")) {
+        return new Response(
+          JSON.stringify({
+            name: "Anthropic",
+            fullname: "Anthropic",
+            isVerified: true,
+            plan: "enterprise",
+            numModels: 0,
+            numDatasets: 15,
+            numSpaces: 0,
+            numPapers: 5,
+            numFollowers: 6040,
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes("openrouter.ai/api/v1/models")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: "anthropic/claude-sonnet-4",
+                name: "Anthropic: Claude Sonnet 4",
+                context_length: 200000,
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const profile = await fetchCompanyProfile("anthropic");
+    expect(profile).not.toBeNull();
+    expect(profile!.org.origin?.code).toBe("US");
+    expect(profile!.org.origin?.countryName).toBe("United States");
+    expect(profile!.org.origin?.hqCity).toBe("San Francisco");
+    expect(profile!.org.officialWebsiteUrl).toBe("https://www.anthropic.com");
+    expect(profile!.hostedApiModels.length).toBeGreaterThan(0);
+    expect(profile!.hostedApiModels[0]?.id).toBe("anthropic/claude-sonnet-4");
+    expect(profile!.limitedDataNotice).toContain("closed-weight or API-hosted");
+    expect(profile!.limitedDataNotice).not.toMatch(/Hugging Face|OpenRouter|OpenAlex/i);
+    expect(profile!.apiLimitations.join(" ")).not.toMatch(/Hugging Face|OpenRouter|OpenAlex/i);
+  });
+
+  it("classifies model accessStatus accurately and resolves THUDM background to Tsinghua University", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/api/organizations/THUDM/overview")) {
+        return new Response(
+          JSON.stringify({
+            name: "THUDM",
+            fullname: "THUDM",
+            isVerified: true,
+            numModels: 112,
+            numDatasets: 12,
+            numSpaces: 3,
+            numPapers: 20,
+            numFollowers: 4200,
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes("/api/models?author=THUDM&sort=downloads")) {
+        return new Response(
+          JSON.stringify([
+            {
+              id: "THUDM/chatglm3-6b",
+              pipeline_tag: "text-generation",
+              downloads: 120_000,
+              likes: 1500,
+              gated: false,
+              tags: ["license:apache-2.0"],
+            },
+            {
+              id: "THUDM/restricted-demo",
+              pipeline_tag: "text-generation",
+              downloads: 10_000,
+              likes: 100,
+              gated: "manual",
+              tags: ["license:llama3.1"],
+            },
+          ]),
+          { status: 200 }
+        );
+      }
+      if (url.includes("en.wikipedia.org/api/rest_v1/page/summary/Tsinghua_University")) {
+        return new Response(
+          JSON.stringify({
+            title: "Tsinghua University",
+            description: "Public university in Beijing, China",
+            extract: "Tsinghua University is a public research university in Beijing, China.",
+            content_urls: {
+              desktop: { page: "https://en.wikipedia.org/wiki/Tsinghua_University" },
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const profile = await fetchCompanyProfile("THUDM");
+    expect(profile).not.toBeNull();
+    expect(profile!.org.entityType).toBe("university");
+    expect(profile!.externalReference?.title).toBe("Tsinghua University");
+    expect(profile!.externalReference?.summary).toContain("research university in Beijing");
+    expect(profile!.topModels[0]?.accessStatus).toBe("open-source");
+    expect(profile!.topModels[0]?.licenseDisplay).toBe("Apache License 2.0");
+    expect(profile!.topModels[1]?.accessStatus).toBe("restricted-access");
   });
 });

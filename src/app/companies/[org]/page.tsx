@@ -90,37 +90,28 @@ export default async function CompanyProfilePage({
       <SubpageNav />
 
       <main className="mx-auto max-w-6xl space-y-6 px-4 pb-20 pt-2 sm:px-6">
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex flex-wrap items-center gap-2">
-            <Link
-              href="/"
-              className="font-tech uppercase tracking-wider text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
-            >
-              Home
-            </Link>
-            <span aria-hidden="true" className="text-[var(--text-muted)]">
-              ·
-            </span>
-            <Link
-              href="/companies"
-              className="font-tech uppercase tracking-wider text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
-            >
-              Companies
-            </Link>
-            <span aria-hidden="true" className="text-[var(--text-muted)]">
-              ·
-            </span>
-            <span className="font-tech uppercase tracking-wider text-[var(--accent-text)]">
-              {profile.org.fullname}
-            </span>
-          </div>
-
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <Link
+            href="/"
+            className="font-tech uppercase tracking-wider text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
+          >
+            Home
+          </Link>
+          <span aria-hidden="true" className="text-[var(--text-muted)]">
+            ·
+          </span>
           <Link
             href="/companies"
-            className="font-tech text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--accent-text)]"
+            className="font-tech uppercase tracking-wider text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
           >
-            ← All Companies
+            Companies
           </Link>
+          <span aria-hidden="true" className="text-[var(--text-muted)]">
+            ·
+          </span>
+          <span className="font-tech uppercase tracking-wider text-[var(--accent-text)]">
+            {profile.org.fullname}
+          </span>
         </div>
 
         <CompanyProfileView profile={profile} />

@@ -3,17 +3,41 @@
 import { useState } from "react";
 import Link from "next/link";
 import {
+  Activity,
   ArrowRight,
   ArrowUpRight,
+  BookOpen,
+  Box,
   Building2,
+  Clock,
+  Database,
+  Download,
   ExternalLink,
+  FileText,
+  GitBranch,
+  GitPullRequest,
   Globe,
+  Heart,
+  Info,
+  LayoutGrid,
+  Layers,
+  Lock,
+  MessageSquare,
+  Newspaper,
   ShieldCheck,
+  Sparkles,
+  TrendingUp,
+  Unlock,
+  UserCheck,
+  Users,
+  Zap,
 } from "lucide-react";
 import type {
   CompanyPortfolioModel,
   CompanyProfile,
+  ModelAccessStatus,
 } from "@/lib/company-profile";
+import { CountryFlag } from "./CountryFlag";
 
 function formatCompact(value: number): string {
   return new Intl.NumberFormat("en-US", {
@@ -43,62 +67,156 @@ type ProfileTab =
 
 type ModelAccessFilter = "open" | "all";
 
-function ModelListRow({
+function AccessStatusBadge({
+  status,
+}: {
+  readonly status: ModelAccessStatus | "closed-source";
+}) {
+  switch (status) {
+    case "open-source":
+      return (
+        <span className="font-tech inline-flex shrink-0 items-center gap-1 rounded-xs bg-[var(--accent-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent-text)]">
+          <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+          <span>Open Source</span>
+        </span>
+      );
+    case "open-weights":
+      return (
+        <span className="font-tech inline-flex shrink-0 items-center gap-1 rounded-xs border border-[var(--accent-border)]/40 bg-[var(--accent-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent-text)]">
+          <Unlock className="h-3 w-3" aria-hidden="true" />
+          <span>Open Weights</span>
+        </span>
+      );
+    case "restricted-access":
+      return (
+        <span className="font-tech inline-flex shrink-0 items-center gap-1 rounded-xs bg-[var(--warn-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--warn-text)]">
+          <Lock className="h-3 w-3" aria-hidden="true" />
+          <span>Restricted Access</span>
+        </span>
+      );
+    case "closed-source":
+      return (
+        <span className="font-tech inline-flex shrink-0 items-center gap-1 rounded-xs bg-[var(--badge-negative-bg)] px-2 py-0.5 text-[10px] font-semibold text-[var(--badge-negative-text)]">
+          <Zap className="h-3 w-3 text-[var(--accent)]" aria-hidden="true" />
+          <span>Closed Source</span>
+        </span>
+      );
+    case "open-access":
+    default:
+      return (
+        <span className="font-tech inline-flex shrink-0 items-center gap-1 rounded-xs border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 py-0.5 text-[10px] font-semibold text-[var(--text-secondary)]">
+          <Globe className="h-3 w-3" aria-hidden="true" />
+          <span>Open Access</span>
+        </span>
+      );
+  }
+}
+
+function ModelWorkCard({
   model,
+  rank,
   dateLabel,
 }: {
   readonly model: CompanyPortfolioModel;
+  readonly rank?: number;
   readonly dateLabel?: string;
 }) {
   const updated = formatDateShort(model.lastModified ?? model.createdAt);
+  const rankTag =
+    typeof rank === "number" ? `#${String(rank).padStart(2, "0")}` : null;
 
   return (
-    <div className="group flex items-center justify-between gap-2 transition-colors hover:bg-[var(--bg-surface)]/70">
-      <Link
-        href={model.inspectPath}
-        className="flex min-w-0 flex-1 flex-col gap-1 px-4 py-3 text-left sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-5 sm:py-3.5"
-      >
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-            <span className="truncate text-sm font-semibold text-[var(--text-primary)] transition-colors group-hover:text-[var(--accent-text)] sm:text-[15px]">
-              {model.modelName}
+    <article className="group flex min-w-0 flex-col justify-between overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] transition-colors duration-150 hover:border-[var(--accent-border)] hover:bg-[var(--bg-surface)]/40">
+      {/* Top Spec Strip: Rank + Task + Access Status */}
+      <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/75 px-4 py-2">
+        <div className="flex min-w-0 items-center gap-2">
+          {rankTag && (
+            <span className="font-tech shrink-0 rounded-xs bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--accent-text)]">
+              {rankTag}
             </span>
-            {model.gated && (
-              <span className="font-tech text-[10px] text-[var(--text-muted)]">
-                License approval
+          )}
+          <span className="font-tech truncate text-[11px] font-medium text-[var(--text-secondary)]">
+            {model.taskLabel}
+          </span>
+        </div>
+        <AccessStatusBadge status={model.accessStatus} />
+      </div>
+
+      {/* Main Model Identity & Spec Meta */}
+      <div className="flex flex-1 items-start justify-between gap-3 px-4 py-3.5">
+        <Link
+          href={model.inspectPath}
+          className="min-w-0 flex-1 space-y-1.5 text-left"
+        >
+          <h3 className="truncate text-[15px] font-semibold leading-snug text-[var(--text-primary)] transition-colors group-hover:text-[var(--accent-text)]">
+            {model.modelName}
+          </h3>
+          <div className="font-tech flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[var(--text-muted)]">
+            {model.licenseDisplay && (
+              <span className="truncate text-[var(--text-secondary)]">
+                {model.licenseDisplay}
+              </span>
+            )}
+            {model.licenseDisplay && (model.libraryName || updated) && (
+              <span aria-hidden="true">·</span>
+            )}
+            {model.libraryName && <span>{model.libraryName}</span>}
+            {model.libraryName && updated && <span aria-hidden="true">·</span>}
+            {updated && (
+              <span>
+                {dateLabel ?? "Updated"} {updated}
               </span>
             )}
           </div>
-          <p className="font-tech mt-0.5 truncate text-[11px] text-[var(--text-muted)]">
-            {model.taskLabel}
-            {model.libraryName ? ` · ${model.libraryName}` : ""}
-            {updated ? ` · ${dateLabel ?? "Updated"} ${updated}` : ""}
-          </p>
-        </div>
+        </Link>
 
-        <div className="flex shrink-0 items-center gap-4 font-tech text-[11px] tabular-nums text-[var(--text-secondary)]">
-          <span>{formatCompact(model.downloads30d)} dl/30d</span>
-          <span className="text-[var(--text-muted)]">
-            {formatCompact(model.likes)} likes
-          </span>
-          <span className="hidden items-center gap-1 font-medium text-[var(--accent-text)] opacity-0 transition-opacity group-hover:opacity-100 md:inline-flex">
-            <span>Inspect</span>
-            <ArrowRight className="h-3 w-3" aria-hidden="true" />
-          </span>
-        </div>
-      </Link>
+        <a
+          href={model.hubUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          title={`Open ${model.repoId} external repository`}
+          aria-label={`Open ${model.repoId} external repository`}
+          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] transition-colors hover:border-[var(--border-hover)] hover:text-[var(--text-primary)]"
+        >
+          <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+        </a>
+      </div>
 
-      <a
-        href={model.hubUrl}
-        target="_blank"
-        rel="noopener noreferrer"
-        title={`Open ${model.repoId} external repository`}
-        aria-label={`Open ${model.repoId} external repository`}
-        className="mr-2 inline-flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center rounded-sm text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] sm:mr-3"
+      {/* Footer Telemetry & Inspect Link */}
+      <Link
+        href={model.inspectPath}
+        className="flex items-center justify-between gap-3 border-t border-[var(--border-subtle)] px-4 py-2.5 font-tech text-[11px] tabular-nums"
       >
-        <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
-      </a>
-    </div>
+        <div className="flex items-center gap-3.5 text-[var(--text-secondary)]">
+          <span
+            title="30-day downloads"
+            aria-label={`${formatCompact(model.downloads30d)} 30-day downloads`}
+            className="inline-flex items-center gap-1"
+          >
+            <Download className="h-3 w-3 text-[var(--accent)]" aria-hidden="true" />
+            <span className="font-medium text-[var(--text-primary)]">
+              {formatCompact(model.downloads30d)}
+            </span>
+            <span className="text-[var(--text-muted)]">/ 30d</span>
+          </span>
+          <span
+            title="Likes"
+            aria-label={`${formatCompact(model.likes)} likes`}
+            className="inline-flex items-center gap-1"
+          >
+            <Heart className="h-3 w-3 fill-[var(--accent)] text-[var(--accent)]" aria-hidden="true" />
+            <span className="font-medium text-[var(--text-primary)]">
+              {formatCompact(model.likes)}
+            </span>
+          </span>
+        </div>
+
+        <span className="inline-flex items-center gap-1 font-medium text-[var(--accent-text)] transition-transform group-hover:translate-x-0.5">
+          <span>Inspect fit</span>
+          <ArrowRight className="h-3 w-3" aria-hidden="true" />
+        </span>
+      </Link>
+    </article>
   );
 }
 
@@ -111,6 +229,7 @@ export function CompanyProfileView({ profile }: CompanyProfileViewProps) {
     org,
     topModels,
     recentModels,
+    hostedApiModels,
     topDatasets,
     topSpaces,
     collections,
@@ -121,8 +240,26 @@ export function CompanyProfileView({ profile }: CompanyProfileViewProps) {
     sisterOpenOrg,
     sisterOpenModels,
     externalReference,
+    limitedDataNotice,
     apiLimitations,
   } = profile;
+
+  const websiteUrl =
+    org.officialWebsiteUrl ?? externalReference?.officialWebsiteUrl ?? null;
+
+  const entityTypeLabel =
+    org.entityType === "university"
+      ? "University Lab"
+      : org.entityType === "research_consortium"
+        ? "Research Consortium"
+        : "AI Company";
+
+  const originLabel = org.origin
+    ? org.origin.hqCity &&
+      org.origin.hqCity.toLowerCase() !== org.origin.countryName.toLowerCase()
+      ? `${org.origin.hqCity}, ${org.origin.countryName}`
+      : org.origin.countryName
+    : null;
 
   const openTopModels = topModels.filter((m) => !m.gated);
   const openRecentModels = recentModels.filter((m) => !m.gated);
@@ -151,20 +288,28 @@ export function CompanyProfileView({ profile }: CompanyProfileViewProps) {
   const tabs: Array<{
     readonly id: ProfileTab;
     readonly label: string;
+    readonly Icon: typeof LayoutGrid;
     readonly count?: number;
   }> = [
-    { id: "overview", label: "Overview" },
-    { id: "models", label: "Models", count: org.numModels },
-    { id: "datasets", label: "Datasets", count: org.numDatasets },
-    { id: "spaces", label: "Spaces", count: org.numSpaces },
+    { id: "overview", label: "Overview", Icon: LayoutGrid },
+    {
+      id: "models",
+      label: "Models",
+      Icon: Box,
+      count: org.numModels > 0 ? org.numModels : hostedApiModels.length,
+    },
+    { id: "datasets", label: "Datasets", Icon: Database, count: org.numDatasets },
+    { id: "spaces", label: "Spaces", Icon: Sparkles, count: org.numSpaces },
     {
       id: "research",
       label: "Papers & Series",
+      Icon: BookOpen,
       count: papers.length + collections.length,
     },
     {
       id: "activity",
       label: "Activity",
+      Icon: Activity,
       count: recentActivities.length + blogPosts.length,
     },
   ];
@@ -185,7 +330,7 @@ export function CompanyProfileView({ profile }: CompanyProfileViewProps) {
                   alt={`${org.fullname} logo`}
                   width={56}
                   height={56}
-                  className="h-12 w-12 shrink-0 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] object-cover sm:h-14 sm:w-14"
+                  className="h-12 w-12 shrink-0 rounded-md border border-[var(--border-subtle)] bg-white p-1 object-contain sm:h-14 sm:w-14"
                 />
               ) : (
                 <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] sm:h-14 sm:w-14">
@@ -193,34 +338,59 @@ export function CompanyProfileView({ profile }: CompanyProfileViewProps) {
                 </div>
               )}
 
-              <div className="min-w-0 space-y-1">
-                <h1 className="font-display text-3xl uppercase leading-[1.02] tracking-[0.02em] text-[var(--text-primary)] sm:text-5xl">
-                  {org.fullname}
-                </h1>
-                <div className="font-tech flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[var(--text-muted)]">
-                  <span>@{org.name}</span>
+              <div className="min-w-0 space-y-2.5">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <h1 className="font-display text-3xl uppercase leading-[1.02] tracking-[0.02em] text-[var(--text-primary)] sm:text-5xl">
+                    {org.fullname}
+                  </h1>
                   {org.isVerified && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span className="inline-flex items-center gap-1 text-[var(--accent-text)]">
-                        <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                        Verified Organization
-                      </span>
-                    </>
+                    <span className="font-tech inline-flex items-center gap-1 rounded-xs border border-[var(--accent-border)]/40 bg-[var(--accent-soft)] px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--accent-text)]">
+                      <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+                      <span>Verified</span>
+                    </span>
                   )}
+                  {org.numModels === 0 && (
+                    <span className="font-tech inline-flex items-center gap-1 rounded-xs bg-[var(--badge-negative-bg)] px-2 py-0.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--badge-negative-text)]">
+                      <Lock className="h-3 w-3" aria-hidden="true" />
+                      <span>No Open Weights</span>
+                    </span>
+                  )}
+                </div>
+
+                {/* Structured Spec Chips (clean alignment without wrapping dots) */}
+                <div className="font-tech flex flex-wrap items-center gap-2 text-[11px]">
+                  <span className="inline-flex items-center rounded-xs border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[var(--text-secondary)]">
+                    @{org.name}
+                  </span>
+
+                  {org.origin && originLabel && (
+                    <span
+                      title={`Origin: ${originLabel}`}
+                      className="inline-flex items-center gap-1.5 rounded-xs border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[var(--text-primary)]"
+                    >
+                      <CountryFlag code={org.origin.code} />
+                      <span>{originLabel}</span>
+                    </span>
+                  )}
+
+                  <span className="inline-flex items-center gap-1 rounded-xs border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[var(--text-secondary)]">
+                    <Building2 className="h-3 w-3 text-[var(--text-muted)]" aria-hidden="true" />
+                    <span>{entityTypeLabel}</span>
+                  </span>
+
                   {org.plan && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span>{org.plan}</span>
-                    </>
+                    <span className="inline-flex items-center rounded-xs border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 capitalize text-[var(--text-muted)]">
+                      {org.plan}
+                    </span>
                   )}
+
                   {org.verifiedEmailDomains.map((domain) => (
                     <span
                       key={domain}
-                      className="inline-flex items-center gap-1 text-[var(--text-secondary)]"
+                      className="inline-flex items-center gap-1 rounded-xs border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[var(--text-secondary)]"
                     >
-                      <span aria-hidden="true">·</span>
-                      {domain}
+                      <Globe className="h-3 w-3 text-[var(--text-muted)]" aria-hidden="true" />
+                      <span>{domain}</span>
                     </span>
                   ))}
                 </div>
@@ -229,15 +399,15 @@ export function CompanyProfileView({ profile }: CompanyProfileViewProps) {
 
             {/* Understated External Links (no bright green CTA wall) */}
             <div className="flex flex-wrap items-center gap-2 sm:shrink-0">
-              {externalReference?.officialWebsiteUrl && (
+              {websiteUrl && (
                 <a
-                  href={externalReference.officialWebsiteUrl}
+                  href={websiteUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  title="Official website retrieved via Wikidata"
+                  title="Official website"
                   className="font-tech inline-flex min-h-[36px] items-center gap-1.5 rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-hover)] hover:text-[var(--accent-text)]"
                 >
-                  <Globe className="h-3.5 w-3.5 text-[var(--text-muted)]" aria-hidden="true" />
+                  <Globe className="h-3.5 w-3.5 text-[var(--accent-text)]" aria-hidden="true" />
                   <span>Website</span>
                   <ExternalLink className="h-3 w-3 opacity-70" aria-hidden="true" />
                 </a>
@@ -259,8 +429,9 @@ export function CompanyProfileView({ profile }: CompanyProfileViewProps) {
             <div className="space-y-3 pt-1">
               {org.details && (
                 <div className="border-l-2 border-[var(--accent-border)] pl-3.5">
-                  <p className="font-tech text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--accent-text)]">
-                    Organization Bio
+                  <p className="font-tech inline-flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--accent-text)]">
+                    <FileText className="h-3 w-3" aria-hidden="true" />
+                    <span>Organization Bio</span>
                   </p>
                   <p className="mt-1 text-sm leading-relaxed text-[var(--text-primary)]">
                     {org.details}
@@ -271,8 +442,9 @@ export function CompanyProfileView({ profile }: CompanyProfileViewProps) {
               {externalReference?.summary && (
                 <div className="border-l-2 border-[var(--border-subtle)] pl-3.5">
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                    <span className="font-tech text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]">
-                      Background ({externalReference.sourceName})
+                    <span className="font-tech inline-flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]">
+                      <BookOpen className="h-3 w-3" aria-hidden="true" />
+                      <span>Background</span>
                     </span>
                     {externalReference.wikipediaUrl && (
                       <a
@@ -313,8 +485,9 @@ export function CompanyProfileView({ profile }: CompanyProfileViewProps) {
           {/* Related Organizations */}
           {relatedOrgs.length > 0 && (
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-[var(--border-subtle)] pt-3.5 text-xs">
-              <span className="font-tech text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]">
-                Related Namespaces
+              <span className="font-tech inline-flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]">
+                <GitBranch className="h-3 w-3" aria-hidden="true" />
+                <span>Related Namespaces</span>
               </span>
               {relatedOrgs.map((rel) => (
                 <Link
@@ -338,48 +511,54 @@ export function CompanyProfileView({ profile }: CompanyProfileViewProps) {
         {/* Clean Monospace Telemetry Strip */}
         <dl className="grid grid-cols-2 divide-x divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/45 sm:grid-cols-3 sm:divide-y-0 lg:grid-cols-6">
           <div className="px-4 py-3">
-            <dt className="font-tech text-[10px] uppercase tracking-[0.1em] text-[var(--text-muted)]">
-              Models
+            <dt className="font-tech inline-flex items-center gap-1.5 text-[10px] uppercase tracking-[0.1em] text-[var(--text-muted)]">
+              <Box className="h-3.5 w-3.5 text-[var(--accent-text)]" aria-hidden="true" />
+              <span>Models</span>
             </dt>
             <dd className="font-tech mt-0.5 text-base font-semibold tabular-nums text-[var(--text-primary)] sm:text-lg">
               {org.numModels.toLocaleString("en-US")}
             </dd>
           </div>
           <div className="px-4 py-3">
-            <dt className="font-tech text-[10px] uppercase tracking-[0.1em] text-[var(--text-muted)]">
-              Datasets
+            <dt className="font-tech inline-flex items-center gap-1.5 text-[10px] uppercase tracking-[0.1em] text-[var(--text-muted)]">
+              <Database className="h-3.5 w-3.5 text-[var(--accent-text)]" aria-hidden="true" />
+              <span>Datasets</span>
             </dt>
             <dd className="font-tech mt-0.5 text-base font-semibold tabular-nums text-[var(--text-primary)] sm:text-lg">
               {org.numDatasets.toLocaleString("en-US")}
             </dd>
           </div>
           <div className="px-4 py-3">
-            <dt className="font-tech text-[10px] uppercase tracking-[0.1em] text-[var(--text-muted)]">
-              Spaces
+            <dt className="font-tech inline-flex items-center gap-1.5 text-[10px] uppercase tracking-[0.1em] text-[var(--text-muted)]">
+              <Sparkles className="h-3.5 w-3.5 text-[var(--accent-text)]" aria-hidden="true" />
+              <span>Spaces</span>
             </dt>
             <dd className="font-tech mt-0.5 text-base font-semibold tabular-nums text-[var(--text-primary)] sm:text-lg">
               {org.numSpaces.toLocaleString("en-US")}
             </dd>
           </div>
           <div className="px-4 py-3">
-            <dt className="font-tech text-[10px] uppercase tracking-[0.1em] text-[var(--text-muted)]">
-              Papers
+            <dt className="font-tech inline-flex items-center gap-1.5 text-[10px] uppercase tracking-[0.1em] text-[var(--text-muted)]">
+              <FileText className="h-3.5 w-3.5 text-[var(--accent-text)]" aria-hidden="true" />
+              <span>Papers</span>
             </dt>
             <dd className="font-tech mt-0.5 text-base font-semibold tabular-nums text-[var(--text-primary)] sm:text-lg">
               {org.numPapers.toLocaleString("en-US")}
             </dd>
           </div>
           <div className="px-4 py-3">
-            <dt className="font-tech text-[10px] uppercase tracking-[0.1em] text-[var(--text-muted)]">
-              Followers
+            <dt className="font-tech inline-flex items-center gap-1.5 text-[10px] uppercase tracking-[0.1em] text-[var(--text-muted)]">
+              <Users className="h-3.5 w-3.5 text-[var(--accent-text)]" aria-hidden="true" />
+              <span>Followers</span>
             </dt>
             <dd className="font-tech mt-0.5 text-base font-semibold tabular-nums text-[var(--text-primary)] sm:text-lg">
               {formatCompact(org.numFollowers)}
             </dd>
           </div>
           <div className="px-4 py-3">
-            <dt className="font-tech text-[10px] uppercase tracking-[0.1em] text-[var(--text-muted)]">
-              Members
+            <dt className="font-tech inline-flex items-center gap-1.5 text-[10px] uppercase tracking-[0.1em] text-[var(--text-muted)]">
+              <UserCheck className="h-3.5 w-3.5 text-[var(--accent-text)]" aria-hidden="true" />
+              <span>Members</span>
             </dt>
             <dd className="font-tech mt-0.5 text-base font-semibold tabular-nums text-[var(--text-primary)] sm:text-lg">
               {org.numUsers.toLocaleString("en-US")}
@@ -396,6 +575,7 @@ export function CompanyProfileView({ profile }: CompanyProfileViewProps) {
       >
         {tabs.map((tab) => {
           const active = activeTab === tab.id;
+          const TabIcon = tab.Icon;
           return (
             <button
               key={tab.id}
@@ -403,12 +583,16 @@ export function CompanyProfileView({ profile }: CompanyProfileViewProps) {
               role="tab"
               aria-selected={active}
               onClick={() => setActiveTab(tab.id)}
-              className={`font-tech -mb-px inline-flex min-h-[40px] shrink-0 items-center gap-2 border-b-2 px-0.5 py-2 text-xs font-medium transition-colors ${
+              className={`font-tech -mb-px inline-flex min-h-[40px] shrink-0 items-center gap-1.5 border-b-2 px-0.5 py-2 text-xs font-medium transition-colors ${
                 active
                   ? "border-[var(--accent)] text-[var(--text-primary)]"
                   : "border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)]"
               }`}
             >
+              <TabIcon
+                className={`h-3.5 w-3.5 ${active ? "text-[var(--accent-text)]" : "opacity-75"}`}
+                aria-hidden="true"
+              />
               <span>{tab.label}</span>
               {typeof tab.count === "number" && tab.count > 0 && (
                 <span className="text-[11px] tabular-nums text-[var(--text-muted)]">
@@ -423,6 +607,38 @@ export function CompanyProfileView({ profile }: CompanyProfileViewProps) {
       {/* OVERVIEW TAB */}
       {activeTab === "overview" && (
         <div className="space-y-9">
+          {/* Open-Weight Stance / Limited-Data Diagnostic Notice */}
+          {limitedDataNotice && (
+            <div className="flex flex-col justify-between gap-4 rounded-md border border-[var(--border-subtle)] border-l-2 border-l-[var(--oom-line)] bg-[var(--bg-surface)]/75 p-4 sm:flex-row sm:items-center">
+              <div className="flex items-start gap-3">
+                <Lock
+                  className="mt-0.5 h-4 w-4 shrink-0 text-[var(--oom-text)]"
+                  aria-hidden="true"
+                />
+                <div className="space-y-1">
+                  <p className="font-tech text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--oom-text)]">
+                    Open-Source Diagnostic · Closed-Weight Priority Downranked
+                  </p>
+                  <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
+                    {limitedDataNotice}
+                  </p>
+                </div>
+              </div>
+              {websiteUrl && (
+                <a
+                  href={websiteUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-tech inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <Globe className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Official Website</span>
+                  <ExternalLink className="h-3 w-3 opacity-70" aria-hidden="true" />
+                </a>
+              )}
+            </div>
+          )}
+
           {/* Open-Source Sister Org Notice & Models when current namespace is 100% license-gated */}
           {allTopModelsGated && (
             <section className="space-y-3">
@@ -457,9 +673,13 @@ export function CompanyProfileView({ profile }: CompanyProfileViewProps) {
                       Open @{sisterOpenOrg.name} profile →
                     </Link>
                   </div>
-                  <div className="overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] divide-y divide-[var(--border-subtle)]">
-                    {sisterOpenModels.map((m) => (
-                      <ModelListRow key={`sister-${m.repoId}`} model={m} />
+                  <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                    {sisterOpenModels.map((m, idx) => (
+                      <ModelWorkCard
+                        key={`sister-${m.repoId}`}
+                        model={m}
+                        rank={idx + 1}
+                      />
                     ))}
                   </div>
                 </div>
@@ -469,19 +689,22 @@ export function CompanyProfileView({ profile }: CompanyProfileViewProps) {
 
           {/* Top Work: Most Downloaded Models */}
           {topModels.length > 0 && (
-            <section aria-labelledby="top-work-heading" className="space-y-3">
-              <div className="flex flex-wrap items-end justify-between gap-3">
-                <div>
+            <section aria-labelledby="top-work-heading" className="space-y-4">
+              <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[var(--border-subtle)] pb-3">
+                <div className="space-y-0.5">
                   <h2
                     id="top-work-heading"
-                    className="text-lg font-semibold tracking-tight text-[var(--text-primary)]"
+                    className="inline-flex items-center gap-2 text-lg font-semibold tracking-tight text-[var(--text-primary)]"
                   >
-                    {allTopModelsGated
-                      ? `Top Releases under @${org.name} (License Approval)`
-                      : "Top Work"}
+                    <TrendingUp className="h-4 w-4 text-[var(--accent-text)]" aria-hidden="true" />
+                    <span>
+                      {allTopModelsGated
+                        ? `Top Releases under @${org.name}`
+                        : "Top Work"}
+                    </span>
                   </h2>
                   <p className="text-xs text-[var(--text-muted)]">
-                    Ranked by 30-day downloads · Click any row to inspect hardware fit
+                    Ranked by 30-day downloads · Select any model to check hardware compatibility
                   </p>
                 </div>
 
@@ -527,9 +750,57 @@ export function CompanyProfileView({ profile }: CompanyProfileViewProps) {
                 </div>
               </div>
 
-              <div className="overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] divide-y divide-[var(--border-subtle)]">
-                {visibleTopModels.slice(0, 8).map((m) => (
-                  <ModelListRow key={m.repoId} model={m} />
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                {visibleTopModels.slice(0, 8).map((m, idx) => (
+                  <ModelWorkCard key={m.repoId} model={m} rank={idx + 1} />
+                ))}
+              </div>
+            </section>
+          )}
+
+          {/* Hosted API Models */}
+          {hostedApiModels.length > 0 && (
+            <section aria-labelledby="hosted-api-heading" className="space-y-4">
+              <div className="flex flex-wrap items-end justify-between gap-2 border-b border-[var(--border-subtle)] pb-3">
+                <div className="space-y-0.5">
+                  <h2
+                    id="hosted-api-heading"
+                    className="inline-flex items-center gap-2 text-lg font-semibold tracking-tight text-[var(--text-primary)]"
+                  >
+                    <Zap className="h-4 w-4 text-[var(--accent-text)]" aria-hidden="true" />
+                    <span>Hosted API Models</span>
+                  </h2>
+                  <p className="text-xs text-[var(--text-muted)]">
+                    Proprietary endpoints available via cloud inference APIs
+                  </p>
+                </div>
+                <span className="font-tech text-[11px] tabular-nums text-[var(--text-muted)]">
+                  {hostedApiModels.length} models listed
+                </span>
+              </div>
+              <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
+                {hostedApiModels.slice(0, 8).map((apiModel) => (
+                  <div
+                    key={apiModel.id}
+                    className="flex flex-col justify-between rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)]"
+                  >
+                    <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/75 px-4 py-2">
+                      <span className="font-tech truncate text-[11px] text-[var(--text-muted)]">
+                        {apiModel.id}
+                      </span>
+                      <AccessStatusBadge status="closed-source" />
+                    </div>
+                    <div className="flex items-center justify-between gap-3 px-4 py-3">
+                      <p className="truncate text-sm font-semibold text-[var(--text-primary)]">
+                        {apiModel.name}
+                      </p>
+                      {apiModel.contextLength && (
+                        <span className="font-tech shrink-0 rounded-xs border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] tabular-nums text-[var(--text-secondary)]">
+                          {Math.round(apiModel.contextLength / 1000).toLocaleString("en-US")}K ctx
+                        </span>
+                      )}
+                    </div>
+                  </div>
                 ))}
               </div>
             </section>
@@ -540,12 +811,13 @@ export function CompanyProfileView({ profile }: CompanyProfileViewProps) {
             recentActivities.length > 0 ||
             blogPosts.length > 0) && (
             <section aria-labelledby="current-work-heading" className="space-y-4">
-              <div>
+              <div className="border-b border-[var(--border-subtle)] pb-3 space-y-0.5">
                 <h2
                   id="current-work-heading"
-                  className="text-lg font-semibold tracking-tight text-[var(--text-primary)]"
+                  className="inline-flex items-center gap-2 text-lg font-semibold tracking-tight text-[var(--text-primary)]"
                 >
-                  Current Work &amp; Recent Releases
+                  <Clock className="h-4 w-4 text-[var(--accent-text)]" aria-hidden="true" />
+                  <span>Current Work &amp; Recent Releases</span>
                 </h2>
                 <p className="text-xs text-[var(--text-muted)]">
                   Recently updated models, public discussions, and engineering notes
@@ -553,9 +825,9 @@ export function CompanyProfileView({ profile }: CompanyProfileViewProps) {
               </div>
 
               {visibleRecentModels.length > 0 && (
-                <div className="overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] divide-y divide-[var(--border-subtle)]">
-                  {visibleRecentModels.slice(0, 5).map((m) => (
-                    <ModelListRow
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                  {visibleRecentModels.slice(0, 4).map((m) => (
+                    <ModelWorkCard
                       key={`recent-${m.repoId}`}
                       model={m}
                       dateLabel="Active"
@@ -568,8 +840,9 @@ export function CompanyProfileView({ profile }: CompanyProfileViewProps) {
                 <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
                   {recentActivities.length > 0 && (
                     <div className="space-y-2.5">
-                      <p className="font-tech text-[10px] font-semibold uppercase tracking-[0.1em] text-[var(--text-muted)]">
-                        Recent Public Discussions
+                      <p className="font-tech inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.1em] text-[var(--text-muted)]">
+                        <MessageSquare className="h-3 w-3 text-[var(--accent-text)]" aria-hidden="true" />
+                        <span>Recent Public Discussions</span>
                       </p>
                       <ul className="overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] divide-y divide-[var(--border-subtle)] text-xs">
                         {recentActivities.slice(0, 5).map((act, idx) => (
@@ -578,22 +851,35 @@ export function CompanyProfileView({ profile }: CompanyProfileViewProps) {
                             className="flex items-start justify-between gap-3 px-4 py-3"
                           >
                             <div className="min-w-0">
-                              {act.url ? (
-                                <a
-                                  href={act.url}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="font-medium text-[var(--text-primary)] hover:text-[var(--accent-text)] hover:underline"
-                                >
-                                  {act.title}
-                                </a>
-                              ) : (
-                                <span className="font-medium text-[var(--text-primary)]">
-                                  {act.title}
-                                </span>
-                              )}
+                              <div className="flex items-start gap-2">
+                                {act.isPullRequest ? (
+                                  <GitPullRequest
+                                    className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent-text)]"
+                                    aria-hidden="true"
+                                  />
+                                ) : (
+                                  <MessageSquare
+                                    className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]"
+                                    aria-hidden="true"
+                                  />
+                                )}
+                                {act.url ? (
+                                  <a
+                                    href={act.url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="font-medium text-[var(--text-primary)] hover:text-[var(--accent-text)] hover:underline"
+                                  >
+                                    {act.title}
+                                  </a>
+                                ) : (
+                                  <span className="font-medium text-[var(--text-primary)]">
+                                    {act.title}
+                                  </span>
+                                )}
+                              </div>
                               {act.repoId && (
-                                <p className="font-tech mt-0.5 truncate text-[11px] text-[var(--text-muted)]">
+                                <p className="font-tech mt-0.5 pl-[22px] truncate text-[11px] text-[var(--text-muted)]">
                                   {act.repoId}
                                   {act.isPullRequest ? " · PR" : ""}
                                   {act.numComments > 0
@@ -615,8 +901,9 @@ export function CompanyProfileView({ profile }: CompanyProfileViewProps) {
 
                   {blogPosts.length > 0 && (
                     <div className="space-y-2.5">
-                      <p className="font-tech text-[10px] font-semibold uppercase tracking-[0.1em] text-[var(--text-muted)]">
-                        Published Engineering Posts
+                      <p className="font-tech inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.1em] text-[var(--text-muted)]">
+                        <Newspaper className="h-3 w-3 text-[var(--accent-text)]" aria-hidden="true" />
+                        <span>Published Engineering Posts</span>
                       </p>
                       <ul className="overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] divide-y divide-[var(--border-subtle)] text-xs">
                         {blogPosts.slice(0, 5).map((post) => (
@@ -663,9 +950,10 @@ export function CompanyProfileView({ profile }: CompanyProfileViewProps) {
                   <div className="flex items-center justify-between">
                     <h2
                       id="datasets-collections-heading"
-                      className="text-lg font-semibold tracking-tight text-[var(--text-primary)]"
+                      className="inline-flex items-center gap-2 text-lg font-semibold tracking-tight text-[var(--text-primary)]"
                     >
-                      Top Datasets
+                      <Database className="h-4 w-4 text-[var(--accent-text)]" aria-hidden="true" />
+                      <span>Top Datasets</span>
                     </h2>
                     <button
                       type="button"
@@ -684,17 +972,37 @@ export function CompanyProfileView({ profile }: CompanyProfileViewProps) {
                         rel="noopener noreferrer"
                         className="group flex items-start justify-between gap-3 px-4 py-3 transition-colors hover:bg-[var(--bg-surface)]/70"
                       >
-                        <div className="min-w-0">
-                          <span className="block truncate text-sm font-semibold text-[var(--text-primary)] group-hover:text-[var(--accent-text)]">
-                            {ds.name}
-                          </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2">
+                            <span className="truncate text-sm font-semibold text-[var(--text-primary)] group-hover:text-[var(--accent-text)]">
+                              {ds.name}
+                            </span>
+                            <AccessStatusBadge
+                              status={ds.gated ? "restricted-access" : "open-access"}
+                            />
+                          </div>
                           {ds.description && (
                             <p className="mt-0.5 line-clamp-1 text-xs text-[var(--text-secondary)]">
                               {ds.description}
                             </p>
                           )}
-                          <p className="font-tech mt-1 text-[11px] tabular-nums text-[var(--text-muted)]">
-                            {formatCompact(ds.downloads)} dl · {formatCompact(ds.likes)} likes
+                          <p className="font-tech mt-1 flex flex-wrap items-center gap-3 text-[11px] tabular-nums text-[var(--text-muted)]">
+                            <span
+                              title="Downloads"
+                              aria-label={`${formatCompact(ds.downloads)} downloads`}
+                              className="inline-flex items-center gap-1 text-[var(--text-secondary)]"
+                            >
+                              <Download className="h-3 w-3 text-[var(--accent)]" aria-hidden="true" />
+                              <span>{formatCompact(ds.downloads)}</span>
+                            </span>
+                            <span
+                              title="Likes"
+                              aria-label={`${formatCompact(ds.likes)} likes`}
+                              className="inline-flex items-center gap-1"
+                            >
+                              <Heart className="h-3 w-3 fill-[var(--accent)] text-[var(--accent)]" aria-hidden="true" />
+                              <span>{formatCompact(ds.likes)}</span>
+                            </span>
                           </p>
                         </div>
                         <ArrowUpRight
@@ -710,8 +1018,9 @@ export function CompanyProfileView({ profile }: CompanyProfileViewProps) {
               {collections.length > 0 && (
                 <div className="space-y-3">
                   <div className="flex items-center justify-between">
-                    <h2 className="text-lg font-semibold tracking-tight text-[var(--text-primary)]">
-                      Curated Series &amp; Collections
+                    <h2 className="inline-flex items-center gap-2 text-lg font-semibold tracking-tight text-[var(--text-primary)]">
+                      <Layers className="h-4 w-4 text-[var(--accent-text)]" aria-hidden="true" />
+                      <span>Curated Series &amp; Collections</span>
                     </h2>
                     <button
                       type="button"
@@ -730,10 +1039,15 @@ export function CompanyProfileView({ profile }: CompanyProfileViewProps) {
                         rel="noopener noreferrer"
                         className="group flex items-start justify-between gap-3 px-4 py-3 transition-colors hover:bg-[var(--bg-surface)]/70"
                       >
-                        <div className="min-w-0">
-                          <span className="block truncate text-sm font-semibold text-[var(--text-primary)] group-hover:text-[var(--accent-text)]">
-                            {col.title}
-                          </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2">
+                            <span className="truncate text-sm font-semibold text-[var(--text-primary)] group-hover:text-[var(--accent-text)]">
+                              {col.title}
+                            </span>
+                            <AccessStatusBadge
+                              status={col.gating ? "restricted-access" : "open-access"}
+                            />
+                          </div>
                           {col.description && (
                             <p className="mt-0.5 line-clamp-1 text-xs text-[var(--text-secondary)]">
                               {col.description}
@@ -768,9 +1082,10 @@ export function CompanyProfileView({ profile }: CompanyProfileViewProps) {
                 <div className="space-y-3">
                   <h2
                     id="other-resources-heading"
-                    className="text-lg font-semibold tracking-tight text-[var(--text-primary)]"
+                    className="inline-flex items-center gap-2 text-lg font-semibold tracking-tight text-[var(--text-primary)]"
                   >
-                    Interactive Demos &amp; Spaces
+                    <Sparkles className="h-4 w-4 text-[var(--accent-text)]" aria-hidden="true" />
+                    <span>Interactive Demos &amp; Spaces</span>
                   </h2>
                   <div className="overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] divide-y divide-[var(--border-subtle)]">
                     {topSpaces.slice(0, 5).map((sp) => (
@@ -785,9 +1100,16 @@ export function CompanyProfileView({ profile }: CompanyProfileViewProps) {
                           <span className="block truncate text-sm font-semibold text-[var(--text-primary)] group-hover:text-[var(--accent-text)]">
                             {sp.name}
                           </span>
-                          <span className="font-tech text-[11px] text-[var(--text-muted)]">
-                            {sp.sdk ? `${sp.sdk} · ` : ""}
-                            {formatCompact(sp.likes)} likes
+                          <span className="font-tech mt-0.5 flex flex-wrap items-center gap-2.5 text-[11px] text-[var(--text-muted)]">
+                            {sp.sdk && <span>{sp.sdk}</span>}
+                            <span
+                              title="Likes"
+                              aria-label={`${formatCompact(sp.likes)} likes`}
+                              className="inline-flex items-center gap-1"
+                            >
+                              <Heart className="h-3 w-3 fill-[var(--accent)] text-[var(--accent)]" aria-hidden="true" />
+                              <span>{formatCompact(sp.likes)}</span>
+                            </span>
                           </span>
                         </div>
                         <ArrowUpRight
@@ -802,8 +1124,9 @@ export function CompanyProfileView({ profile }: CompanyProfileViewProps) {
 
               {papers.length > 0 && (
                 <div className="space-y-3">
-                  <h2 className="text-lg font-semibold tracking-tight text-[var(--text-primary)]">
-                    Research Papers
+                  <h2 className="inline-flex items-center gap-2 text-lg font-semibold tracking-tight text-[var(--text-primary)]">
+                    <FileText className="h-4 w-4 text-[var(--accent-text)]" aria-hidden="true" />
+                    <span>Research Papers</span>
                   </h2>
                   <div className="overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] divide-y divide-[var(--border-subtle)]">
                     {papers.slice(0, 4).map((paper) => (
@@ -843,11 +1166,17 @@ export function CompanyProfileView({ profile }: CompanyProfileViewProps) {
 
       {/* MODELS TAB */}
       {activeTab === "models" && (
-        <div className="space-y-6">
-          <div className="flex flex-wrap items-end justify-between gap-3">
-            <h2 className="text-lg font-semibold text-[var(--text-primary)]">
-              Top Models by 30d Downloads
-            </h2>
+        <div className="space-y-8">
+          <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[var(--border-subtle)] pb-3">
+            <div className="space-y-0.5">
+              <h2 className="inline-flex items-center gap-2 text-lg font-semibold text-[var(--text-primary)]">
+                <TrendingUp className="h-4 w-4 text-[var(--accent-text)]" aria-hidden="true" />
+                <span>Top Models by 30d Downloads</span>
+              </h2>
+              <p className="text-xs text-[var(--text-muted)]">
+                Sorted by recent download volume with verified licensing and access status
+              </p>
+            </div>
             {hasOpenModels && hasGatedModels && (
               <div
                 role="group"
@@ -881,25 +1210,82 @@ export function CompanyProfileView({ profile }: CompanyProfileViewProps) {
           </div>
 
           {visibleTopModels.length === 0 ? (
-            <p className="text-xs text-[var(--text-muted)]">
-              No public models published under @{org.name}.
-            </p>
+            <div className="space-y-3 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] p-4 text-xs text-[var(--text-secondary)]">
+              <p>
+                No public open-weight models are published under @{org.name}.
+              </p>
+              {websiteUrl && (
+                <a
+                  href={websiteUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-tech inline-flex items-center gap-1.5 font-medium text-[var(--accent-text)] hover:underline"
+                >
+                  <Globe className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Visit official website for commercial or API releases</span>
+                  <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                </a>
+              )}
+            </div>
           ) : (
-            <div className="overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] divide-y divide-[var(--border-subtle)]">
-              {visibleTopModels.map((m) => (
-                <ModelListRow key={`top-${m.repoId}`} model={m} />
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              {visibleTopModels.map((m, idx) => (
+                <ModelWorkCard
+                  key={`top-${m.repoId}`}
+                  model={m}
+                  rank={idx + 1}
+                />
               ))}
             </div>
           )}
 
+          {hostedApiModels.length > 0 && (
+            <div className="space-y-4 pt-2">
+              <div className="border-b border-[var(--border-subtle)] pb-2.5">
+                <h2 className="inline-flex items-center gap-2 text-lg font-semibold text-[var(--text-primary)]">
+                  <Zap className="h-4 w-4 text-[var(--accent-text)]" aria-hidden="true" />
+                  <span>Hosted API Models ({hostedApiModels.length})</span>
+                </h2>
+              </div>
+              <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
+                {hostedApiModels.map((apiModel) => (
+                  <div
+                    key={apiModel.id}
+                    className="flex flex-col justify-between rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)]"
+                  >
+                    <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/75 px-4 py-2">
+                      <span className="font-tech truncate text-[11px] text-[var(--text-muted)]">
+                        {apiModel.id}
+                      </span>
+                      <AccessStatusBadge status="closed-source" />
+                    </div>
+                    <div className="flex items-center justify-between gap-3 px-4 py-3">
+                      <p className="truncate text-sm font-semibold text-[var(--text-primary)]">
+                        {apiModel.name}
+                      </p>
+                      {apiModel.contextLength && (
+                        <span className="font-tech shrink-0 rounded-xs border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] tabular-nums text-[var(--text-secondary)]">
+                          {Math.round(apiModel.contextLength / 1000).toLocaleString("en-US")}K ctx
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {visibleRecentModels.length > 0 && (
-            <div className="space-y-3 pt-2">
-              <h2 className="text-lg font-semibold text-[var(--text-primary)]">
-                Most Recently Updated Models
-              </h2>
-              <div className="overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] divide-y divide-[var(--border-subtle)]">
+            <div className="space-y-4 pt-2">
+              <div className="border-b border-[var(--border-subtle)] pb-2.5">
+                <h2 className="inline-flex items-center gap-2 text-lg font-semibold text-[var(--text-primary)]">
+                  <Clock className="h-4 w-4 text-[var(--accent-text)]" aria-hidden="true" />
+                  <span>Most Recently Updated Models</span>
+                </h2>
+              </div>
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                 {visibleRecentModels.map((m) => (
-                  <ModelListRow
+                  <ModelWorkCard
                     key={`rec-${m.repoId}`}
                     model={m}
                     dateLabel="Active"
@@ -913,10 +1299,13 @@ export function CompanyProfileView({ profile }: CompanyProfileViewProps) {
 
       {/* DATASETS TAB */}
       {activeTab === "datasets" && (
-        <div className="space-y-3">
-          <h2 className="text-lg font-semibold text-[var(--text-primary)]">
-            Published Datasets
-          </h2>
+        <div className="space-y-4">
+          <div className="border-b border-[var(--border-subtle)] pb-2.5">
+            <h2 className="inline-flex items-center gap-2 text-lg font-semibold text-[var(--text-primary)]">
+              <Database className="h-4 w-4 text-[var(--accent-text)]" aria-hidden="true" />
+              <span>Published Datasets</span>
+            </h2>
+          </div>
           {topDatasets.length === 0 ? (
             <p className="text-xs text-[var(--text-muted)]">
               No public datasets published under @{org.name}.
@@ -931,18 +1320,37 @@ export function CompanyProfileView({ profile }: CompanyProfileViewProps) {
                   rel="noopener noreferrer"
                   className="group flex items-start justify-between gap-3 px-4 py-3.5 transition-colors hover:bg-[var(--bg-surface)]/70"
                 >
-                  <div className="min-w-0">
-                    <span className="block truncate text-sm font-semibold text-[var(--text-primary)] group-hover:text-[var(--accent-text)]">
-                      {ds.id}
-                    </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="truncate text-sm font-semibold text-[var(--text-primary)] group-hover:text-[var(--accent-text)]">
+                        {ds.id}
+                      </span>
+                      <AccessStatusBadge
+                        status={ds.gated ? "restricted-access" : "open-access"}
+                      />
+                    </div>
                     {ds.description && (
                       <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-[var(--text-secondary)]">
                         {ds.description}
                       </p>
                     )}
                     <p className="font-tech mt-1.5 flex flex-wrap items-center gap-3 text-[11px] tabular-nums text-[var(--text-muted)]">
-                      <span>{formatCompact(ds.downloads)} downloads</span>
-                      <span>{formatCompact(ds.likes)} likes</span>
+                      <span
+                        title="Downloads"
+                        aria-label={`${formatCompact(ds.downloads)} downloads`}
+                        className="inline-flex items-center gap-1 text-[var(--text-secondary)]"
+                      >
+                        <Download className="h-3 w-3 text-[var(--accent)]" aria-hidden="true" />
+                        <span>{formatCompact(ds.downloads)}</span>
+                      </span>
+                      <span
+                        title="Likes"
+                        aria-label={`${formatCompact(ds.likes)} likes`}
+                        className="inline-flex items-center gap-1"
+                      >
+                        <Heart className="h-3 w-3 fill-[var(--accent)] text-[var(--accent)]" aria-hidden="true" />
+                        <span>{formatCompact(ds.likes)}</span>
+                      </span>
                       {ds.lastModified && (
                         <span>Updated {formatDateShort(ds.lastModified)}</span>
                       )}
@@ -985,7 +1393,14 @@ export function CompanyProfileView({ profile }: CompanyProfileViewProps) {
                     </span>
                     <p className="font-tech mt-1 flex flex-wrap items-center gap-3 text-[11px] text-[var(--text-muted)]">
                       {sp.sdk && <span>SDK: {sp.sdk}</span>}
-                      <span>{formatCompact(sp.likes)} likes</span>
+                      <span
+                        title="Likes"
+                        aria-label={`${formatCompact(sp.likes)} likes`}
+                        className="inline-flex items-center gap-1"
+                      >
+                        <Heart className="h-3 w-3 fill-[var(--accent)] text-[var(--accent)]" aria-hidden="true" />
+                        <span>{formatCompact(sp.likes)}</span>
+                      </span>
                       {sp.lastModified && (
                         <span>Updated {formatDateShort(sp.lastModified)}</span>
                       )}
@@ -1179,8 +1594,9 @@ export function CompanyProfileView({ profile }: CompanyProfileViewProps) {
 
       {/* Quiet Provenance Note */}
       <footer className="border-t border-[var(--border-subtle)] pt-4 text-xs text-[var(--text-muted)]">
-        <p className="font-tech text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-secondary)]">
-          Source Provenance
+        <p className="font-tech inline-flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-secondary)]">
+          <ShieldCheck className="h-3.5 w-3.5 text-[var(--accent-text)]" aria-hidden="true" />
+          <span>Source Provenance</span>
         </p>
         <ul className="mt-1.5 list-disc space-y-1 pl-4 leading-relaxed">
           <li>

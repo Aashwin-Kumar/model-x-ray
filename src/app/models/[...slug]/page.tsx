@@ -162,18 +162,6 @@ export default async function ModelDetailPage({ params }: ModelPageProps) {
               {report.repoId}
             </span>
           </nav>
-
-          <p className="text-[11px] text-[var(--text-muted)]">
-            Sourced from{" "}
-            <a
-              href={report.hubUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="underline decoration-[var(--border-hover)] underline-offset-2 hover:text-[var(--accent-text)]"
-            >
-              Hugging Face model card
-            </a>
-          </p>
         </div>
 
         <h1 className="sr-only">

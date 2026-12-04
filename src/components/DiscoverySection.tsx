@@ -1,7 +1,18 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  Activity,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  Download,
+  Heart,
+  RefreshCw,
+  Scale,
+  Zap,
+} from "lucide-react";
 import type { HardwareCheckInput } from "@/lib/analyzer/compatibility-engine";
 import type { DiscoveryFeed, DiscoveryModelItem } from "@/lib/analyzer/types";
 import { getCachedDiscoveryFeed, setCachedDiscoveryFeed } from "@/lib/client-cache";
@@ -280,25 +291,45 @@ export function DiscoverySection({ onSelectModel }: DiscoverySectionProps) {
           const updatedDate = formatShortDate(item.lastModified);
 
           // Build clean snapshot cells dynamically so unavailable metadata is never forced
-          const snapshotCells: Array<{ label: string; value: string }> = [];
+          const snapshotCells: Array<{
+            label: string;
+            Icon: typeof Activity;
+            value: ReactNode;
+          }> = [];
 
           if (item.downloads30d > 0 || item.likes > 0) {
-            const parts: string[] = [];
-            if (item.downloads30d > 0) {
-              parts.push(`${formatCompact(item.downloads30d)} dl`);
-            }
-            if (item.likes > 0) {
-              parts.push(`${formatCompact(item.likes)} likes`);
-            }
             snapshotCells.push({
               label: "30d Activity",
-              value: parts.join(" · "),
+              Icon: Activity,
+              value: (
+                <span className="inline-flex flex-wrap items-center gap-2.5">
+                  {item.downloads30d > 0 && (
+                    <span
+                      title="30-day downloads"
+                      className="inline-flex items-center gap-1"
+                    >
+                      <Download className="h-3 w-3 text-[var(--accent)]" aria-hidden="true" />
+                      <span>{formatCompact(item.downloads30d)}</span>
+                    </span>
+                  )}
+                  {item.likes > 0 && (
+                    <span
+                      title="Likes"
+                      className="inline-flex items-center gap-1 text-[var(--text-secondary)]"
+                    >
+                      <Heart className="h-3 w-3 fill-[var(--accent)] text-[var(--accent)]" aria-hidden="true" />
+                      <span>{formatCompact(item.likes)}</span>
+                    </span>
+                  )}
+                </span>
+              ),
             });
           }
 
           if (item.licenseName) {
             snapshotCells.push({
               label: "License",
+              Icon: Scale,
               value: item.licenseName,
             });
           }
@@ -306,6 +337,7 @@ export function DiscoverySection({ onSelectModel }: DiscoverySectionProps) {
           if (item.hostedInference) {
             snapshotCells.push({
               label: "Hosted API",
+              Icon: Zap,
               value: formatProviderName(item.hostedProviderName),
             });
           }
@@ -313,6 +345,7 @@ export function DiscoverySection({ onSelectModel }: DiscoverySectionProps) {
           if (updatedDate) {
             snapshotCells.push({
               label: "Updated",
+              Icon: Clock,
               value: updatedDate,
             });
           }
@@ -392,16 +425,20 @@ export function DiscoverySection({ onSelectModel }: DiscoverySectionProps) {
               {/* Zone 3: Architectural Model Snapshot Grid */}
               {snapshotCells.length > 0 && (
                 <dl className="grid grid-cols-2 gap-x-4 gap-y-3 border-t border-[var(--border-subtle)] bg-[var(--bg-card)] px-5 py-3.5">
-                  {snapshotCells.slice(0, 4).map((cell) => (
-                    <div key={cell.label} className="min-w-0">
-                      <dt className="font-tech text-[10px] font-medium uppercase tracking-[0.06em] text-[var(--text-muted)]">
-                        {cell.label}
-                      </dt>
-                      <dd className="mt-0.5 text-xs font-semibold tabular-nums leading-snug text-[var(--text-primary)]">
-                        {cell.value}
-                      </dd>
-                    </div>
-                  ))}
+                  {snapshotCells.slice(0, 4).map((cell) => {
+                    const CellIcon = cell.Icon;
+                    return (
+                      <div key={cell.label} className="min-w-0">
+                        <dt className="font-tech inline-flex items-center gap-1 text-[10px] font-medium uppercase tracking-[0.06em] text-[var(--text-muted)]">
+                          <CellIcon className="h-3 w-3 opacity-80" aria-hidden="true" />
+                          <span>{cell.label}</span>
+                        </dt>
+                        <dd className="mt-0.5 text-xs font-semibold tabular-nums leading-snug text-[var(--text-primary)]">
+                          {cell.value}
+                        </dd>
+                      </div>
+                    );
+                  })}
                 </dl>
               )}
             </button>

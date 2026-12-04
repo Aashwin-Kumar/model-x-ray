@@ -2,6 +2,7 @@ import {
   AlertCircle,
   ArrowRight,
   Clock,
+  Download,
   RefreshCw,
   ShieldCheck,
   Sparkles,
@@ -101,14 +102,22 @@ export function ErrorAlert({
                           />
                         )}
                       </div>
-                      <p className="font-tech mt-0.5 truncate text-[10px] text-[var(--text-muted)]">
-                        {cand.parameterDisplay !== "Unknown"
-                          ? `${cand.parameterDisplay} · `
-                          : ""}
-                        {cand.taskLabel}
-                        {cand.downloads30d > 0
-                          ? ` · ${formatCompactCount(cand.downloads30d)} dl/30d`
-                          : ""}
+                      <p className="font-tech mt-0.5 flex items-center gap-1.5 truncate text-[10px] text-[var(--text-muted)]">
+                        <span className="truncate">
+                          {cand.parameterDisplay !== "Unknown"
+                            ? `${cand.parameterDisplay} · `
+                            : ""}
+                          {cand.taskLabel}
+                        </span>
+                        {cand.downloads30d > 0 && (
+                          <span
+                            title="30-day downloads"
+                            className="inline-flex shrink-0 items-center gap-1"
+                          >
+                            <Download className="h-2.5 w-2.5 text-[var(--accent)]" aria-hidden="true" />
+                            <span>{formatCompactCount(cand.downloads30d)}</span>
+                          </span>
+                        )}
                       </p>
                     </div>
                     <ArrowRight
