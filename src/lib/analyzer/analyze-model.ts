@@ -9,6 +9,7 @@ import {
   upsertReportSnapshot,
   upsertUnderstandingSnapshot,
 } from "../snapshot-store";
+import { buildModelDownloadSummary } from "./download-catalog";
 import { findRecommendedAlternatives } from "./discovery-engine";
 import { analyzeHardware } from "./hardware-engine";
 import {
@@ -241,6 +242,12 @@ export async function analyzeModel(
           metadata.cardData?.base_model ?? taxonomy.baseModel
         );
 
+        const gatedFlag =
+          metadata.gated === true ||
+          (typeof metadata.gated === "string" &&
+            metadata.gated.trim().length > 0 &&
+            metadata.gated.trim().toLowerCase() !== "false");
+
         const installation = buildInstallationSnippets(
           repoId,
           metadata.library_name ?? null,
@@ -251,6 +258,13 @@ export async function analyzeModel(
             hasGgufFiles,
             hasChatTemplate,
           }
+        );
+
+        const downloadCatalog = buildModelDownloadSummary(
+          repoId,
+          metadata.siblings,
+          gatedFlag,
+          license
         );
 
         const [understanding, alternatives] = await Promise.all([
@@ -310,6 +324,7 @@ export async function analyzeModel(
           benchmarks,
           alternatives,
           installation,
+          downloadCatalog,
           analyzedAt: new Date().toISOString(),
           cacheMeta: {
             source: "live",

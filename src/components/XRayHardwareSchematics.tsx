@@ -1,10 +1,15 @@
 "use client";
 
 import type { HardwareTierId } from "@/lib/analyzer/types";
+import {
+  detectClientOsFromNavigator,
+  type ClientOsFamily,
+} from "@/lib/analyzer/platform-detection";
 
 export interface DetectedLocalHardwareHint {
   readonly architectureLabel: string;
   readonly rendererSummary: string;
+  readonly osFamily: ClientOsFamily;
   readonly platformId: HardwareTierId;
   readonly suggestedPresetId: string;
   readonly approximateRamGb: number | null;
@@ -22,10 +27,20 @@ export function isMobileGpuOrUa(rawRenderer: string, ua: string): boolean {
 function classifyRendererString(
   rawRenderer: string,
   ua: string,
-  approxRam: number | null
+  navigatorPlatform: string = "",
+  maxTouchPoints: number = 0
 ): DetectedLocalHardwareHint | null {
   const lower = `${rawRenderer} ${ua}`.toLowerCase();
-  const isMobile = isMobileGpuOrUa(rawRenderer, ua);
+  const osFamily = detectClientOsFromNavigator(
+    ua,
+    navigatorPlatform,
+    rawRenderer,
+    maxTouchPoints
+  );
+  const isMobile =
+    osFamily === "ios" ||
+    osFamily === "android" ||
+    isMobileGpuOrUa(rawRenderer, ua);
 
   // Clean ANGLE wrapper noise e.g. "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Direct3D11...)"
   const cleanLabel = rawRenderer
@@ -33,27 +48,33 @@ function classifyRendererString(
     .replace(/\s*(Direct3D11|OpenGL|Metal|Vulkan|vs_\d.*|\)$).*$/i, "")
     .trim();
 
-  // 1. Mobile iOS / iPadOS check
-  if (/iphone|ipad/i.test(ua)) {
+  // 1. Mobile iOS / iPadOS check (never claim exact RAM from UA)
+  if (osFamily === "ios" || /iphone|ipad/i.test(ua)) {
     return {
       architectureLabel: "Apple Mobile",
       rendererSummary: cleanLabel || "Apple Mobile GPU",
+      osFamily: "ios",
       platformId: "apple-silicon",
       suggestedPresetId: "apple-iphone-pro",
-      approximateRamGb: 8,
+      approximateRamGb: null,
       memoryMasked: true,
       isMobileDevice: true,
     };
   }
 
-  // 1b. Mobile Android / ARM GPUs (Mali, Adreno, PowerVR, Immortalis, Xclipse)
-  if (/\b(mali|adreno|powervr|immortalis|xclipse)\b/i.test(lower) || /android/i.test(ua)) {
+  // 1b. Mobile Android / ARM GPUs (dedicated android-mobile preset; never claim Windows laptop or exact RAM)
+  if (
+    osFamily === "android" ||
+    /\b(mali|adreno|powervr|immortalis|xclipse)\b/i.test(lower) ||
+    /android/i.test(ua)
+  ) {
     return {
-      architectureLabel: cleanLabel || "Mobile ARM GPU",
-      rendererSummary: cleanLabel || "Mobile ARM GPU",
+      architectureLabel: cleanLabel || "Android ARM64",
+      rendererSummary: cleanLabel || "Android Mobile GPU",
+      osFamily: "android",
       platformId: "standard-pc",
-      suggestedPresetId: "cpu-snapdragon-arm",
-      approximateRamGb: approxRam,
+      suggestedPresetId: "android-mobile",
+      approximateRamGb: null,
       memoryMasked: true,
       isMobileDevice: true,
     };
@@ -75,9 +96,10 @@ function classifyRendererString(
     return {
       architectureLabel: "Apple Silicon",
       rendererSummary: cleanLabel || "Apple Silicon GPU",
+      osFamily: osFamily === "unknown" ? "macos" : osFamily,
       platformId: "apple-silicon",
       suggestedPresetId: presetId,
-      approximateRamGb: approxRam,
+      approximateRamGb: null,
       memoryMasked: true,
       isMobileDevice: isMobile,
     };
@@ -97,9 +119,10 @@ function classifyRendererString(
     return {
       architectureLabel: "NVIDIA Datacenter GPU",
       rendererSummary: cleanLabel || "NVIDIA Datacenter GPU",
+      osFamily,
       platformId: "workstation-cloud",
       suggestedPresetId: presetId,
-      approximateRamGb: approxRam,
+      approximateRamGb: null,
       memoryMasked: true,
       isMobileDevice: false,
     };
@@ -110,9 +133,10 @@ function classifyRendererString(
     return {
       architectureLabel: "AMD Strix Halo",
       rendererSummary: cleanLabel || "AMD Ryzen AI Max (Strix Halo)",
+      osFamily,
       platformId: "gaming-gpu",
       suggestedPresetId: "apu-amd-strix-halo",
-      approximateRamGb: approxRam,
+      approximateRamGb: null,
       memoryMasked: true,
       isMobileDevice: false,
     };
@@ -136,9 +160,10 @@ function classifyRendererString(
     return {
       architectureLabel: cleanLabel || "NVIDIA GeForce",
       rendererSummary: cleanLabel || "NVIDIA GeForce GPU",
+      osFamily,
       platformId: "gaming-gpu",
       suggestedPresetId: presetId,
-      approximateRamGb: approxRam,
+      approximateRamGb: null,
       memoryMasked: true,
       isMobileDevice: false,
     };
@@ -157,16 +182,17 @@ function classifyRendererString(
     return {
       architectureLabel: cleanLabel || "AMD Radeon RX",
       rendererSummary: cleanLabel || "AMD Radeon GPU",
+      osFamily,
       platformId: "gaming-gpu",
       suggestedPresetId: presetId,
-      approximateRamGb: approxRam,
+      approximateRamGb: null,
       memoryMasked: true,
       isMobileDevice: false,
     };
   }
 
   // 7. Integrated / CPU fallback
-  if (cleanLabel || approxRam) {
+  if (cleanLabel || osFamily !== "unknown") {
     const isArm = /snapdragon|qualcomm|arm64/i.test(lower);
     const isAmd = /amd|radeon/i.test(lower);
     return {
@@ -178,13 +204,14 @@ function classifyRendererString(
             ? "AMD Ryzen CPU"
             : "Intel / System RAM",
       rendererSummary: cleanLabel || "Integrated Graphics (System RAM)",
+      osFamily,
       platformId: "standard-pc",
       suggestedPresetId: isArm
         ? "cpu-snapdragon-arm"
         : isAmd
           ? "cpu-amd-ryzen"
           : "cpu-intel-core",
-      approximateRamGb: approxRam,
+      approximateRamGb: null,
       memoryMasked: true,
       isMobileDevice: isMobile,
     };
@@ -229,13 +256,12 @@ export function detectLocalHardwareInBrowser(): DetectedLocalHardwareHint | null
   }
 
   const rawRenderer = readWebGlRendererString();
-  const navWithMem = navigator as Navigator & { deviceMemory?: number };
-  const approxRam =
-    typeof navWithMem.deviceMemory === "number" && navWithMem.deviceMemory >= 2
-      ? navWithMem.deviceMemory
-      : null;
-
-  return classifyRendererString(rawRenderer, navigator.userAgent || "", approxRam);
+  return classifyRendererString(
+    rawRenderer,
+    navigator.userAgent || "",
+    navigator.platform || "",
+    navigator.maxTouchPoints ?? 0
+  );
 }
 
 /**
@@ -279,15 +305,11 @@ export async function detectLocalHardwareInBrowserAsync(): Promise<DetectedLocal
 
   const webGlRenderer = readWebGlRendererString();
   const combinedRenderer = webGlRenderer || webGpuSummary;
-  const navWithMem = navigator as Navigator & { deviceMemory?: number };
-  const approxRam =
-    typeof navWithMem.deviceMemory === "number" && navWithMem.deviceMemory >= 2
-      ? navWithMem.deviceMemory
-      : null;
 
   return classifyRendererString(
     combinedRenderer,
     navigator.userAgent || "",
-    approxRam
+    navigator.platform || "",
+    navigator.maxTouchPoints ?? 0
   );
 }

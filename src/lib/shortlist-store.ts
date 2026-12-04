@@ -10,6 +10,7 @@ import type {
 } from "./analyzer/types";
 import { applyHardwareToUrlSearchParams } from "./hardware-persistence";
 import { resolveModelOrigin } from "./origin-engine";
+import { getModelPagePath } from "./seo/site-config";
 
 export const SHORTLIST_STORAGE_KEY = "mxr:shortlist:v1";
 export const SHORTLIST_CHANGE_EVENT = "mxr:shortlist-change";
@@ -247,6 +248,21 @@ export function buildComparePath(
   }
   const qs = params.toString();
   return qs ? `/compare?${qs}` : "/compare";
+}
+
+/**
+ * Builds a `/models/org/repo` path preserving the active hardware/runtime context.
+ */
+export function buildModelXRayPath(
+  repoId: string,
+  hardwareInput?: HardwareCheckInput | null
+): string {
+  const basePath = getModelPagePath(repoId);
+  if (!hardwareInput) return basePath;
+  const params = new URLSearchParams();
+  applyHardwareToUrlSearchParams(params, hardwareInput, { includeQuant: false });
+  const qs = params.toString();
+  return qs ? `${basePath}?${qs}` : basePath;
 }
 
 /**

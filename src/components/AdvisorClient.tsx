@@ -311,7 +311,10 @@ export function AdvisorClient() {
         setDetectedDevice({
           hardwareLabel: cleanLabel,
           suggestedCompute: "apple-silicon",
-          suggestedComputeLabel: "Apple Silicon",
+          suggestedComputeLabel:
+            hint.osFamily === "ios"
+              ? "Apple Mobile (iOS / iPadOS)"
+              : "Apple Silicon",
           suggestedVramGb: null,
           isRamBrowserCapped,
         });
@@ -335,7 +338,8 @@ export function AdvisorClient() {
         setDetectedDevice({
           hardwareLabel: cleanLabel,
           suggestedCompute: "cpu-only",
-          suggestedComputeLabel: "CPU Only",
+          suggestedComputeLabel:
+            hint.osFamily === "android" ? "Android Mobile (ARM64)" : "CPU Only",
           suggestedVramGb: null,
           isRamBrowserCapped,
         });

@@ -30,7 +30,6 @@ import {
   Search,
   ShieldCheck,
   Sparkles,
-  Terminal,
   TrendingUp,
   WifiOff,
   Wrench,
@@ -76,6 +75,7 @@ import {
 } from "@/lib/shortlist-store";
 import { HardwareSelector } from "./HardwareSelector";
 import { ModelCompareModal } from "./ModelCompareModal";
+import { ModelGetAndRunSection } from "./ModelGetAndRunSection";
 
 export type AiUnderstandingStatus =
   | "idle"
@@ -1477,112 +1477,23 @@ export function ReportDashboard({
         </section>
       )}
 
-      {/* 6. Hardware-Matched Installation Instructions */}
-      {activeSnippet && (
-        <section aria-label="Installation instructions">
-          <article className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-6 sm:p-7">
-            <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-              <div>
-                <span className="inline-flex items-center gap-1.5 rounded-md bg-[var(--accent-soft)] px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-[0.1em] text-[var(--accent-text)]">
-                  <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
-                  Quickstart
-                </span>
-                <h3 className="mt-2.5 text-xl font-bold tracking-tight text-[var(--text-primary)]">
-                  How to run this model
-                </h3>
-              </div>
-
-              <div className="flex flex-wrap gap-2">
-                {report.installation.map((snippet) => {
-                  const isActive = snippet.id === activeSnippet.id;
-                  return (
-                    <button
-                      key={snippet.id}
-                      type="button"
-                      onClick={() => {
-                        setUserPickedInstallId(snippet.id);
-                        setCopiedInstall(false);
-                      }}
-                      className={`rounded-lg border px-3.5 py-1.5 text-xs font-bold transition-colors ${
-                        isActive
-                          ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
-                          : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-hover)] hover:text-[var(--text-primary)]"
-                      }`}
-                    >
-                      {snippet.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <p className="mt-3 text-sm font-medium text-[var(--text-secondary)]">
-              {activeSnippet.note}
-            </p>
-
-            <div className="relative mt-4 rounded-xl border border-[var(--code-border)] bg-[var(--code-bg)] p-5 text-[#F2F4EF]">
-              <div className="mb-3 flex flex-wrap items-center justify-end gap-2 sm:absolute sm:right-3.5 sm:top-3.5 sm:mb-0">
-                {activeDownloadLabel && (
-                  <span className="group/dl relative inline-flex items-center">
-                    <span
-                      tabIndex={activeDownloadEtaRows.length > 0 ? 0 : undefined}
-                      className={`font-tech tabular-nums rounded-md bg-[#151A17] px-2.5 py-1 text-[11px] font-medium text-[#9AA59C] ${
-                        activeDownloadEtaRows.length > 0
-                          ? "cursor-help underline decoration-dotted decoration-[#6c776e] underline-offset-2 focus:outline-none focus-visible:ring-1 focus-visible:ring-[#B7F52A]"
-                          : ""
-                      }`}
-                    >
-                      {activeDownloadLabel}
-                    </span>
-                    {activeDownloadEtaRows.length > 0 && (
-                      <span
-                        role="tooltip"
-                        className="pointer-events-none absolute bottom-full right-0 z-30 mb-2 w-56 rounded-md border border-[#2c362e] bg-[#121714] p-2.5 font-mono text-[10px] leading-snug text-[#d4ddd6] opacity-0 shadow-2xl transition-opacity duration-150 group-hover/dl:opacity-100 group-focus-within/dl:opacity-100"
-                      >
-                        <span className="mb-1.5 block text-[9px] font-semibold uppercase tracking-wider text-[#9AA59C]">
-                          Est. download time
-                        </span>
-                        <span className="block space-y-1 tabular-nums">
-                          {activeDownloadEtaRows.map((row) => (
-                            <span
-                              key={row.label}
-                              className="flex items-center justify-between gap-3"
-                            >
-                              <span className="text-[#9AA59C]">{row.label}</span>
-                              <span className="font-semibold text-[#f2f5f0]">
-                                {row.eta}
-                              </span>
-                            </span>
-                          ))}
-                        </span>
-                      </span>
-                    )}
-                  </span>
-                )}
-                <button
-                  type="button"
-                  onClick={() => handleCopySnippet(liveSnippetCode)}
-                  className="inline-flex min-w-[78px] cursor-pointer items-center justify-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[#151A17] px-3 py-1 text-xs font-semibold text-[#B7F52A] transition-colors hover:border-[#B7F52A] focus:outline-none focus:ring-2 focus:ring-[#B7F52A]"
-                >
-                  {copiedInstall ? (
-                    <>
-                      <Check className="h-3.5 w-3.5 stroke-[2.5]" />
-                      <span>Copied</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="h-3.5 w-3.5" />
-                      <span>Copy</span>
-                    </>
-                  )}
-                </button>
-              </div>
-              <pre className="overflow-x-auto font-mono text-xs leading-relaxed sm:pr-56 sm:text-[13px]">
-                <code>{liveSnippetCode}</code>
-              </pre>
-            </div>
-          </article>
-        </section>
+      {/* 6. Connected Get & Run Flow ("Your model, your device.") */}
+      {(activeSnippet || report.downloadCatalog) && (
+        <ModelGetAndRunSection
+          report={report}
+          compatibility={compatibility}
+          hardwareInput={hardwareInput}
+          activeSnippet={activeSnippet}
+          liveSnippetCode={liveSnippetCode}
+          activeDownloadLabel={activeDownloadLabel}
+          activeDownloadEtaRows={activeDownloadEtaRows}
+          copiedInstall={copiedInstall}
+          onSelectInstallId={(id) => {
+            setUserPickedInstallId(id);
+            setCopiedInstall(false);
+          }}
+          onCopySnippet={handleCopySnippet}
+        />
       )}
 
       {/* 7. Expandable Advanced Technical Information (Includes Limitations) */}

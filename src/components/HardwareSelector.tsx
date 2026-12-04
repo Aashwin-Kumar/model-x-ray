@@ -24,6 +24,7 @@ import {
   formatDetectionBanner,
   getBackendGuardrailWarning,
   getVariantDisplayLabel,
+  isMobilePresetId,
   resolveCompatibleBackends,
   resolveDeviceClass,
   type CompatibilityReport,
@@ -32,6 +33,13 @@ import {
   type KvCachePrecision,
   type ReserveMode,
 } from "@/lib/analyzer/compatibility-engine";
+import {
+  CLIENT_OS_OPTIONS,
+  detectClientOsFromNavigator,
+  getOsPlatformInfo,
+  inferOsFromPresetId,
+  type ClientOsFamily,
+} from "@/lib/analyzer/platform-detection";
 import {
   findDevicePreset,
   getPresetsForPlatform,
@@ -100,7 +108,7 @@ const SYSTEM_TYPES: ReadonlyArray<{
 function getPresetIconComponent(
   preset: RealDevicePreset
 ): (props: HardwareIconProps) => ReactNode {
-  if (preset.id === "apple-iphone-pro") return IPhoneDeviceIcon;
+  if (isMobilePresetId(preset.id)) return IPhoneDeviceIcon;
   if (preset.platformId === "apple-silicon") return AppleSiliconChipIcon;
   if (
     preset.id === "apu-amd-strix-halo" ||
@@ -464,6 +472,10 @@ export function HardwareSelector({
   const [reserveMode, setReserveMode] = useState<ReserveMode>(
     checkInput?.reserveMode ?? "desktop"
   );
+  const [osFamily, setOsFamily] = useState<ClientOsFamily>(
+    checkInput?.osFamily ??
+      inferOsFromPresetId(checkInput?.devicePresetId)
+  );
   const [batchSize, setBatchSize] = useState<number>(
     checkInput?.batchSize ?? 1
   );
@@ -479,6 +491,23 @@ export function HardwareSelector({
   const [copiedStorageEnv, setCopiedStorageEnv] = useState<boolean>(false);
   const [showAllVariants, setShowAllVariants] = useState<boolean>(false);
   const sectionRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (checkInput?.osFamily || osFamily !== "unknown") return;
+    if (typeof navigator === "undefined") return;
+    const detected = detectClientOsFromNavigator(
+      navigator.userAgent || "",
+      navigator.platform || "",
+      "",
+      navigator.maxTouchPoints ?? 0
+    );
+    if (detected !== "unknown") {
+      setOsFamily(detected);
+      if (detected === "ios" || detected === "android") {
+        setDetectedIsMobile(true);
+      }
+    }
+  }, [checkInput?.osFamily, osFamily]);
 
   const resolvedBackends = useMemo(
     () =>
@@ -636,20 +665,16 @@ export function HardwareSelector({
 
     setPickedPlatform(hint.platformId);
     setSelectedVariantId("");
+    if (hint.osFamily !== "unknown") {
+      setOsFamily(hint.osFamily);
+    }
     const matchedPreset =
       findDevicePreset(hint.suggestedPresetId) ??
       getPresetsForPlatform(hint.platformId)[0];
 
     if (matchedPreset) {
       setPresetId(matchedPreset.id);
-      const nextMem =
-        hint.approximateRamGb &&
-          matchedPreset.memoryKind !== "Unified Memory" &&
-          matchedPreset.memoryKind !== "GPU VRAM" &&
-          matchedPreset.memoryOptionsGiB.includes(hint.approximateRamGb)
-          ? hint.approximateRamGb
-          : matchedPreset.defaultMemoryGiB;
-      setInstalledGiB(nextMem);
+      setInstalledGiB(matchedPreset.defaultMemoryGiB);
       setBackend(
         resolveCompatibleBackends(meta, workloadFamily, matchedPreset).defaultBackend
       );
@@ -659,10 +684,11 @@ export function HardwareSelector({
     }
 
     setDetectedIsMobile(hint.isMobileDevice);
+    const osLabel = getOsPlatformInfo(hint.osFamily).label;
     setDetectedRendererBanner(
       formatDetectionBanner(
-        [hint.architectureLabel],
-        "select your memory tier to continue"
+        [hint.architectureLabel, osLabel],
+        "browser memory hints are approximate—verify your OS and memory tier below"
       )
     );
     setHighlightMemoryPicker(true);
@@ -707,6 +733,10 @@ export function HardwareSelector({
       setUseCustomInstalled(false);
       setCustomInstalled("");
       if (!found.supportsMultiGpu) setGpuCount(1);
+      if (found.id === "apple-iphone-pro") setOsFamily("ios");
+      else if (found.id === "android-mobile") setOsFamily("android");
+      else if (found.id.startsWith("apple-m-")) setOsFamily("macos");
+      else if (found.id.startsWith("cloud-")) setOsFamily("linux");
     }
   };
 
@@ -832,6 +862,7 @@ export function HardwareSelector({
       variantId: nextVariantId,
       unlockWiredLimit: effectiveUnlock,
       reserveMode: effectiveReserveMode,
+      osFamily: inferOsFromPresetId(activePreset.id, osFamily),
     });
 
     if (overrides?.skipScroll) {
@@ -1029,6 +1060,45 @@ export function HardwareSelector({
               </div>
             )
           )}
+
+          {/* Operating System Override (separates iOS, Android, macOS, Windows, Linux) */}
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="font-tech block text-[11px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]">
+                Operating System (Override anytime)
+              </label>
+              <span className="font-tech text-[11px] text-[var(--text-secondary)]">
+                {getOsPlatformInfo(inferOsFromPresetId(activePreset.id, osFamily)).label}
+              </span>
+            </div>
+            <div
+              role="group"
+              aria-label="Select operating system"
+              className="flex flex-wrap gap-1.5"
+            >
+              {CLIENT_OS_OPTIONS.map((opt) => {
+                const effectiveOs = inferOsFromPresetId(activePreset.id, osFamily);
+                const active = effectiveOs === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      setOsFamily(opt.id);
+                      setDetectedIsMobile(opt.id === "ios" || opt.id === "android");
+                    }}
+                    className={`font-tech rounded-sm border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                      active
+                        ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
+                        : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-hover)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    {opt.shortLabel}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
           {/* 1. Concrete Real Hardware Preset (Dynamic 6-Col Hairline Bento Grid — Zero Orphan Cells) */}
           <div className="space-y-2.5">
@@ -1515,7 +1585,7 @@ export function HardwareSelector({
           </div>
 
           {/* Optional Unified Wired-Memory Ceiling Override (macOS / Strix Halo) */}
-          {activePreset.id !== "apple-iphone-pro" &&
+          {!isMobilePresetId(activePreset.id) &&
             (pickedPlatform === "apple-silicon" ||
               activePreset.memoryKind === "Unified Memory") && (
               <details className="group rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3">
@@ -1827,7 +1897,7 @@ export function HardwareSelector({
 
                     const canToggleReserve =
                       compatibility.memoryBudgetSource !== "user-measured" &&
-                      activePreset?.id !== "apple-iphone-pro";
+                      !isMobilePresetId(activePreset?.id);
 
                     return (
                       <div className="pt-2">
@@ -2258,7 +2328,7 @@ export function HardwareSelector({
 
               {/* Inline Apple Silicon `sysctl` Wired-Memory Limit Disclosure */}
               {compatibility.platformId === "apple-silicon" &&
-                activePreset?.id !== "apple-iphone-pro" &&
+                !isMobilePresetId(activePreset?.id) &&
                 compatibility.memoryBudgetSource !== "user-measured" && (() => {
                   const totalGiB = bytesToGiB(
                     compatibility.installedMemoryBytes,

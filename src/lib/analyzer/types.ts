@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { OriginProfile } from "../origin-engine";
+import type { ModelDownloadSummary } from "./download-catalog";
 
 export type HardwareTierId =
   | "standard-pc"
@@ -671,6 +672,7 @@ export interface ModelXRayReport {
   benchmarks: readonly BenchmarkEntry[];
   alternatives: readonly RecommendedAlternative[];
   installation: readonly InstallationSnippet[];
+  downloadCatalog?: ModelDownloadSummary;
   analyzedAt: string;
   cacheMeta?: ReportCacheMeta;
 }

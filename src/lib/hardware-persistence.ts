@@ -4,6 +4,7 @@ import {
   getPresetsForPlatform,
   type InferenceBackendId,
 } from "./analyzer/hardware-catalog";
+import type { ClientOsFamily } from "./analyzer/platform-detection";
 import type { HardwareTierId } from "./analyzer/types";
 
 export const HARDWARE_PROFILE_STORAGE_KEY = "mxr:hardware-profile:v1";
@@ -20,7 +21,17 @@ export const HARDWARE_QUERY_KEYS = [
   "gpus",
   "wired",
   "headless",
+  "os",
 ] as const;
+
+const VALID_OS_FAMILIES = new Set<ClientOsFamily>([
+  "ios",
+  "android",
+  "macos",
+  "windows",
+  "linux",
+  "unknown",
+]);
 
 const VALID_PLATFORMS = new Set<HardwareTierId>([
   "standard-pc",
@@ -86,6 +97,7 @@ function normalizeHardwareInput(raw: {
   variantId?: unknown;
   unlockWiredLimit?: unknown;
   reserveMode?: unknown;
+  osFamily?: unknown;
 }): HardwareCheckInput | null {
   const presetFromTier =
     typeof raw.devicePresetId === "string"
@@ -158,6 +170,12 @@ function normalizeHardwareInput(raw: {
       ? "headless"
       : "desktop";
 
+  const osFamily: ClientOsFamily | undefined =
+    typeof raw.osFamily === "string" &&
+    VALID_OS_FAMILIES.has(raw.osFamily as ClientOsFamily)
+      ? (raw.osFamily as ClientOsFamily)
+      : undefined;
+
   return {
     platformId,
     devicePresetId: preset.id,
@@ -172,6 +190,7 @@ function normalizeHardwareInput(raw: {
     variantId,
     unlockWiredLimit,
     reserveMode,
+    ...(osFamily ? { osFamily } : {}),
   };
 }
 
@@ -246,6 +265,7 @@ export function parseHardwareFromSearchParams(
     gpuCount: params.get("gpus"),
     unlockWiredLimit: params.get("wired"),
     reserveMode: params.get("headless") === "1" ? "headless" : "desktop",
+    osFamily: params.get("os"),
   });
 }
 
@@ -303,6 +323,9 @@ export function applyHardwareToUrlSearchParams(
   if (input.reserveMode === "headless") {
     params.set("headless", "1");
   }
+  if (input.osFamily && input.osFamily !== "unknown") {
+    params.set("os", input.osFamily);
+  }
 }
 
 /**
@@ -319,5 +342,105 @@ export function syncHardwareToBrowserUrl(
   const nextHref = url.toString();
   if (nextHref !== window.location.href) {
     window.history.replaceState(window.history.state, "", nextHref);
+  }
+}
+
+export interface AdvisorHardwareBridgeContext {
+  readonly task: string;
+  readonly deploymentMode: "local-offline" | "private-cloud" | "hosted-api";
+  readonly computeMode: "cpu-only" | "apple-silicon" | "dedicated-gpu" | "cloud-gpu";
+  readonly ramGb: number;
+  readonly vramGb?: number | null;
+}
+
+/**
+ * Converts Advisor's selected hardware & deployment parameters into a unified
+ * `HardwareCheckInput` so Compare and X-Ray pages evaluate the exact same
+ * device, memory budget, and quantized runtime instead of falling back to
+ * stale `localStorage` hardware profiles (such as full-precision `transformers`).
+ */
+export function buildHardwareInputFromAdvisor(
+  ctx: AdvisorHardwareBridgeContext | null | undefined
+): HardwareCheckInput | null {
+  if (!ctx || ctx.deploymentMode === "hosted-api") return null;
+
+  const isLlmTask =
+    ctx.task === "chat" || ctx.task === "reasoning" || ctx.task === "coding";
+  const reserveMode: "desktop" | "headless" =
+    ctx.deploymentMode === "private-cloud" ? "headless" : "desktop";
+
+  switch (ctx.computeMode) {
+    case "cpu-only":
+      return {
+        platformId: "standard-pc",
+        devicePresetId: "cpu-intel-core",
+        installedMemoryGiB: Math.max(8, Math.round(ctx.ramGb)),
+        backend: isLlmTask ? "llama.cpp" : undefined,
+        contextTokens: 4096,
+        reserveMode,
+      };
+    case "apple-silicon": {
+      const ram = Math.max(8, Math.round(ctx.ramGb));
+      const presetId =
+        ram >= 96
+          ? "apple-m-ultra"
+          : ram >= 48
+            ? "apple-m-max"
+            : ram >= 24
+              ? "apple-m-pro"
+              : "apple-m-base";
+      return {
+        platformId: "apple-silicon",
+        devicePresetId: presetId,
+        installedMemoryGiB: ram,
+        backend: isLlmTask ? "mlx" : undefined,
+        contextTokens: 4096,
+        reserveMode,
+      };
+    }
+    case "dedicated-gpu": {
+      const vram = Math.max(4, Math.round(ctx.vramGb ?? 8));
+      const sysRam = Math.max(8, Math.round(ctx.ramGb));
+      const presetId =
+        vram <= 6
+          ? "gpu-rtx-4050-6"
+          : vram <= 8
+            ? "gpu-rtx-4060-8"
+            : vram <= 12
+              ? "gpu-rtx-4070-12"
+              : vram <= 16
+                ? "gpu-rtx-4080-16"
+                : vram <= 24
+                  ? "gpu-rtx-4090-24"
+                  : vram <= 32
+                    ? "gpu-rtx-5090-32"
+                    : "gpu-custom";
+      return {
+        platformId: "gaming-gpu",
+        devicePresetId: presetId,
+        installedMemoryGiB: vram,
+        pcSystemRamGiB: sysRam,
+        backend: isLlmTask ? "llama.cpp" : undefined,
+        contextTokens: 4096,
+        reserveMode,
+      };
+    }
+    case "cloud-gpu": {
+      const vram = Math.max(15, Math.round(ctx.vramGb ?? 24));
+      const presetId =
+        vram <= 15
+          ? "cloud-colab-t4-15"
+          : vram <= 24
+            ? "cloud-l4-24"
+            : "cloud-l40s-48";
+      return {
+        platformId: "workstation-cloud",
+        devicePresetId: presetId,
+        installedMemoryGiB: vram,
+        backend: isLlmTask ? (vram <= 16 ? "llama.cpp" : "vllm") : undefined,
+        contextTokens: 4096,
+        reserveMode: "headless",
+      };
+    }
   }
 }

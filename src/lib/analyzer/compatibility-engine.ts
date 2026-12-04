@@ -4,6 +4,7 @@ import {
   type RealDevicePreset,
 } from "./hardware-catalog";
 import { classifyWorkloadFamily } from "./hardware-engine";
+import type { ClientOsFamily } from "./platform-detection";
 import type {
   ArchitectureParadigm,
   CompatibilityOutcome,
@@ -127,23 +128,26 @@ export const CAPABILITY_MATRIX: Readonly<
   },
   mobile_arm: {
     defaultBackend: "llama.cpp",
-    optimalBackends: ["llama.cpp", "mlx", "bitnet.cpp"],
+    optimalBackends: ["llama.cpp", "bitnet.cpp"],
     nonOptimalBackends: {},
     supportedQuantFormats: {
       "llama.cpp": ["Q4_K_M", "Q8_0"],
-      mlx: ["MLX_4BIT", "MLX_8BIT"],
       "bitnet.cpp": ["BITNET_1_58"],
     },
     upgradeAdvice:
-      "Consider a smaller model, a quantized checkpoint, or more System RAM.",
+      "Consider a smaller model, a lighter quantization (such as Q4_K_M), or running on a desktop/remote server.",
   },
 };
+
+export function isMobilePresetId(presetId: string | null | undefined): boolean {
+  return presetId === "apple-iphone-pro" || presetId === "android-mobile";
+}
 
 export function resolveDeviceClass(
   platformId: HardwareTierId,
   preset?: Pick<RealDevicePreset, "id" | "memoryKind"> | null
 ): DeviceClass {
-  if (preset?.id === "apple-iphone-pro") return "mobile_arm";
+  if (isMobilePresetId(preset?.id)) return "mobile_arm";
   if (platformId === "apple-silicon" || preset?.memoryKind === "Unified Memory") {
     return "unified_memory";
   }
@@ -318,6 +322,8 @@ export interface HardwareCheckInput {
   readonly unlockWiredLimit?: boolean;
   /** OS/driver reserve assumption: desktop (GUI/compositor) vs headless/dedicated server baseline. */
   readonly reserveMode?: ReserveMode;
+  /** Optional operating system family (detected or user-overridden). */
+  readonly osFamily?: ClientOsFamily;
 }
 
 export interface MemoryBreakdownItem {
@@ -1206,15 +1212,18 @@ function resolveMemoryBudget(
 
   const canUnlockUnified =
     Boolean(input.unlockWiredLimit) &&
-    preset.id !== "apple-iphone-pro" &&
+    !isMobilePresetId(preset.id) &&
     (input.platformId === "apple-silicon" ||
       preset.memoryKind === "Unified Memory");
 
   // Conservative estimate when OS/free memory cannot be measured from browser
   let reserveGiB: number;
   if (preset.id === "apple-iphone-pro") {
-    // iOS Jetsam process memory limit caps background+foreground app footprint aggressively (~55%)
+    // Device-dependent conservative iOS memory reserve (varies by iPhone/iPad model & iOS version)
     reserveGiB = Math.max(3.4, totalInstalledGiB * 0.44);
+  } else if (preset.id === "android-mobile") {
+    // Device-dependent Android OS & background reserve (varies by SoC, OEM & Android version)
+    reserveGiB = Math.max(2.6, totalInstalledGiB * 0.42);
   } else if (reserveMode === "headless") {
     // Minimal headless/dedicated runtime baseline (no desktop compositor / display buffers)
     if (input.platformId === "standard-pc") {
@@ -1291,7 +1300,7 @@ function getDeviceCapableBackends(
   preset: RealDevicePreset
 ): readonly InferenceBackendId[] {
   const ordered: InferenceBackendId[] = [...preset.supportedBackends];
-  const isMobile = preset.id === "apple-iphone-pro";
+  const isMobile = isMobilePresetId(preset.id);
 
   const addIfMissing = (b: InferenceBackendId) => {
     if (!ordered.includes(b)) ordered.push(b);
@@ -2293,10 +2302,10 @@ export function buildReadmeCompatibilityBadge(
       : "Specs";
   const formatText = compatibility.selectedVariant
     ? getVariantDisplayLabel(
-        compatibility.selectedVariant,
-        compatibility.deviceClass,
-        compatibility.backend
-      )
+      compatibility.selectedVariant,
+      compatibility.deviceClass,
+      compatibility.backend
+    )
     : compatibility.backend;
 
   const message = `${memText} (${formatText})`;

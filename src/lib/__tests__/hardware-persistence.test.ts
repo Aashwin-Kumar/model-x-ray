@@ -1,7 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { extractSlugFromPastedText } from "@/components/SearchBar";
 import {
+  evaluateHardwareCompatibility,
+  extractVerifiedModelMetadata,
+  normalizeHardwareInputForModel,
+} from "@/lib/analyzer/compatibility-engine";
+import type { HfConfigJson, HfModelApiResponse } from "@/lib/analyzer/types";
+import {
   applyHardwareToUrlSearchParams,
+  buildHardwareInputFromAdvisor,
   HARDWARE_PROFILE_STORAGE_KEY,
   loadHardwareProfile,
   parseHardwareFromSearchParams,
@@ -9,6 +16,7 @@ import {
   saveHardwareProfile,
   stripModelSpecificFields,
 } from "@/lib/hardware-persistence";
+import { buildComparePath, buildModelXRayPath } from "@/lib/shortlist-store";
 
 function mockWindowStorage() {
   const store = new Map<string, string>();
@@ -158,5 +166,144 @@ describe("hardware-persistence", () => {
     });
     expect(stripped?.variantId).toBeUndefined();
     expect(stripped?.installedMemoryGiB).toBe(32);
+  });
+
+  it("maps Advisor compute modes to aligned Compare / X-Ray HardwareCheckInput", () => {
+    const cpuLlm = buildHardwareInputFromAdvisor({
+      task: "chat",
+      deploymentMode: "local-offline",
+      computeMode: "cpu-only",
+      ramGb: 16,
+    });
+    expect(cpuLlm).toEqual({
+      platformId: "standard-pc",
+      devicePresetId: "cpu-intel-core",
+      installedMemoryGiB: 16,
+      backend: "llama.cpp",
+      contextTokens: 4096,
+      reserveMode: "desktop",
+    });
+
+    const macPrivate = buildHardwareInputFromAdvisor({
+      task: "coding",
+      deploymentMode: "private-cloud",
+      computeMode: "apple-silicon",
+      ramGb: 36,
+    });
+    expect(macPrivate).toMatchObject({
+      platformId: "apple-silicon",
+      devicePresetId: "apple-m-pro",
+      installedMemoryGiB: 36,
+      backend: "mlx",
+      reserveMode: "headless",
+    });
+
+    const gpuAudio = buildHardwareInputFromAdvisor({
+      task: "speech",
+      deploymentMode: "local-offline",
+      computeMode: "dedicated-gpu",
+      ramGb: 32,
+      vramGb: 12,
+    });
+    expect(gpuAudio).toMatchObject({
+      platformId: "gaming-gpu",
+      devicePresetId: "gpu-rtx-4070-12",
+      installedMemoryGiB: 12,
+      pcSystemRamGiB: 32,
+      backend: undefined,
+    });
+
+    expect(
+      buildHardwareInputFromAdvisor({
+        task: "chat",
+        deploymentMode: "hosted-api",
+        computeMode: "cpu-only",
+        ramGb: 16,
+      })
+    ).toBeNull();
+  });
+
+  it("prevents stale localStorage transformers BF16 contradiction when opening Compare or X-Ray from Advisor", () => {
+    mockWindowStorage();
+
+    // Simulate stale localStorage profile from inspecting an audio/vision transformers model on CPU
+    saveHardwareProfile({
+      platformId: "standard-pc",
+      devicePresetId: "cpu-intel-core",
+      installedMemoryGiB: 16,
+      backend: "transformers",
+      contextTokens: 4096,
+    });
+
+    const qwen8bApi: HfModelApiResponse = {
+      id: "Qwen/Qwen3-8B",
+      author: "Qwen",
+      pipeline_tag: "text-generation",
+      library_name: "transformers",
+      safetensors: {
+        total: 8_190_000_000,
+        parameters: { BF16: 8_190_000_000 },
+      },
+      siblings: [{ rfilename: "model.safetensors", size: 16_380_000_000 }],
+    };
+    const qwen8bCfg: HfConfigJson = {
+      model_type: "qwen3",
+      num_hidden_layers: 36,
+      num_key_value_heads: 8,
+      head_dim: 128,
+      hidden_size: 4096,
+      max_position_embeddings: 40960,
+    };
+    const verifiedMeta = extractVerifiedModelMetadata(
+      "Qwen/Qwen3-8B",
+      qwen8bApi,
+      qwen8bCfg
+    );
+
+    // Without Advisor hardware params in URL, Compare fell back to transformers BF16 -> NEEDS_QUANTIZATION
+    const staleResolved = resolveInitialHardwareInput(new URLSearchParams());
+    expect(staleResolved?.backend).toBe("transformers");
+    const staleEval = evaluateHardwareCompatibility(
+      verifiedMeta,
+      "llm",
+      normalizeHardwareInputForModel(verifiedMeta, "llm", {
+        ...staleResolved!,
+        variantId: undefined,
+      }),
+      false
+    );
+    expect(staleEval.diagnosticStatus).toBe("NEEDS_QUANTIZATION");
+
+    // With Advisor hardware bridge in Compare & X-Ray URLs, backend=llama.cpp overrides localStorage -> COMPATIBLE
+    const advisorHw = buildHardwareInputFromAdvisor({
+      task: "chat",
+      deploymentMode: "local-offline",
+      computeMode: "cpu-only",
+      ramGb: 16,
+    });
+    const comparePath = buildComparePath(
+      ["allenai/DR-Tulu2-4B", "Qwen/Qwen3-4B", "Qwen/Qwen3-8B"],
+      advisorHw
+    );
+    const xrayPath = buildModelXRayPath("Qwen/Qwen3-8B", advisorHw);
+    const compareParams = new URLSearchParams(comparePath.split("?")[1] ?? "");
+    const xrayParams = new URLSearchParams(xrayPath.split("?")[1] ?? "");
+
+    const resolvedFromCompare = resolveInitialHardwareInput(compareParams);
+    const resolvedFromXray = resolveInitialHardwareInput(xrayParams);
+    expect(resolvedFromCompare?.backend).toBe("llama.cpp");
+    expect(resolvedFromXray?.backend).toBe("llama.cpp");
+
+    const alignedEval = evaluateHardwareCompatibility(
+      verifiedMeta,
+      "llm",
+      normalizeHardwareInputForModel(verifiedMeta, "llm", {
+        ...resolvedFromCompare!,
+        variantId: undefined,
+      }),
+      false
+    );
+    expect(alignedEval.diagnosticStatus).toBe("COMPATIBLE");
+    expect(alignedEval.backend).toBe("llama.cpp");
   });
 });

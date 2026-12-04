@@ -28,11 +28,15 @@ import { normalizeModelInput } from "@/lib/analyzer/normalize";
 import type { ModelXRayReport } from "@/lib/analyzer/types";
 import { formatGBDecimal, formatGiB } from "@/lib/analyzer/units";
 import { getCachedReport, setCachedReport } from "@/lib/client-cache";
-import { resolveInitialHardwareInput } from "@/lib/hardware-persistence";
+import {
+  resolveInitialHardwareInput,
+  saveHardwareProfile,
+} from "@/lib/hardware-persistence";
 import { resolveModelOrigin } from "@/lib/origin-engine";
 import {
   addToShortlist,
   buildComparePath,
+  buildModelXRayPath,
   estimateQuickHardwareBudget,
   formatShortlistAsMarkdown,
   getShortlist,
@@ -43,7 +47,6 @@ import {
   type CompareMarkdownColumn,
   type ShortlistEntry,
 } from "@/lib/shortlist-store";
-import { getModelPagePath } from "@/lib/seo/site-config";
 import {
   buildCompareReportHtml,
   openPrintableReportHtml,
@@ -931,7 +934,7 @@ export function CompareClient() {
 
                     <div className="mt-2 flex items-center gap-2">
                       <Link
-                        href={getModelPagePath(col.markdownCol.repoId)}
+                        href={buildModelXRayPath(col.markdownCol.repoId, hardwareInput)}
                         className="font-tech inline-flex items-center gap-1 text-[11px] font-medium text-[var(--accent-text)] hover:underline"
                       >
                         <span>Full X-Ray</span>
@@ -1015,6 +1018,29 @@ export function CompareClient() {
                                   : ""}
                               </p>
                             )}
+                            {c.diagnosticStatus !== "COMPATIBLE" &&
+                              c.recommendations.length > 0 &&
+                              hardwareInput && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const rec = c.recommendations[0]!;
+                                    const next: HardwareCheckInput = {
+                                      ...hardwareInput,
+                                      backend: rec.backend,
+                                      variantId: undefined,
+                                    };
+                                    saveHardwareProfile(next);
+                                    setHardwareInput(next);
+                                  }}
+                                  className="font-tech mt-1 inline-flex cursor-pointer items-center gap-1 rounded-xs border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent-text)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--accent-ink)]"
+                                >
+                                  <span>
+                                    Switch to {c.recommendations[0]!.backend} (
+                                    {c.recommendations[0]!.quantLabel})
+                                  </span>
+                                </button>
+                              )}
                           </div>
                         ) : col.isLoading ? (
                           <span className="text-xs text-[var(--text-muted)]">

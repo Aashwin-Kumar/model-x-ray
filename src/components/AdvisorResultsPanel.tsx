@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   AlertTriangle,
@@ -35,8 +35,8 @@ import {
   buildSafeOfflineCommand,
   openPrintableReportHtml,
 } from "@/lib/export-dossier";
-import { getModelPagePath } from "@/lib/seo/site-config";
-import { buildComparePath } from "@/lib/shortlist-store";
+import { buildHardwareInputFromAdvisor } from "@/lib/hardware-persistence";
+import { buildComparePath, buildModelXRayPath } from "@/lib/shortlist-store";
 import { XRayMemoryBar } from "./XRayMemoryBar";
 
 function extractSpeedNote(summary: string): string | null {
@@ -195,9 +195,17 @@ export function AdvisorResultsPanel({
     ? recommendations.findIndex((r) => r.repoId === activePick.repoId)
     : -1;
 
+  const advisorHardwareInput = useMemo(
+    () => buildHardwareInputFromAdvisor(advisorContext),
+    [advisorContext]
+  );
+
   const compareAllHref =
     recommendations.length >= 2
-      ? buildComparePath(recommendations.map((r) => r.repoId))
+      ? buildComparePath(
+          recommendations.map((r) => r.repoId),
+          advisorHardwareInput
+        )
       : null;
 
   const handleCopy = async (kind: "cmd" | "it", text: string) => {
@@ -482,9 +490,16 @@ export function AdvisorResultsPanel({
                             ? `Evaluated at ${rec.evaluatedFormat.precisionLabel} from ${rec.evaluatedFormat.repoNativeFormat} repo`
                             : rec.evaluatedFormat.precisionLabel
                         }
-                        className="mt-0.5 truncate font-medium text-[var(--text-primary)]"
+                        className="mt-0.5 font-medium text-[var(--text-primary)]"
                       >
-                        {rec.evaluatedFormat.precisionLabel}
+                        <span className="block truncate">
+                          {rec.evaluatedFormat.precisionLabel}
+                        </span>
+                        {rec.evaluatedFormat.requiresQuantization && (
+                          <span className="block truncate text-[10px] font-normal text-[var(--text-muted)]">
+                            quantized from {rec.evaluatedFormat.repoNativeFormat}
+                          </span>
+                        )}
                       </dd>
                     </div>
                     <div className="min-w-0 text-right">
@@ -608,7 +623,7 @@ export function AdvisorResultsPanel({
               {/* Action Bar: Responsive 2-Col Grid on Mobile, Flex Row on Desktop */}
               <div className="grid w-full grid-cols-1 gap-2 sm:flex sm:w-auto sm:shrink-0 sm:flex-wrap sm:items-center">
                 <Link
-                  href={getModelPagePath(activePick.repoId)}
+                  href={buildModelXRayPath(activePick.repoId, advisorHardwareInput)}
                   className="font-tech inline-flex min-h-[40px] items-center justify-center gap-1.5 whitespace-nowrap rounded-sm bg-[var(--accent)] px-3.5 py-2 text-xs font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)]"
                 >
                   <span>Open X-Ray</span>
@@ -651,7 +666,7 @@ export function AdvisorResultsPanel({
                     const xrayUrl =
                       typeof window !== "undefined"
                         ? new URL(
-                            getModelPagePath(activePick.repoId),
+                            buildModelXRayPath(activePick.repoId, advisorHardwareInput),
                             window.location.origin
                           ).toString()
                         : undefined;
@@ -688,7 +703,7 @@ export function AdvisorResultsPanel({
                     const xrayUrl =
                       typeof window !== "undefined"
                         ? new URL(
-                            getModelPagePath(activePick.repoId),
+                            buildModelXRayPath(activePick.repoId, advisorHardwareInput),
                             window.location.origin
                           ).toString()
                         : undefined;
@@ -1194,7 +1209,7 @@ export function AdvisorResultsPanel({
                       <td className="whitespace-nowrap py-4 pl-4 pr-5 text-right align-top">
                         <div className="inline-flex items-center gap-1.5">
                           <Link
-                            href={getModelPagePath(rec.repoId)}
+                            href={buildModelXRayPath(rec.repoId, advisorHardwareInput)}
                             className="font-tech inline-flex items-center gap-1 rounded-sm bg-[var(--accent)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)]"
                           >
                             <span>X-Ray</span>
