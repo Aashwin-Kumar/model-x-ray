@@ -13,6 +13,7 @@ export interface DetectedLocalHardwareHint {
   readonly platformId: HardwareTierId;
   readonly suggestedPresetId: string;
   readonly approximateRamGb: number | null;
+  readonly cpuThreads?: number | null;
   readonly memoryMasked: boolean;
   readonly isMobileDevice: boolean;
 }
@@ -306,10 +307,30 @@ export async function detectLocalHardwareInBrowserAsync(): Promise<DetectedLocal
   const webGlRenderer = readWebGlRendererString();
   const combinedRenderer = webGlRenderer || webGpuSummary;
 
-  return classifyRendererString(
+  const baseHint = classifyRendererString(
     combinedRenderer,
     navigator.userAgent || "",
     navigator.platform || "",
     navigator.maxTouchPoints ?? 0
   );
+  if (!baseHint) return null;
+
+  const rawConcurrency =
+    typeof navigator.hardwareConcurrency === "number" &&
+    Number.isFinite(navigator.hardwareConcurrency) &&
+    navigator.hardwareConcurrency > 0
+      ? Math.round(navigator.hardwareConcurrency)
+      : null;
+
+  const navMem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
+  const rawDeviceMemory =
+    typeof navMem === "number" && Number.isFinite(navMem) && navMem > 0
+      ? Math.round(navMem)
+      : null;
+
+  return {
+    ...baseHint,
+    approximateRamGb: rawDeviceMemory ?? baseHint.approximateRamGb,
+    cpuThreads: rawConcurrency,
+  };
 }

@@ -6,6 +6,7 @@ import type {
   AdvisorRequest,
   AdvisorTaskId,
 } from "./advisor-engine";
+import { MOBILE_RAM_PRESETS } from "./mobile-tiers";
 
 export interface MemoryOption {
   readonly value: number;
@@ -66,6 +67,12 @@ export const CLOUD_GPU_VRAM_OPTIONS: readonly MemoryOption[] = [
   { value: 192, label: "192 GB (MI300X / GB200)" },
 ];
 
+export const MOBILE_RAM_OPTIONS: readonly MemoryOption[] =
+  MOBILE_RAM_PRESETS.map((preset) => ({
+    value: preset.ramGb,
+    label: `${preset.label} RAM (${preset.examples})`,
+  }));
+
 export const DEFAULT_CLOUD_GPU_VRAM_GB = 24;
 export const MIN_CUSTOM_RAM_GB = 2;
 export const MIN_CUSTOM_VRAM_GB = 4;
@@ -87,6 +94,7 @@ export const advisorRequestSchema = z
       "apple-silicon",
       "dedicated-gpu",
       "cloud-gpu",
+      "mobile-edge",
     ]),
     ramGb: z.number().int().min(MIN_CUSTOM_RAM_GB).max(MAX_CUSTOM_MEMORY_GB),
     availableRamGb: z
@@ -120,6 +128,7 @@ export const advisorRequestSchema = z
 export function getRamOptionsForCompute(
   computeMode: AdvisorComputeMode
 ): readonly MemoryOption[] {
+  if (computeMode === "mobile-edge") return MOBILE_RAM_OPTIONS;
   return computeMode === "apple-silicon"
     ? APPLE_UNIFIED_RAM_OPTIONS
     : CPU_RAM_OPTIONS;
@@ -140,6 +149,7 @@ export function getAllowedDeploymentsForCompute(
     case "cloud-gpu":
       return ["private-cloud", "hosted-api"];
     case "apple-silicon":
+    case "mobile-edge":
       return ["local-offline", "hosted-api"];
     case "cpu-only":
     case "dedicated-gpu":
@@ -190,6 +200,15 @@ export function validateAdvisorSpec(
     ) {
       errors.push(
         "Apple Silicon is local desktop/laptop hardware and is not a standard Private Cloud target. Switch to Local / Offline or select Cloud GPU."
+      );
+    }
+
+    if (
+      req.computeMode === "mobile-edge" &&
+      req.deploymentMode === "private-cloud"
+    ) {
+      errors.push(
+        "Mobile devices are on-device edge targets, not Private Cloud servers. Switch to Local / Offline or select Cloud GPU."
       );
     }
 
@@ -250,6 +269,12 @@ export function validateAdvisorSpec(
     if (req.task === "image" && req.computeMode === "cpu-only") {
       errors.push(
         "Modern image diffusion models are impractical on CPU-only hardware (minutes per image). Select Dedicated GPU, Apple Silicon, Cloud GPU, or Hosted API."
+      );
+    }
+
+    if (req.task === "image" && req.computeMode === "mobile-edge") {
+      errors.push(
+        "Image diffusion pipelines exceed phone memory and thermal limits. Switch to Hosted API or Dedicated/Cloud GPU."
       );
     }
 
@@ -361,6 +386,18 @@ export function reconcileAdvisorState(
       if (!CPU_RAM_OPTIONS.some((o) => o.value === next.ramGb)) {
         next.ramGb = snapToNearest(next.ramGb, CPU_RAM_OPTIONS);
       }
+    } else if (patch.computeMode === "mobile-edge") {
+      if (next.deploymentMode === "private-cloud") {
+        next.deploymentMode = "local-offline";
+        notes.push("Switched deployment to Local / Offline for Mobile / Edge");
+      }
+      if (next.ramGb < MIN_CUSTOM_RAM_GB) {
+        next.ramGb = 8;
+      }
+      if (next.task === "image" && next.deploymentMode !== "hosted-api") {
+        next.deploymentMode = "hosted-api";
+        notes.push("Switched deployment to Hosted API for mobile image generation");
+      }
     }
   }
 
@@ -375,7 +412,7 @@ export function reconcileAdvisorState(
       notes.push("Switched hardware to Dedicated GPU for Local / Offline");
     } else if (
       patch.deploymentMode === "private-cloud" &&
-      next.computeMode === "apple-silicon"
+      (next.computeMode === "apple-silicon" || next.computeMode === "mobile-edge")
     ) {
       next.computeMode = "cloud-gpu";
       next.vramGb =
@@ -409,10 +446,10 @@ export function reconcileAdvisorState(
     );
   }
 
-  // Switching task to image generation on CPU-only -> suggest Dedicated GPU
+  // Switching task to image generation on CPU-only / mobile-edge -> suggest Dedicated GPU
   if (
     patch.task === "image" &&
-    next.computeMode === "cpu-only" &&
+    (next.computeMode === "cpu-only" || next.computeMode === "mobile-edge") &&
     next.deploymentMode !== "hosted-api"
   ) {
     next.computeMode = "dedicated-gpu";

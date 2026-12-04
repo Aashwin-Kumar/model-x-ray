@@ -46,6 +46,7 @@ export const advisorExplainRequestSchema = z.object({
     "apple-silicon",
     "dedicated-gpu",
     "cloud-gpu",
+    "mobile-edge",
   ]),
   ramGb: z.number().min(2).max(4096),
   vramGb: z.number().min(2).max(4096).nullable().optional(),

@@ -487,6 +487,7 @@ export function HardwareSelector({
   const [detectedIsMobile, setDetectedIsMobile] = useState<boolean>(false);
   const [highlightMemoryPicker, setHighlightMemoryPicker] =
     useState<boolean>(false);
+  const [isScanningDevice, setIsScanningDevice] = useState<boolean>(false);
   const [copiedSysctl, setCopiedSysctl] = useState<boolean>(false);
   const [copiedStorageEnv, setCopiedStorageEnv] = useState<boolean>(false);
   const [showAllVariants, setShowAllVariants] = useState<boolean>(false);
@@ -676,44 +677,53 @@ export function HardwareSelector({
   };
 
   const handleAutoDetectDevice = async () => {
-    const hint = await detectLocalHardwareInBrowserAsync();
-    if (!hint) {
+    setIsScanningDevice(true);
+    try {
+      const [hint] = await Promise.all([
+        detectLocalHardwareInBrowserAsync(),
+        new Promise<void>((resolve) => window.setTimeout(resolve, 350)),
+      ]);
+      if (!hint) {
+        setDetectedRendererBanner(
+          "Your browser masked device/GPU metadata for privacy. Select your machine category and RAM below."
+        );
+        return;
+      }
+
+      setPickedPlatform(hint.platformId);
+      setSelectedVariantId("");
+      if (hint.osFamily !== "unknown") {
+        setOsFamily(hint.osFamily);
+      }
+      const matchedPreset =
+        findDevicePreset(hint.suggestedPresetId) ??
+        getPresetsForPlatform(hint.platformId)[0];
+
+      if (matchedPreset) {
+        setPresetId(matchedPreset.id);
+        setInstalledGiB(matchedPreset.defaultMemoryGiB);
+        setBackend(
+          resolveCompatibleBackends(meta, workloadFamily, matchedPreset).defaultBackend
+        );
+        setUseCustomInstalled(false);
+        setCustomInstalled("");
+        setGpuCount(1);
+      }
+
+      setDetectedIsMobile(hint.isMobileDevice);
+      const osLabel = getOsPlatformInfo(hint.osFamily).label;
+      const threadNote = hint.cpuThreads ? `${hint.cpuThreads} threads` : null;
       setDetectedRendererBanner(
-        "Browser privacy settings masked your GPU. Select your hardware category below."
+        formatDetectionBanner(
+          [hint.architectureLabel, osLabel, threadNote],
+          "confirm your exact device RAM below (browsers hide RAM above 8 GB for privacy)"
+        )
       );
-      return;
+      setHighlightMemoryPicker(true);
+      navigateStage("ask-details", true);
+    } finally {
+      setIsScanningDevice(false);
     }
-
-    setPickedPlatform(hint.platformId);
-    setSelectedVariantId("");
-    if (hint.osFamily !== "unknown") {
-      setOsFamily(hint.osFamily);
-    }
-    const matchedPreset =
-      findDevicePreset(hint.suggestedPresetId) ??
-      getPresetsForPlatform(hint.platformId)[0];
-
-    if (matchedPreset) {
-      setPresetId(matchedPreset.id);
-      setInstalledGiB(matchedPreset.defaultMemoryGiB);
-      setBackend(
-        resolveCompatibleBackends(meta, workloadFamily, matchedPreset).defaultBackend
-      );
-      setUseCustomInstalled(false);
-      setCustomInstalled("");
-      setGpuCount(1);
-    }
-
-    setDetectedIsMobile(hint.isMobileDevice);
-    const osLabel = getOsPlatformInfo(hint.osFamily).label;
-    setDetectedRendererBanner(
-      formatDetectionBanner(
-        [hint.architectureLabel, osLabel],
-        "browser memory hints are approximate—verify your OS and memory tier below"
-      )
-    );
-    setHighlightMemoryPicker(true);
-    navigateStage("ask-details", true);
   };
 
   const handleSwitchCpuToDedicatedGpu = () => {
@@ -912,7 +922,9 @@ export function HardwareSelector({
         const phonePlausible =
           workloadFamily === "llm" &&
           meta.totalParameters !== null &&
-          meta.totalParameters <= 4_500_000_000;
+          meta.totalParameters <= 14_500_000_000;
+        const phoneSmall =
+          meta.totalParameters !== null && meta.totalParameters <= 4_500_000_000;
         const mobileLabel = osFamily === "ios" ? "iPhone / iPad" : "Android";
         return (
         <div className="space-y-6">
@@ -925,18 +937,19 @@ export function HardwareSelector({
                 Which machine do you want to run this on?
               </h3>
               <p className="mt-1 text-sm text-[var(--text-secondary)]">
-                Pick a computer, GPU, or server to check memory fit, speed, and software needed.
+                Pick a phone, computer, GPU, or server to check memory fit, speed, and software needed.
               </p>
             </div>
 
             {!(detectedIsMobile && !phonePlausible) && (
               <button
                 type="button"
+                disabled={isScanningDevice}
                 onClick={() => void handleAutoDetectDevice()}
-                className="font-tech inline-flex w-fit shrink-0 items-center gap-2 rounded-sm border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3.5 py-2 text-xs font-medium text-[var(--accent-text)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--accent-ink)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
+                className="font-tech inline-flex w-fit shrink-0 items-center gap-2 rounded-sm border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3.5 py-2 text-xs font-medium text-[var(--accent-text)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--accent-ink)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)] disabled:opacity-60"
               >
-                <ScanLine className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Detect this device</span>
+                <ScanLine className={`h-3.5 w-3.5 ${isScanningDevice ? "animate-pulse" : ""}`} aria-hidden="true" />
+                <span>{isScanningDevice ? "Detecting..." : "Detect this device"}</span>
               </button>
             )}
           </div>
@@ -947,9 +960,11 @@ export function HardwareSelector({
                 <span className="font-semibold text-[var(--text-primary)]">
                   Browsing on {mobileLabel}:{" "}
                 </span>
-                {phonePlausible
-                  ? "This compact model may fit inside a phone app, or you can pick your PC / Mac below."
-                  : `${meta.modelName} won't run locally on a phone. Pick the PC, Mac, or cloud GPU you plan to use below, or check online options further down.`}
+                {phoneSmall
+                  ? "This compact model fits well inside phone apps (PocketPal AI / Google AI Edge Gallery), or you can check a PC / Mac below."
+                  : phonePlausible
+                    ? "7B–14B models need a high-RAM 12–24 GB flagship/gaming phone (with ~50% OS reserve), or pick a PC / Mac below."
+                    : `${meta.modelName} is too heavy for phones—pick the PC, Mac, or cloud GPU you plan to use below, or check online options further down.`}
               </p>
               {phonePlausible && (
                 <button

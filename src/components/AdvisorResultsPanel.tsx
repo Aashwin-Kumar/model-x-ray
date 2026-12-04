@@ -35,6 +35,10 @@ import {
   buildSafeOfflineCommand,
   openPrintableReportHtml,
 } from "@/lib/export-dossier";
+import {
+  MOBILE_ONE_BIT_POSSIBILITY,
+  resolveMobileRuntimeRecommendation,
+} from "@/lib/advisor/mobile-tiers";
 import { buildHardwareInputFromAdvisor } from "@/lib/hardware-persistence";
 import { buildComparePath, buildModelXRayPath } from "@/lib/shortlist-store";
 import { XRayMemoryBar } from "./XRayMemoryBar";
@@ -71,6 +75,7 @@ export interface AdvisorExplainContext {
   readonly computeMode: AdvisorComputeMode;
   readonly ramGb: number;
   readonly vramGb?: number | null;
+  readonly mobileOs?: "ios" | "android";
   readonly dataSensitivity: AdvisorDataSensitivity;
   readonly priority: AdvisorPriority;
   readonly useCase?: string;
@@ -102,7 +107,9 @@ export function AdvisorResultsPanel({
   const [expandedTableRepo, setExpandedTableRepo] = useState<string | null>(
     null
   );
-  const [copiedAction, setCopiedAction] = useState<"cmd" | "it" | null>(null);
+  const [copiedAction, setCopiedAction] = useState<
+    "cmd" | "it" | "mobile-search" | null
+  >(null);
   const [aiExplanations, setAiExplanations] = useState<Record<string, string>>({});
 
   useEffect(() => {
@@ -208,7 +215,10 @@ export function AdvisorResultsPanel({
         )
       : null;
 
-  const handleCopy = async (kind: "cmd" | "it", text: string) => {
+  const handleCopy = async (
+    kind: "cmd" | "it" | "mobile-search",
+    text: string
+  ) => {
     try {
       await navigator.clipboard.writeText(text);
       setCopiedAction(kind);
@@ -633,7 +643,8 @@ export function AdvisorResultsPanel({
                   />
                 </Link>
 
-                {activePick.deploymentMethod !== "Hosted Inference API" && (
+                {computeMode !== "mobile-edge" &&
+                  activePick.deploymentMethod !== "Hosted Inference API" && (
                   <button
                     type="button"
                     onClick={() =>
@@ -779,17 +790,182 @@ export function AdvisorResultsPanel({
                       }
                       unit="GB"
                       osLabel={
-                        computeMode === "apple-silicon"
-                          ? "macOS & apps"
-                          : computeMode === "cpu-only" &&
-                              activePick.deploymentMethod ===
-                                "Private Cloud Self-Hosted"
-                            ? "Headless Linux"
-                            : "OS/driver reserve"
+                        computeMode === "mobile-edge"
+                          ? "Phone OS & safety reserve"
+                          : computeMode === "apple-silicon"
+                            ? "macOS & apps"
+                            : computeMode === "cpu-only" &&
+                                activePick.deploymentMethod ===
+                                  "Private Cloud Self-Hosted"
+                              ? "Headless Linux"
+                              : "OS/driver reserve"
                       }
                       kvLabel="KV & runtime"
                     />
                   </div>
+
+                  {computeMode === "mobile-edge" &&
+                    activePick.deploymentMethod !== "Hosted Inference API" && (() => {
+                      const mRec = resolveMobileRuntimeRecommendation(
+                        activePick.repoId,
+                        activePick.evaluatedFormat.precisionLabel,
+                        advisorContext?.mobileOs
+                      );
+                      return (
+                        <div className="space-y-3 text-xs">
+                          {/* Primary Hairline 3-Step Phone Guide */}
+                          <div className="overflow-hidden rounded-sm border border-[var(--accent-border)]/45 bg-[var(--bg-card)]">
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--accent-soft)]/45 px-3.5 py-2">
+                              <span className="font-tech text-[10px] font-bold uppercase tracking-[0.1em] text-[var(--accent-text)]">
+                                Phone Setup · {mRec.formatTag}
+                              </span>
+                              <span className="font-tech text-[10px] text-[var(--text-secondary)]">
+                                ~{activePick.diskSpaceGb ?? activePick.evaluatedFormat.weightsGb} GB · Offline Ready
+                              </span>
+                            </div>
+
+                            <ol className="grid grid-cols-1 gap-px bg-[var(--border-subtle)] sm:grid-cols-3">
+                              <li className="bg-[var(--bg-card)] p-3.5">
+                                <p className="font-tech text-[10px] font-semibold text-[var(--accent-text)]">
+                                  1. Install App
+                                </p>
+                                <p className="mt-1 font-semibold text-[var(--text-primary)]">
+                                  {mRec.appLabel}
+                                </p>
+                                <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                                  {mRec.storeHint}
+                                </p>
+                                <div className="mt-2 flex flex-wrap gap-2.5">
+                                  <a
+                                    href={mRec.appUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="font-tech inline-flex items-center gap-1 text-[11px] font-medium text-[var(--accent-text)] hover:underline"
+                                  >
+                                    <span>GitHub / Releases</span>
+                                    <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                                  </a>
+                                  {mRec.secondaryAppLabel && mRec.secondaryAppUrl && (
+                                    <a
+                                      href={mRec.secondaryAppUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="font-tech inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)] hover:underline"
+                                    >
+                                      <span>or {mRec.secondaryAppLabel}</span>
+                                      <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                                    </a>
+                                  )}
+                                </div>
+                              </li>
+
+                              <li className="bg-[var(--bg-card)] p-3.5">
+                                <p className="font-tech text-[10px] font-semibold text-[var(--accent-text)]">
+                                  2. Pick Exact Version ({mRec.exactQuantTag})
+                                </p>
+                                <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
+                                  Search inside the app, or grab the <code className="font-tech text-[var(--text-primary)]">.gguf</code> file directly:
+                                </p>
+                                <div className="mt-2 flex flex-wrap items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void handleCopy("mobile-search", mRec.searchHint)
+                                    }
+                                    className="font-tech inline-flex items-center gap-1 rounded-xs border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-border)] hover:text-[var(--accent-text)]"
+                                  >
+                                    {copiedAction === "mobile-search" ? (
+                                      <>
+                                        <Check className="h-3 w-3 text-[var(--accent-text)]" aria-hidden="true" />
+                                        <span>Copied</span>
+                                      </>
+                                    ) : (
+                                      <span>Copy &ldquo;{mRec.searchHint}&rdquo;</span>
+                                    )}
+                                  </button>
+                                  <a
+                                    href={activePick.filesUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="font-tech inline-flex items-center gap-1 text-[11px] text-[var(--accent-text)] hover:underline"
+                                  >
+                                    <span>Model Files</span>
+                                    <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                                  </a>
+                                </div>
+                              </li>
+
+                              <li className="bg-[var(--bg-card)] p-3.5">
+                                <p className="font-tech text-[10px] font-semibold text-[var(--accent-text)]">
+                                  3. Download &amp; Run Offline
+                                </p>
+                                <p className="mt-1 font-semibold text-[var(--text-primary)]">
+                                  ~{activePick.diskSpaceGb ?? activePick.evaluatedFormat.weightsGb} GB on Wi-Fi
+                                </p>
+                                <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                                  {mRec.downloadTip}
+                                </p>
+                              </li>
+                            </ol>
+                          </div>
+
+                          {/* UI-Guideline Hairline Card: Optional 1-Bit Android Setup */}
+                          {!mRec.formatTag.includes("1.58-bit") && (
+                            <details className="group overflow-hidden rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-card)]">
+                              <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 transition-colors hover:bg-[var(--bg-surface)]/70">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-tech rounded-xs bg-[var(--accent-soft)] px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-[var(--accent-text)]">
+                                    1-Bit / Advanced
+                                  </span>
+                                  <span className="font-semibold text-[var(--text-primary)]">
+                                    {MOBILE_ONE_BIT_POSSIBILITY.title}
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <span className="font-tech text-[10px] text-[var(--text-muted)]">
+                                    {MOBILE_ONE_BIT_POSSIBILITY.subtitle}
+                                  </span>
+                                  <ChevronDown
+                                    className="h-3.5 w-3.5 text-[var(--text-muted)] transition-transform group-open:rotate-180"
+                                    aria-hidden="true"
+                                  />
+                                </div>
+                              </summary>
+
+                              <div className="space-y-3 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/40 p-3.5">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <p className="text-[11px] text-[var(--text-secondary)]">
+                                    {MOBILE_ONE_BIT_POSSIBILITY.note}
+                                  </p>
+                                  <a
+                                    href={MOBILE_ONE_BIT_POSSIBILITY.repoUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="font-tech inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-[var(--accent-text)] hover:underline"
+                                  >
+                                    <span>{MOBILE_ONE_BIT_POSSIBILITY.repoLabel}</span>
+                                    <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                                  </a>
+                                </div>
+
+                                <ol className="grid grid-cols-1 gap-px overflow-hidden rounded-sm border border-[var(--border-subtle)] bg-[var(--border-subtle)] sm:grid-cols-3">
+                                  {MOBILE_ONE_BIT_POSSIBILITY.steps.map((s) => (
+                                    <li key={s.step} className="bg-[var(--bg-card)] p-3">
+                                      <p className="font-tech text-[10px] font-semibold text-[var(--accent-text)]">
+                                        {s.step} · {s.title}
+                                      </p>
+                                      <p className="mt-1 text-[11px] leading-snug text-[var(--text-secondary)]">
+                                        {s.detail}
+                                      </p>
+                                    </li>
+                                  ))}
+                                </ol>
+                              </div>
+                            </details>
+                          )}
+                        </div>
+                      );
+                    })()}
 
                   {/* Plain-English Translation Strip (Human Impact First, Tech Telemetry Secondary) */}
                   <dl className="grid grid-cols-1 gap-px overflow-hidden rounded-sm border border-[var(--border-subtle)] bg-[var(--border-subtle)] sm:grid-cols-3">

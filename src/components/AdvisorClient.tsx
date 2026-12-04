@@ -1,9 +1,10 @@
 "use client";
 
-import { useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
   AlertTriangle,
   ArrowRight,
+  Check,
   ChevronDown,
   Globe,
   Info,
@@ -35,13 +36,19 @@ import {
   reconcileAdvisorState,
   validateAdvisorSpec,
 } from "@/lib/advisor/spec-validator";
+import {
+  MOBILE_RAM_PRESETS,
+  resolveMobileProfileForRam,
+} from "@/lib/advisor/mobile-tiers";
 import { findDevicePreset } from "@/lib/analyzer/hardware-catalog";
+import { detectClientOsFromNavigator } from "@/lib/analyzer/platform-detection";
 import {
   AppleSiliconChipIcon,
   CpuProcessorIcon,
   EthernetPortIcon,
   GraphicsCardIcon,
   type HardwareIconProps,
+  IPhoneDeviceIcon,
   PcCaseIcon,
   RamModuleIcon,
   ServerRackIcon,
@@ -71,6 +78,7 @@ const COMPUTE_MODES: ReadonlyArray<{
   { id: "apple-silicon", label: "Apple Silicon", Icon: AppleSiliconChipIcon },
   { id: "dedicated-gpu", label: "Dedicated GPU", Icon: GraphicsCardIcon },
   { id: "cloud-gpu", label: "Cloud GPU", Icon: ServerRackIcon },
+  { id: "mobile-edge", label: "Mobile / Edge", Icon: IPhoneDeviceIcon },
 ];
 
 const DEPLOYMENT_MODES: ReadonlyArray<{
@@ -176,11 +184,16 @@ function formatCleanGpuName(raw: string): string {
 
 interface DetectedDevicePreview {
   readonly hardwareLabel: string;
+  readonly osLabel: string;
+  readonly gpuLabel: string | null;
+  readonly cpuThreads: number | null;
+  readonly browserMemoryHintGb: number | null;
   readonly suggestedCompute: AdvisorComputeMode;
   readonly suggestedComputeLabel: string;
   readonly suggestedVramGb: number | null;
   readonly isRamBrowserCapped: boolean;
   readonly isMobilePhone?: boolean;
+  readonly detectedOs?: "ios" | "android" | null;
 }
 
 export function AdvisorClient() {
@@ -211,10 +224,25 @@ export function AdvisorClient() {
   const [result, setResult] = useState<AdvisorResponse | null>(null);
   const [detectedDevice, setDetectedDevice] =
     useState<DetectedDevicePreview | null>(null);
+  const [detectedMobileOs, setDetectedMobileOs] = useState<"ios" | "android" | null>(null);
+  const [mobileForkDismissed, setMobileForkDismissed] = useState(false);
   const [gpuHintNote, setGpuHintNote] = useState<string | null>(null);
   const [adjustmentNote, setAdjustmentNote] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const resultsAnchorRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (typeof navigator === "undefined") return;
+    const os = detectClientOsFromNavigator(
+      navigator.userAgent || "",
+      navigator.platform || "",
+      "",
+      navigator.maxTouchPoints ?? 0
+    );
+    if (os === "ios" || os === "android") {
+      setDetectedMobileOs(os);
+    }
+  }, []);
 
   const scrollToResults = () => {
     window.requestAnimationFrame(() => {
@@ -289,12 +317,16 @@ export function AdvisorClient() {
   const handleScanAdvisorGpu = async () => {
     setIsScanningGpu(true);
     setGpuHintNote(null);
+    setDetectedDevice(null);
     try {
-      const hint = await detectLocalHardwareInBrowserAsync();
+      const [hint] = await Promise.all([
+        detectLocalHardwareInBrowserAsync(),
+        new Promise<void>((resolve) => window.setTimeout(resolve, 350)),
+      ]);
       if (!hint) {
         setDetectedDevice(null);
         setGpuHintNote(
-          "Browser masked GPU hardware info. Select your hardware manually."
+          "Your browser hid GPU and chip details for privacy. Select your device type and RAM below."
         );
         return;
       }
@@ -303,27 +335,39 @@ export function AdvisorClient() {
       const cleanLabel = formatCleanGpuName(
         hint.architectureLabel || hint.rendererSummary
       );
-      // Browsers cap navigator.deviceMemory at 8 GB for anti-fingerprinting privacy,
-      // so >= 8 GB machines (12 GB, 16 GB, 32 GB, etc.) always report 8.
+      const cleanGpu = hint.rendererSummary
+        ? formatCleanGpuName(hint.rendererSummary)
+        : null;
       const isRamBrowserCapped =
         hint.approximateRamGb === null || hint.approximateRamGb >= 8;
 
       if (hint.osFamily === "ios" || hint.osFamily === "android") {
+        const isIos = hint.osFamily === "ios";
+        setDetectedMobileOs(hint.osFamily);
+        setMobileForkDismissed(true);
         setDetectedDevice({
-          hardwareLabel:
-            hint.osFamily === "ios"
-              ? "iPhone / iPad (iOS)"
-              : "Android Phone / Tablet",
-          suggestedCompute: "cpu-only",
-          suggestedComputeLabel:
-            hint.osFamily === "ios" ? "iOS Mobile" : "Android Mobile",
+          hardwareLabel: isIos ? "iPhone / iPad" : "Android Phone / Tablet",
+          osLabel: isIos ? "iOS / iPadOS" : "Android ARM64",
+          gpuLabel: cleanGpu,
+          cpuThreads: hint.cpuThreads ?? null,
+          browserMemoryHintGb: isIos ? null : hint.approximateRamGb,
+          suggestedCompute: "mobile-edge",
+          suggestedComputeLabel: "Mobile / Edge",
           suggestedVramGb: null,
           isRamBrowserCapped: true,
           isMobilePhone: true,
+          detectedOs: hint.osFamily,
         });
+        if (computeMode !== "mobile-edge") {
+          patchSpec({ computeMode: "mobile-edge" });
+        }
       } else if (hint.platformId === "apple-silicon") {
         setDetectedDevice({
           hardwareLabel: cleanLabel,
+          osLabel: "macOS",
+          gpuLabel: cleanGpu,
+          cpuThreads: hint.cpuThreads ?? null,
+          browserMemoryHintGb: hint.approximateRamGb,
           suggestedCompute: "apple-silicon",
           suggestedComputeLabel: "Apple Silicon",
           suggestedVramGb: null,
@@ -332,6 +376,10 @@ export function AdvisorClient() {
       } else if (hint.platformId === "workstation-cloud") {
         setDetectedDevice({
           hardwareLabel: cleanLabel,
+          osLabel: "Linux / Cloud",
+          gpuLabel: cleanGpu,
+          cpuThreads: hint.cpuThreads ?? null,
+          browserMemoryHintGb: hint.approximateRamGb,
           suggestedCompute: "cloud-gpu",
           suggestedComputeLabel: "Cloud GPU",
           suggestedVramGb: preset?.defaultMemoryGiB ?? DEFAULT_CLOUD_GPU_VRAM_GB,
@@ -340,6 +388,15 @@ export function AdvisorClient() {
       } else if (hint.platformId === "gaming-gpu") {
         setDetectedDevice({
           hardwareLabel: cleanLabel,
+          osLabel:
+            hint.osFamily === "linux"
+              ? "Linux"
+              : hint.osFamily === "windows"
+                ? "Windows"
+                : "Desktop PC",
+          gpuLabel: cleanGpu,
+          cpuThreads: hint.cpuThreads ?? null,
+          browserMemoryHintGb: hint.approximateRamGb,
           suggestedCompute: "dedicated-gpu",
           suggestedComputeLabel: "Dedicated GPU",
           suggestedVramGb: preset?.defaultMemoryGiB ?? 8,
@@ -348,6 +405,15 @@ export function AdvisorClient() {
       } else {
         setDetectedDevice({
           hardwareLabel: cleanLabel,
+          osLabel:
+            hint.osFamily === "linux"
+              ? "Linux"
+              : hint.osFamily === "windows"
+                ? "Windows"
+                : "Desktop PC",
+          gpuLabel: cleanGpu,
+          cpuThreads: hint.cpuThreads ?? null,
+          browserMemoryHintGb: hint.approximateRamGb,
           suggestedCompute: "cpu-only",
           suggestedComputeLabel: "CPU Only",
           suggestedVramGb: null,
@@ -735,12 +801,16 @@ export function AdvisorClient() {
                   </button>
                 )}
               </div>
-              <div className="mt-3 grid grid-cols-2 gap-px overflow-hidden rounded-sm border border-[var(--border-subtle)] bg-[var(--border-subtle)] sm:grid-cols-4">
-                {COMPUTE_MODES.map((c) => {
+              <div className="mt-3 grid grid-cols-2 gap-px overflow-hidden rounded-sm border border-[var(--border-subtle)] bg-[var(--border-subtle)] sm:grid-cols-3 lg:grid-cols-5">
+                {COMPUTE_MODES.map((c, idx) => {
                   const active = !isHostedApi && computeMode === c.id;
                   const ComputeIcon = c.Icon;
                   const blockedForImage =
-                    !isHostedApi && task === "image" && c.id === "cpu-only";
+                    !isHostedApi &&
+                    task === "image" &&
+                    (c.id === "cpu-only" || c.id === "mobile-edge");
+                  const spanClass =
+                    idx === 4 ? "col-span-2 sm:col-span-1" : "";
                   return (
                     <button
                       key={c.id}
@@ -750,11 +820,11 @@ export function AdvisorClient() {
                         isHostedApi
                           ? "Hardware is managed by the remote API provider"
                           : blockedForImage
-                            ? "Image diffusion is impractical on CPU-only hardware"
+                            ? "Image diffusion exceeds CPU-only and phone limits"
                             : undefined
                       }
                       onClick={() => patchSpec({ computeMode: c.id })}
-                      className={`group flex flex-col items-start justify-between gap-2 px-3 py-3 text-left text-xs font-semibold transition-colors focus:z-10 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-[var(--accent)] disabled:cursor-not-allowed ${
+                      className={`${spanClass} group flex flex-col items-start justify-between gap-2 px-3 py-3 text-left text-xs font-semibold transition-colors focus:z-10 focus:outline-none focus:ring-1 focus:ring-inset focus:ring-[var(--accent)] disabled:cursor-not-allowed ${
                         active
                           ? "bg-[var(--bg-surface)] text-[var(--accent-text)] ring-1 ring-inset ring-[var(--accent-border)]"
                           : blockedForImage
@@ -774,57 +844,71 @@ export function AdvisorClient() {
                   );
                 })}
               </div>
-              {/* Minimal Hairline Device Detection Strip */}
-              {detectedDevice && !isHostedApi && (
-                <div className="mt-3 flex flex-wrap items-center justify-between gap-2.5 border-t border-[var(--border-subtle)] pt-3 sm:flex-nowrap sm:gap-3">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 text-xs">
-                      <span
-                        aria-hidden="true"
-                        className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)]"
-                      />
-                      <span className="truncate font-medium text-[var(--text-primary)]">
+              {/* Clean 2-way Mobile Visitor Fork */}
+              {detectedMobileOs &&
+                !mobileForkDismissed &&
+                computeMode !== "mobile-edge" &&
+                !isHostedApi && (
+                  <div className="mt-3 flex flex-col justify-between gap-2.5 rounded-sm border border-[var(--accent-border)]/40 bg-[var(--accent-soft)]/50 p-3 sm:flex-row sm:items-center">
+                    <div className="min-w-0 text-xs">
+                      <p className="font-semibold text-[var(--text-primary)]">
+                        Browsing from {detectedMobileOs === "ios" ? "iPhone / iPad" : "Android"}?
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
+                        Switch to Mobile / Edge presets for compact phone models, or stay here for PC / Mac recommendations.
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          patchSpec({ computeMode: "mobile-edge", ramGb: 8 });
+                          setMobileForkDismissed(true);
+                        }}
+                        className="font-tech rounded-xs bg-[var(--accent)] px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)]"
+                      >
+                        Run on Mobile
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setMobileForkDismissed(true)}
+                        className="font-tech rounded-xs border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-1 text-[10px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                      >
+                        Checking for PC / Mac
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+              {/* Interactive Device Detection Panel (Scanning + Auto-Detected vs Needs Confirmation) */}
+              {isScanningGpu && !isHostedApi && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="mt-3 flex items-center gap-2.5 rounded-sm border border-[var(--accent-border)]/40 bg-[var(--accent-soft)]/40 px-3 py-2.5 text-xs text-[var(--accent-text)]"
+                >
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden="true" />
+                  <span>
+                    Scanning your device OS, graphics chip, and browser capabilities...
+                  </span>
+                </div>
+              )}
+
+              {detectedDevice && !isScanningGpu && !isHostedApi && (
+                <div
+                  aria-live="polite"
+                  className="mt-3 space-y-2.5 rounded-sm border border-[var(--accent-border)]/45 bg-[var(--bg-surface)]/80 p-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="font-tech inline-flex items-center gap-1 rounded-xs bg-[var(--accent)] px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[var(--accent-ink)]">
+                        <Check className="h-3 w-3 stroke-[2.5]" aria-hidden="true" />
+                        <span>Device Detected</span>
+                      </span>
+                      <span className="font-semibold text-[var(--text-primary)]">
                         {detectedDevice.hardwareLabel}
                       </span>
                     </div>
-                    <p className="font-tech mt-0.5 pl-3.5 text-[10px] text-[var(--text-muted)]">
-                      {detectedDevice.isMobilePhone
-                        ? "Phones can't run large models well locally—use Hosted API or pick your PC / Mac specs above."
-                        : `${detectedDevice.suggestedComputeLabel}${
-                            detectedDevice.suggestedVramGb !== null
-                              ? ` · ~${detectedDevice.suggestedVramGb} GB VRAM`
-                              : detectedDevice.isRamBrowserCapped
-                                ? " · RAM ≥8 GB (select exact RAM →)"
-                                : ""
-                          }`}
-                    </p>
-                  </div>
-
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    {detectedDevice.isMobilePhone ? (
-                      !strictPrivacy && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            patchSpec({ deploymentMode: "hosted-api" });
-                            setDetectedDevice(null);
-                          }}
-                          className="font-tech whitespace-nowrap rounded-xs bg-[var(--accent-soft)] px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--accent-text)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--accent-ink)]"
-                        >
-                          Use Hosted API
-                        </button>
-                      )
-                    ) : (
-                      computeMode !== detectedDevice.suggestedCompute && (
-                        <button
-                          type="button"
-                          onClick={handleApplyDetectedDevice}
-                          className="font-tech whitespace-nowrap rounded-xs bg-[var(--accent-soft)] px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--accent-text)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--accent-ink)]"
-                        >
-                          Use {detectedDevice.suggestedComputeLabel}
-                        </button>
-                      )
-                    )}
                     <button
                       type="button"
                       onClick={() => setDetectedDevice(null)}
@@ -834,6 +918,72 @@ export function AdvisorClient() {
                       <X className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
                   </div>
+
+                  <div className="grid grid-cols-1 gap-2 border-t border-[var(--border-subtle)] pt-2 text-[11px] sm:grid-cols-2">
+                    <div>
+                      <p className="font-tech text-[9px] font-semibold uppercase tracking-wider text-[var(--accent-text)]">
+                        Auto-detected
+                      </p>
+                      <p className="mt-0.5 text-[var(--text-secondary)]">
+                        OS: <strong className="text-[var(--text-primary)]">{detectedDevice.osLabel}</strong>
+                        {detectedDevice.gpuLabel ? ` · ${detectedDevice.gpuLabel}` : ""}
+                        {detectedDevice.cpuThreads ? ` · ${detectedDevice.cpuThreads} threads` : ""}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="font-tech text-[9px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                        Needs your confirmation
+                      </p>
+                      <p className="mt-0.5 text-[var(--text-secondary)]">
+                        {detectedDevice.isMobilePhone
+                          ? detectedDevice.browserMemoryHintGb
+                            ? `Browser reports ~${detectedDevice.browserMemoryHintGb} GB (capped at 8 GB on Android) — confirm your real phone RAM (4–24 GB).`
+                            : "Safari hides iPhone/iPad RAM for privacy — confirm your real device RAM (4–16 GB)."
+                          : detectedDevice.suggestedVramGb !== null
+                            ? `Confirm exact GPU VRAM (~${detectedDevice.suggestedVramGb} GB est.) & System RAM.`
+                            : detectedDevice.isRamBrowserCapped
+                              ? "Browsers hide RAM >= 8 GB — confirm your exact System RAM."
+                              : "Confirm exact System RAM on the right."}
+                      </p>
+                    </div>
+                  </div>
+
+                  {detectedDevice.isMobilePhone ? (
+                    <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--border-subtle)] pt-2">
+                      <span className="font-tech mr-1 text-[10px] text-[var(--text-muted)]">
+                        Quick-set RAM:
+                      </span>
+                      {MOBILE_RAM_PRESETS.map((preset) => (
+                        <button
+                          key={preset.ramGb}
+                          type="button"
+                          onClick={() => {
+                            setIsCustomRam(false);
+                            patchSpec({ computeMode: "mobile-edge", ramGb: preset.ramGb });
+                          }}
+                          className={`font-tech rounded-xs border px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+                            computeMode === "mobile-edge" && !isCustomRam && ramGb === preset.ramGb
+                              ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
+                              : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    computeMode !== detectedDevice.suggestedCompute && (
+                      <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border-subtle)] pt-2">
+                        <button
+                          type="button"
+                          onClick={handleApplyDetectedDevice}
+                          className="font-tech whitespace-nowrap rounded-xs bg-[var(--accent-soft)] px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--accent-text)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--accent-ink)]"
+                        >
+                          Switch to {detectedDevice.suggestedComputeLabel}
+                        </button>
+                      </div>
+                    )
+                  )}
                 </div>
               )}
 
@@ -853,6 +1003,103 @@ export function AdvisorClient() {
             </div>
 
             <div className="min-w-0 space-y-2.5 px-4 py-3.5 sm:px-5 sm:py-4 lg:col-span-5">
+              {computeMode === "mobile-edge" && !isHostedApi ? (() => {
+                const mobileProfile = resolveMobileProfileForRam(
+                  ramGb,
+                  detectedMobileOs ?? undefined
+                );
+                return (
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-tech inline-flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]">
+                      <IPhoneDeviceIcon className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
+                      <span>Phone / Tablet RAM (Unified)</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (isCustomRam) {
+                          setIsCustomRam(false);
+                        } else {
+                          setIsCustomRam(true);
+                          setCustomRamText(String(ramGb));
+                        }
+                      }}
+                      className="font-tech text-[10px] font-medium text-[var(--accent-text)] hover:underline"
+                    >
+                      {isCustomRam ? "Quick Presets" : "Custom RAM"}
+                    </button>
+                  </div>
+
+                  {isCustomRam ? (
+                    <div
+                      className={`flex items-center overflow-hidden rounded-sm border bg-[var(--bg-surface)] focus-within:ring-1 ${
+                        customRamError
+                          ? "border-[#ff6b6b] focus-within:ring-[#ff6b6b]"
+                          : "border-[var(--accent-border)] focus-within:ring-[var(--accent)]"
+                      }`}
+                    >
+                      <input
+                        id="advisor-ram"
+                        type="number"
+                        inputMode="numeric"
+                        min={MIN_CUSTOM_RAM_GB}
+                        max={MAX_CUSTOM_MEMORY_GB}
+                        step={1}
+                        value={customRamText}
+                        onKeyDown={blockNonIntegerKeys}
+                        onChange={(e) => handleCustomRamChange(e.target.value)}
+                        className="font-tech tabular-nums min-w-0 flex-1 bg-transparent py-2 pl-3 pr-2 text-sm font-medium text-[var(--text-primary)] focus:outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+                      />
+                      <span className="font-tech shrink-0 border-l border-[var(--border-subtle)] px-2.5 py-2 text-xs text-[var(--text-muted)]">
+                        GB
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6 lg:grid-cols-3 xl:grid-cols-6">
+                      {MOBILE_RAM_PRESETS.map((preset) => {
+                        const active = ramGb === preset.ramGb;
+                        return (
+                          <button
+                            key={preset.ramGb}
+                            type="button"
+                            title={preset.examples}
+                            onClick={() => patchSpec({ ramGb: preset.ramGb })}
+                            className={`font-tech rounded-sm border px-2 py-2 text-center text-xs font-semibold transition-colors ${
+                              active
+                                ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
+                                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-hover)] hover:text-[var(--text-primary)]"
+                            }`}
+                          >
+                            {preset.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {!customRamError && (
+                    <div className="rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)]/50 px-3 py-2 text-[11px]">
+                      <div className="flex flex-wrap items-center justify-between gap-1">
+                        <span className="font-semibold text-[var(--text-primary)]">
+                          ~{mobileProfile.usableGb} GB usable for AI apps
+                        </span>
+                        <span className="font-tech text-[10px] text-[var(--accent-text)]">
+                          of {mobileProfile.ramGb} GB total
+                        </span>
+                      </div>
+                      <p className="font-tech mt-0.5 text-[10px] text-[var(--text-muted)]">
+                        Fits: {mobileProfile.targetSummary}
+                      </p>
+                    </div>
+                  )}
+
+                  <p className="text-[10px] leading-snug text-[var(--text-muted)]">
+                    Phones reserve ~50% RAM for the OS and active apps. Tap your device&apos;s real RAM (2026 phones span 4 GB to 24 GB+).
+                  </p>
+                </div>
+                );
+              })() : (
               <div className="grid grid-cols-2 gap-3">
                 <div className={`min-w-0 ${needsSystemRam ? "" : "opacity-45"}`}>
                   <div className="flex items-center justify-between gap-1">
@@ -1020,6 +1267,7 @@ export function AdvisorClient() {
                   )}
                 </div>
               </div>
+              )}
 
               {customRamError && (
                 <p role="alert" className="text-[11px] font-medium text-[#ff6b6b]">
@@ -1436,6 +1684,7 @@ export function AdvisorClient() {
               computeMode,
               ramGb,
               vramGb: needsVram ? vramGb : null,
+              mobileOs: detectedMobileOs ?? undefined,
               dataSensitivity,
               priority,
               useCase: useCase.trim() || undefined,

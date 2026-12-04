@@ -5,6 +5,10 @@ import type {
   ModelXRayReport,
   WorkloadFamily,
 } from "./types";
+import {
+  computeMobileUsableMemoryGb,
+  resolveMobileProfileForRam,
+} from "@/lib/advisor/mobile-tiers";
 
 export type CpuMemoryGeneration = "ddr4" | "ddr5";
 export type AppleChipTier = "base" | "pro" | "max" | "ultra";
@@ -32,6 +36,9 @@ export interface UserHardwareSpec {
   readonly gpuCount?: number;
   /** CPU Private Cloud only: headless Linux server OS reserve (~1.0 GB instead of ~3.5 GB desktop GUI). */
   readonly headlessLinux?: boolean;
+  /** Mobile / Edge mode: enforces strict mobile OS Jetsam/LMK memory cap (~46% usable) and LPDDR bandwidth. */
+  readonly mobileMode?: boolean;
+  readonly mobileOs?: "ios" | "android";
 }
 
 export interface SystemCategoryMeta {
@@ -140,6 +147,10 @@ function computeUsableMemoryGb(spec: UserHardwareSpec): {
 } {
   const raw = Math.max(2, spec.primaryMemoryGb);
 
+  if (spec.mobileMode) {
+    return computeMobileUsableMemoryGb(raw, spec.mobileOs);
+  }
+
   switch (spec.platformId) {
     case "standard-pc": {
       // Headless Linux server reserves ~1.0 GB; desktop OS + GUI reserves ~3.5 GB on 8 GB systems
@@ -230,6 +241,10 @@ export function estimateDecodeTokPerSec(params: {
 }
 
 function computeSustainedBandwidthGbPerSec(spec: UserHardwareSpec): number {
+  if (spec.mobileMode) {
+    return resolveMobileProfileForRam(spec.primaryMemoryGb, spec.mobileOs)
+      .sustainedBandwidthGbPerSec;
+  }
   if (
     typeof spec.bandwidthGbPerSec === "number" &&
     Number.isFinite(spec.bandwidthGbPerSec) &&
@@ -282,6 +297,10 @@ function computeSustainedBandwidthGbPerSec(spec: UserHardwareSpec): number {
 }
 
 function formatSystemSummary(spec: UserHardwareSpec): string {
+  if (spec.mobileMode) {
+    const profile = resolveMobileProfileForRam(spec.primaryMemoryGb, spec.mobileOs);
+    return `Mobile / Edge · ${profile.ramGb} GB Unified RAM`;
+  }
   switch (spec.platformId) {
     case "standard-pc": {
       const gen = spec.cpuMemoryGen === "ddr4" ? "DDR4" : "DDR5";

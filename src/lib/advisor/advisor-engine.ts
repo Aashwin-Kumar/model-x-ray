@@ -25,12 +25,21 @@ import {
   resolveModelOrigin,
   type JurisdictionCode,
 } from "@/lib/origin-engine";
+import {
+  resolveMobileProfileForRam,
+  resolveMobileRuntimeRecommendation,
+} from "./mobile-tiers";
 import { validateAdvisorSpec } from "./spec-validator";
 
 export type AdvisorTaskId = "chat" | "coding" | "speech" | "embeddings" | "image";
 export type AdvisorDeploymentMode = "local-offline" | "private-cloud" | "hosted-api";
 export type DeploymentTarget = "local_desktop" | "private_cloud" | "edge_headless";
-export type AdvisorComputeMode = "cpu-only" | "apple-silicon" | "dedicated-gpu" | "cloud-gpu";
+export type AdvisorComputeMode =
+  | "cpu-only"
+  | "apple-silicon"
+  | "dedicated-gpu"
+  | "cloud-gpu"
+  | "mobile-edge";
 export type AdvisorDataSensitivity = "public" | "internal" | "confidential";
 export type AdvisorPriority = "balanced" | "speed" | "quality" | "low-cost";
 export type AdvisorOriginFilter = "any" | "us-eu" | "exclude-regions";
@@ -287,6 +296,12 @@ function mapComputeToHardwareSpec(
         primaryMemoryGb: req.vramGb ?? 24,
         gpuCount: 1,
       };
+    case "mobile-edge":
+      return {
+        platformId: "standard-pc",
+        primaryMemoryGb: Math.max(4, req.ramGb),
+        mobileMode: true,
+      };
   }
 }
 
@@ -362,12 +377,21 @@ function detectFormatAndBackends(
     lib === "sentence-transformers" ||
     lib === "diffusers";
 
+  const isNative1Bit =
+    report.hardware.nativePrecision === "Native 1.58-bit" ||
+    /bitnet|b1\.58|1\.58-?bit/i.test(repoLower);
+
   const backends: InferenceBackendId[] = [];
   let format = "Standard Weights";
 
-  if (hasGguf) {
+  if (isNative1Bit) {
+    format = "Native 1.58-bit";
+    if (workload === "llm") {
+      backends.push("bitnet.cpp");
+    }
+  } else if (hasGguf) {
     format = "GGUF (Quantized)";
-    if (workload === "llm" || workload === "embedding") {
+    if (workload === "llm" || (workload === "embedding" && computeMode !== "mobile-edge")) {
       backends.push("llama.cpp", "ollama");
     }
   } else if (hasMlx) {
@@ -381,16 +405,24 @@ function detectFormatAndBackends(
       : "Safetensors";
 
     if (workload === "audio") {
-      if (repoLower.includes("whisper") || tags.has("whisper")) {
-        backends.push("faster-whisper");
+      if (computeMode !== "mobile-edge") {
+        if (repoLower.includes("whisper") || tags.has("whisper")) {
+          backends.push("faster-whisper");
+        }
+        backends.push("transformers");
       }
-      backends.push("transformers");
     } else if (workload === "embedding") {
-      backends.push("sentence-transformers", "transformers");
+      if (computeMode !== "mobile-edge") {
+        backends.push("sentence-transformers", "transformers");
+      }
     } else if (workload === "diffusion") {
-      backends.push("transformers");
+      if (computeMode !== "mobile-edge") {
+        backends.push("transformers");
+      }
     } else if (workload === "llm") {
-      if (computeMode === "dedicated-gpu" || computeMode === "cloud-gpu") {
+      if (computeMode === "mobile-edge") {
+        backends.push("llama.cpp");
+      } else if (computeMode === "dedicated-gpu" || computeMode === "cloud-gpu") {
         backends.push("vllm", "transformers");
       } else if (computeMode === "apple-silicon") {
         backends.push("mlx", "llama.cpp", "transformers");
@@ -417,11 +449,12 @@ const COMMONLY_RESTRICTED_JURISDICTIONS = new Set<JurisdictionCode>([
 ]);
 
 export function resolveDeploymentTarget(
-  deploymentMode: AdvisorDeploymentMode
+  deploymentMode: AdvisorDeploymentMode,
+  computeMode?: AdvisorComputeMode
 ): DeploymentTarget | null {
   switch (deploymentMode) {
     case "local-offline":
-      return "local_desktop";
+      return computeMode === "mobile-edge" ? "edge_headless" : "local_desktop";
     case "private-cloud":
       return "private_cloud";
     case "hosted-api":
@@ -448,8 +481,16 @@ export function getHeadroomStatus(
       if (freeRatio >= 0.12) return "Moderate headroom (light multitasking)";
       return "Tight fit (close heavy apps first)";
     }
-    case "private_cloud":
     case "edge_headless": {
+      if (freeRatio < 0.15 || freeGiB < 0.7) {
+        return "Tight fit (OS memory kill risk if background apps run)";
+      }
+      if (freeRatio >= 0.28) {
+        return "Safe phone headroom (below OS memory limit)";
+      }
+      return "Moderate fit (keep context <= 4K)";
+    }
+    case "private_cloud": {
       if (freeRatio < 0.1 || freeGiB < 1.5) {
         return "Tight fit: single-request only (OOM risk under concurrency)";
       }
@@ -546,7 +587,7 @@ export function resolveStandardizedWeightFormat(params: {
     );
     const requiresQuantization = !isNativeQuantized;
 
-    if (computeMode === "cpu-only") {
+    if (computeMode === "cpu-only" || computeMode === "mobile-edge") {
       return {
         precisionLabel: "GGUF (Q4_K_M)",
         weightFormat: "GGUF (Q4_K_M)",
@@ -611,7 +652,7 @@ export function resolveStandardizedWeightFormat(params: {
     );
     const requiresQuantization = !isNativeQuantized;
 
-    if (computeMode === "cpu-only") {
+    if (computeMode === "cpu-only" || computeMode === "mobile-edge") {
       return {
         precisionLabel: "GGUF (Q8_0)",
         weightFormat: "GGUF (Q8_0)",
@@ -658,7 +699,9 @@ function buildPlainEnglishSummary(
   safeContextTokens: number | null,
   requiredMemoryGb: number | null,
   usableMemoryGb: number | null,
-  deploymentMode: AdvisorDeploymentMode
+  deploymentMode: AdvisorDeploymentMode,
+  computeMode?: AdvisorComputeMode,
+  task?: AdvisorTaskId
 ): AdvisorPlainEnglishSummary {
   let speedLabel: string | null = null;
   if (deploymentMode === "hosted-api") {
@@ -672,20 +715,24 @@ function buildPlainEnglishSummary(
 
   let contextLabel: string | null = null;
   if (safeContextTokens !== null && safeContextTokens > 0) {
-    // ~1500 tokens ≈ 1 average source file (~150 lines)
-    const approxFiles = Math.max(1, Math.round(safeContextTokens / 1500));
-    if (approxFiles >= 100) {
-      contextLabel = `~${approxFiles}+ source files per prompt`;
-    } else if (approxFiles >= 4) {
-      contextLabel = `~${approxFiles} source files per prompt`;
+    if (task === "coding" && computeMode !== "mobile-edge") {
+      // ~1500 tokens ≈ 1 average source file (~150 lines)
+      const approxFiles = Math.max(1, Math.round(safeContextTokens / 1500));
+      contextLabel =
+        approxFiles >= 100
+          ? `~${approxFiles}+ source files per prompt`
+          : `~${approxFiles} source files per prompt`;
     } else {
       const approxPages = Math.max(1, Math.round(safeContextTokens / 500));
-      contextLabel = `~${approxPages} pages of text per prompt`;
+      contextLabel =
+        approxPages >= 100
+          ? `~${approxPages}+ pages per chat`
+          : `~${approxPages} pages per prompt`;
     }
   }
 
   let headroomLabel: string | null = null;
-  const deploymentTarget = resolveDeploymentTarget(deploymentMode);
+  const deploymentTarget = resolveDeploymentTarget(deploymentMode, computeMode);
   if (deploymentTarget === null) {
     headroomLabel = "No local RAM used";
   } else if (requiredMemoryGb !== null && usableMemoryGb !== null) {
@@ -1169,21 +1216,25 @@ export function evaluateAdvisorCandidates(
     (req.computeMode === "cloud-gpu" || req.computeMode === "dedicated-gpu") &&
     (req.vramGb ?? 0) > 192;
 
+  const mobileTier =
+    req.computeMode === "mobile-edge" ? resolveMobileProfileForRam(req.ramGb) : null;
   const hardwareSpec = mapComputeToHardwareSpec(req, effectiveDeployment);
   const computeConstraintLabel =
     effectiveDeployment === "hosted-api"
       ? "Remote Serverless API (no local GPU required)"
-      : req.computeMode === "cloud-gpu"
-        ? isMultiGpuDatacenter
-          ? `Cloud Multi-GPU (${req.vramGb} GB total VRAM · tensor parallel)`
-          : isColabT4
-            ? "Cloud GPU (T4 · ~15 GB Colab Free)"
-            : `Cloud GPU (${req.vramGb ?? 24} GB VRAM)`
-        : req.computeMode === "dedicated-gpu"
-          ? `Dedicated GPU (${req.vramGb ?? 8} GB VRAM / ${req.ramGb} GB RAM)`
-          : req.computeMode === "apple-silicon"
-            ? `Apple Silicon (${req.ramGb} GB Unified)`
-            : `CPU Only (${req.ramGb} GB RAM)`;
+      : mobileTier
+        ? `Mobile / Edge (${mobileTier.ramGb} GB Unified RAM · ~${mobileTier.usableGb} GB usable)`
+        : req.computeMode === "cloud-gpu"
+          ? isMultiGpuDatacenter
+            ? `Cloud Multi-GPU (${req.vramGb} GB total VRAM · tensor parallel)`
+            : isColabT4
+              ? "Cloud GPU (T4 · ~15 GB Colab Free)"
+              : `Cloud GPU (${req.vramGb ?? 24} GB VRAM)`
+          : req.computeMode === "dedicated-gpu"
+            ? `Dedicated GPU (${req.vramGb ?? 8} GB VRAM / ${req.ramGb} GB RAM)`
+            : req.computeMode === "apple-silicon"
+              ? `Apple Silicon (${req.ramGb} GB Unified)`
+              : `CPU Only (${req.ramGb} GB RAM)`;
 
   const isChatAndCodingHybrid =
     (req.task === "chat" && (req.secondaryTasks ?? []).includes("coding")) ||
@@ -1423,6 +1474,15 @@ export function evaluateAdvisorCandidates(
     const hasMlxFormat = /mlx/i.test(repoNativeFormatRaw);
     const paramsB = report.hardware.parameterBillions;
 
+    // Hard Mobile/Edge Guard: never recommend models above the phone tier's sustained thermal/RAM ceiling
+    if (
+      effectiveDeployment !== "hosted-api" &&
+      mobileTier !== null &&
+      paramsB > mobileTier.maxParamBillions
+    ) {
+      continue;
+    }
+
     // GATE 4 — Real Memory Fit & Single Source of Truth `evaluatedFormat`
     let requiredMemoryGb: number | null = null;
     let usableMemoryGb: number | null = null;
@@ -1564,6 +1624,20 @@ export function evaluateAdvisorCandidates(
     if (evalLevel === "instant") score += 10;
     else if (evalLevel === "smooth") score += 7;
 
+    if (mobileTier !== null && effectiveDeployment !== "hosted-api") {
+      const idLower = report.repoId.toLowerCase();
+      if (evaluatedFormat.nativeQuant === "1.58-bit") score += 10;
+      if (
+        /gemma-3n|smollm2|llama-3\.2|qwen3-1\.7|qwen2\.5-(?:0\.5|1\.5|3)b/.test(
+          idLower
+        )
+      ) {
+        score += 9;
+      }
+      if (evaluatedFormat.nativeQuant === "GGUF") score += 6;
+      if (paramsB > 4.5) score -= 10; // Prefer cooler sustained mobile thermals over pushing 7B thermal limits
+    }
+
     score += Math.min(12, Math.log10(likes + 1) * 3.2);
     score += Math.min(10, Math.log10(downloads + 1) * 1.5);
 
@@ -1622,6 +1696,19 @@ export function evaluateAdvisorCandidates(
       );
     }
 
+    if (mobileTier !== null && effectiveDeployment !== "hosted-api" && paramsB > 4.5) {
+      limitations.push(
+        "4.5B+ models on phones/tablets can cause thermal throttling and high battery drain; keep context <= 2K tokens."
+      );
+    }
+
+    const mobileRec =
+      mobileTier !== null && effectiveDeployment !== "hosted-api"
+        ? resolveMobileRuntimeRecommendation(
+            report.repoId,
+            evaluatedFormat.precisionLabel
+          )
+        : null;
     const backendList = backends.join(", ");
     const multiGpuSuffix = isMultiGpuDatacenter ? " (multi-GPU tensor parallelism)" : "";
     let whySelected: string;
@@ -1640,6 +1727,8 @@ export function evaluateAdvisorCandidates(
           whySelected = `Reliable ${report.hardware.parameterDisplay} ${taskCfg.label.toLowerCase()} model on hosted API (${report.license.displayName} license).`;
           break;
       }
+    } else if (mobileRec) {
+      whySelected = `Mobile-safe ${report.hardware.parameterDisplay} fit (~${requiredMemoryGb} GB of ${usableMemoryGb} GB usable phone ceiling${estTokPerSec ? `, ~${estTokPerSec} tok/s` : ""}). ${mobileRec.summary}`;
     } else {
       switch (req.priority) {
         case "quality":
@@ -1685,7 +1774,9 @@ export function evaluateAdvisorCandidates(
       safeContextTokens,
       requiredMemoryGb,
       usableMemoryGb,
-      effectiveDeployment
+      effectiveDeployment,
+      req.computeMode,
+      req.task
     );
 
     const tradeoffs = buildTradeoffsSummary({
@@ -1744,11 +1835,13 @@ export function evaluateAdvisorCandidates(
       estTokPerSec,
       safeContextTokens,
       deploymentMethod:
-        effectiveDeployment === "local-offline"
-          ? "Local / Offline"
-          : effectiveDeployment === "private-cloud"
-            ? "Private Cloud Self-Hosted"
-            : "Hosted Inference API",
+        effectiveDeployment === "hosted-api"
+          ? "Hosted Inference API"
+          : mobileRec
+            ? `Mobile (${mobileRec.appLabel})`
+            : effectiveDeployment === "private-cloud"
+              ? "Private Cloud Self-Hosted"
+              : "Local / Offline",
       modelFormat: format,
       compatibleBackends: backends,
       licenseDisplayName: report.license.displayName,
@@ -1869,7 +1962,7 @@ export async function runModelAdvisor(
       const isRemoteApi = req.deploymentMode === "hosted-api";
       const preferGguf =
         !isRemoteApi &&
-        req.computeMode === "cpu-only" &&
+        (req.computeMode === "cpu-only" || req.computeMode === "mobile-edge") &&
         (req.task === "chat" || req.task === "coding");
       const preferMlx = !isRemoteApi && req.computeMode === "apple-silicon";
 

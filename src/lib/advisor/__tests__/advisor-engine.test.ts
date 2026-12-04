@@ -163,4 +163,72 @@ describe("ModelXray Advisor (rule-based deterministic engine)", () => {
     expect(parsed.forceOffline).toBe(true);
     expect(parsed.preferSmallFast).toBe(true);
   });
+
+  it("enforces realistic mobile OS memory caps and filters out heavy desktop models", () => {
+    const mobilePool: HfModelApiResponse[] = [
+      ...pool,
+      {
+        id: "microsoft/bitnet-b1.58-2B-4T",
+        author: "microsoft",
+        pipeline_tag: "text-generation",
+        tags: ["conversational", "bitnet", "safetensors"],
+        downloads: 600_000,
+        likes: 1_100,
+        safetensors: { total: 2_400_000_000 },
+        cardData: { license: "mit" },
+        createdAt: "2025-04-15T00:00:00.000Z",
+      },
+      {
+        id: "Qwen/Qwen3-8B",
+        author: "Qwen",
+        pipeline_tag: "text-generation",
+        tags: ["conversational", "safetensors"],
+        downloads: 5_000_000,
+        likes: 2_000,
+        safetensors: { total: 8_190_000_000 },
+        cardData: { license: "apache-2.0" },
+        createdAt: "2025-05-01T00:00:00.000Z",
+      },
+    ];
+
+    // Standard Phone (6 GB RAM -> ~2.8 GB usable): allows 1.58-bit BitNet 2B, rejects 3B & 8B
+    const stdPhone = evaluateAdvisorCandidates(mobilePool, {
+      task: "chat",
+      deploymentMode: "local-offline",
+      computeMode: "mobile-edge",
+      ramGb: 6,
+      dataSensitivity: "internal",
+      priority: "balanced",
+    });
+    expect(stdPhone.recommendations.some((r) => r.repoId === "Qwen/Qwen3-8B")).toBe(false);
+    expect(stdPhone.recommendations.some((r) => r.repoId === "microsoft/bitnet-b1.58-2B-4T")).toBe(true);
+    for (const rec of stdPhone.recommendations) {
+      expect(rec.usableMemoryGb).toBeLessThanOrEqual(2.8);
+      expect(rec.plainEnglish.headroomLabel ?? "").not.toMatch(/IDE|browser/i);
+      expect(rec.whySelected).toMatch(/PocketPal|microsoft\/BitNet|bitnet\.cpp|Edge Gallery/i);
+    }
+
+    // Pro Phone (8 GB RAM -> ~3.7 GB usable): allows 3B GGUF + BitNet, strictly excludes 8B
+    const proPhone = evaluateAdvisorCandidates(mobilePool, {
+      task: "chat",
+      deploymentMode: "local-offline",
+      computeMode: "mobile-edge",
+      ramGb: 8,
+      dataSensitivity: "internal",
+      priority: "balanced",
+    });
+    expect(proPhone.recommendations.some((r) => r.repoId === "Qwen/Qwen3-8B")).toBe(false);
+    expect(proPhone.recommendations.some((r) => r.repoId === "Qwen/Qwen2.5-3B-Instruct-GGUF")).toBe(true);
+
+    // 2026 High-RAM Phone (24 GB RAM -> ~12.0 GB usable): cleanly allows 8B Q4 with real OS headroom
+    const highRamPhone = evaluateAdvisorCandidates(mobilePool, {
+      task: "chat",
+      deploymentMode: "local-offline",
+      computeMode: "mobile-edge",
+      ramGb: 24,
+      dataSensitivity: "internal",
+      priority: "quality",
+    });
+    expect(highRamPhone.recommendations.some((r) => r.repoId === "Qwen/Qwen3-8B")).toBe(true);
+  });
 });

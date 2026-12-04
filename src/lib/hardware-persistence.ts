@@ -348,9 +348,15 @@ export function syncHardwareToBrowserUrl(
 export interface AdvisorHardwareBridgeContext {
   readonly task: string;
   readonly deploymentMode: "local-offline" | "private-cloud" | "hosted-api";
-  readonly computeMode: "cpu-only" | "apple-silicon" | "dedicated-gpu" | "cloud-gpu";
+  readonly computeMode:
+    | "cpu-only"
+    | "apple-silicon"
+    | "dedicated-gpu"
+    | "cloud-gpu"
+    | "mobile-edge";
   readonly ramGb: number;
   readonly vramGb?: number | null;
+  readonly mobileOs?: "ios" | "android";
 }
 
 /**
@@ -440,6 +446,19 @@ export function buildHardwareInputFromAdvisor(
         backend: isLlmTask ? (vram <= 16 ? "llama.cpp" : "vllm") : undefined,
         contextTokens: 4096,
         reserveMode: "headless",
+      };
+    }
+    case "mobile-edge": {
+      const isIos = ctx.mobileOs === "ios";
+      const safeRam = Math.min(64, Math.max(4, Math.round(ctx.ramGb)));
+      return {
+        platformId: isIos ? "apple-silicon" : "standard-pc",
+        devicePresetId: isIos ? "apple-iphone-pro" : "android-mobile",
+        installedMemoryGiB: safeRam,
+        backend: isLlmTask ? "llama.cpp" : undefined,
+        contextTokens: 4096,
+        reserveMode: "desktop",
+        osFamily: ctx.mobileOs,
       };
     }
   }

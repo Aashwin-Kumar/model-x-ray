@@ -78,6 +78,31 @@ export const VERIFIED_ADVISOR_CATALOG: Readonly<
 
   chat: [
     {
+      repoId: "microsoft/bitnet-b1.58-2B-4T",
+      task: "chat",
+      tier: "edge-<=3b",
+    },
+    {
+      repoId: "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+      task: "chat",
+      tier: "edge-<=3b",
+    },
+    {
+      repoId: "meta-llama/Llama-3.2-1B-Instruct",
+      task: "chat",
+      tier: "edge-<=3b",
+    },
+    {
+      repoId: "Qwen/Qwen3-1.7B",
+      task: "chat",
+      tier: "edge-<=3b",
+    },
+    {
+      repoId: "google/gemma-3n-E2B-it",
+      task: "chat",
+      tier: "edge-<=3b",
+    },
+    {
       repoId: "Qwen/Qwen2.5-1.5B-Instruct",
       task: "chat",
       tier: "edge-<=3b",
@@ -91,6 +116,11 @@ export const VERIFIED_ADVISOR_CATALOG: Readonly<
       repoId: "meta-llama/Llama-3.2-3B-Instruct",
       task: "chat",
       tier: "edge-<=3b",
+    },
+    {
+      repoId: "google/gemma-3n-E4B-it",
+      task: "chat",
+      tier: "mid-4b-9b",
     },
     {
       repoId: "Qwen/Qwen3-4B",

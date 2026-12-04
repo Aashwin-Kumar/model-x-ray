@@ -30,6 +30,7 @@ const ALL_COMPUTE: readonly AdvisorComputeMode[] = [
   "apple-silicon",
   "dedicated-gpu",
   "cloud-gpu",
+  "mobile-edge",
 ];
 
 const ALL_DEPLOYMENTS: readonly AdvisorDeploymentMode[] = [
@@ -57,10 +58,12 @@ function defaultMemoryFor(computeMode: AdvisorComputeMode): {
       return { ramGb: 32, vramGb: 12 };
     case "cloud-gpu":
       return { ramGb: 64, vramGb: 24 };
+    case "mobile-edge":
+      return { ramGb: 8, vramGb: null };
   }
 }
 
-describe("Advisor Compatibility Matrix (180-cell Cartesian audit)", () => {
+describe("Advisor Compatibility Matrix (225-cell Cartesian audit)", () => {
   it("validates every combination of task × compute × deployment × sensitivity deterministically", () => {
     let validCount = 0;
     let invalidCount = 0;
@@ -86,11 +89,11 @@ describe("Advisor Compatibility Matrix (180-cell Cartesian audit)", () => {
                 computeMode === "cloud-gpu" &&
                 deploymentMode === "local-offline") ||
               (deploymentMode !== "hosted-api" &&
-                computeMode === "apple-silicon" &&
+                (computeMode === "apple-silicon" || computeMode === "mobile-edge") &&
                 deploymentMode === "private-cloud") ||
               (deploymentMode !== "hosted-api" &&
                 task === "image" &&
-                computeMode === "cpu-only");
+                (computeMode === "cpu-only" || computeMode === "mobile-edge"));
 
             expect(
               result.valid,
@@ -109,8 +112,8 @@ describe("Advisor Compatibility Matrix (180-cell Cartesian audit)", () => {
       }
     }
 
-    // 5 * 4 * 3 * 3 = 180 total combinations
-    expect(validCount + invalidCount).toBe(180);
+    // 5 * 5 * 3 * 3 = 225 total combinations
+    expect(validCount + invalidCount).toBe(225);
     expect(invalidCount).toBeGreaterThan(0);
     expect(validCount).toBeGreaterThan(0);
   });

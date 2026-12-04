@@ -1,3 +1,4 @@
+import { resolveMobileProfileForRam } from "@/lib/advisor/mobile-tiers";
 import type { CompatibilityReport } from "./compatibility-engine";
 import type { ModelDownloadSummary } from "./download-catalog";
 import {
@@ -59,7 +60,8 @@ function buildGuiAppsForPlatform(
 
   if (os === "ios") {
     if (verdict !== "run-locally") return [];
-    return [
+    if (/bitnet|1\.58/i.test(repoId)) return [];
+    const apps: GuiApplicationGuide[] = [
       {
         id: "pocketpal-ios",
         name: "PocketPal AI (iOS)",
@@ -78,10 +80,27 @@ function buildGuiAppsForPlatform(
         linkLabel: "PocketPal AI",
       },
     ];
+    if (/gemma|qwen/i.test(repoId)) {
+      apps.push({
+        id: "google-edge-gallery-ios",
+        name: "Google AI Edge Gallery",
+        platformsLabel: "iOS & Android · LiteRT",
+        summary:
+          "Official open-source Google showcase app for running LiteRT-packaged edge models (such as Gemma E2B/E4B & Qwen) offline.",
+        steps: [
+          "Install Google AI Edge Gallery from the App Store or GitHub Releases.",
+          "Pick the LiteRT-packaged mobile variant from the in-app catalog (uses less RAM than raw safetensors).",
+        ],
+        linkUrl: "https://github.com/google-ai-edge/gallery",
+        linkLabel: "AI Edge Gallery",
+      });
+    }
+    return apps;
   }
 
   if (os === "android") {
     if (verdict !== "run-locally") return [];
+    if (/bitnet|1\.58/i.test(repoId)) return [];
     return [
       {
         id: "pocketpal-android",
@@ -98,6 +117,19 @@ function buildGuiAppsForPlatform(
         ],
         linkUrl: "https://github.com/a-ghorbani/pocketpal-ai",
         linkLabel: "PocketPal AI",
+      },
+      {
+        id: "google-edge-gallery-android",
+        name: "Google AI Edge Gallery",
+        platformsLabel: "Android · LiteRT-LM",
+        summary:
+          "Google AI Edge app optimized for Gemma E2B/E4B & compact open models using LiteRT CPU/GPU/NPU acceleration.",
+        steps: [
+          "Install Google AI Edge Gallery from Google Play or GitHub Releases.",
+          "Select a LiteRT mobile model inside the app to benchmark speed and offline chat.",
+        ],
+        linkUrl: "https://github.com/google-ai-edge/gallery",
+        linkLabel: "AI Edge Gallery",
       },
       {
         id: "chatterui-android",
@@ -288,6 +320,13 @@ export function buildPlatformRunGuide(options: {
     headlineAction =
       "Switch the runtime above to llama.cpp or Ollama, or pull the Q4 version directly.";
   } else if (osInfo.isMobile) {
+    const installedGiB = compatibility
+      ? compatibility.installedMemoryBytes / 1024 ** 3
+      : 8;
+    const mobileCapB = resolveMobileProfileForRam(
+      installedGiB,
+      osFamily === "ios" ? "ios" : "android"
+    ).maxParamBillions;
     if (!isTextGen) {
       executionVerdict = "needs-remote-or-desktop";
       verdictLabel = `Won't run on ${osInfo.label}`;
@@ -295,7 +334,7 @@ export function buildPlatformRunGuide(options: {
       headlineAction = canUseOnlineNow
         ? "Use this model online, or check your PC / Mac / cloud GPU specs instead."
         : "Check your PC, Mac, or cloud GPU specs above instead.";
-    } else if (!hasGguf && (hardware.parameterBillions ?? 99) <= 4) {
+    } else if (!hasGguf && (hardware.parameterBillions ?? 99) <= mobileCapB) {
       executionVerdict = "needs-smaller-quant";
       verdictLabel = "Don't download raw files here — needs a GGUF version";
       verdictSummary =
@@ -303,14 +342,13 @@ export function buildPlatformRunGuide(options: {
       headlineAction = canUseOnlineNow
         ? "Use it online, or search for a Q4_K_M GGUF version inside PocketPal AI."
         : "Install PocketPal AI and search inside it for a Q4_K_M GGUF version.";
-    } else if ((hardware.parameterBillions ?? 99) > 4.5) {
+    } else if ((hardware.parameterBillions ?? 99) > mobileCapB) {
       executionVerdict = "needs-remote-or-desktop";
-      verdictLabel = `Won't run well on ${osInfo.label}`;
-      verdictSummary =
-        "Models over ~4B parameters exceed practical phone memory, battery, and storage limits—even when advertised RAM looks close.";
+      verdictLabel = `Won't run well on ${Math.round(installedGiB)} GB ${osInfo.label}`;
+      verdictSummary = `Models over ~${mobileCapB}B exceed practical memory and thermal limits on a ${Math.round(installedGiB)} GB ${osInfo.label} device.`;
       headlineAction = canUseOnlineNow
         ? "Use it online from your phone, or switch above to check your PC / Mac."
-        : "Switch the target device above to your PC, Mac, or cloud server.";
+        : "Switch the target device above to a higher-RAM phone, PC, Mac, or cloud server.";
     } else if (gated && !hostedInference.available) {
       executionVerdict = "needs-smaller-quant";
       verdictLabel = "Creator approval needed before downloading";
