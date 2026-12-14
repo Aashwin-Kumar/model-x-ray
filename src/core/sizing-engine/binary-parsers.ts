@@ -294,9 +294,12 @@ export async function mapWithBoundedConcurrency<T, R>(
   return results;
 }
 
+const SAFETENSORS_SINGLE_SHOT_BYTES = 131_072; // 128 KiB single-shot header probe
+
 /**
- * Fetches and parses a `.safetensors` binary header via two HTTP `Range` requests with
- * explicit redirect handling and structured failure diagnostics (never silently swallows errors).
+ * Fetches and parses a `.safetensors` binary header via a single-shot 128 KiB HTTP `Range`
+ * request (`bytes=0-131071`) with explicit redirect handling, issuing a second `Range` fetch
+ * ONLY when parsed header length `N > 131064`. Never silently swallows errors.
  */
 export async function fetchSafetensorsHeaderDetailed(
   url: string,
@@ -307,24 +310,28 @@ export async function fetchSafetensorsHeaderDetailed(
     readonly timeoutMs?: number;
   }
 ): Promise<BinaryHeaderFetchResult<ParsedSafetensorsHeader>> {
-  const prefixRes = await fetchRangeWithRedirects(url, "bytes=0-7", options);
-  if (!prefixRes.ok) {
+  const initialRes = await fetchRangeWithRedirects(
+    url,
+    `bytes=0-${SAFETENSORS_SINGLE_SHOT_BYTES - 1}`,
+    options
+  );
+  if (!initialRes.ok) {
     return {
       ok: false,
-      reason: `Prefix Range failed: ${prefixRes.reason}`,
-      statusCode: prefixRes.statusCode,
+      reason: `Safetensors 128 KiB Range failed: ${initialRes.reason}`,
+      statusCode: initialRes.statusCode,
     };
   }
-  if (prefixRes.bytes.byteLength < 8) {
+  if (initialRes.bytes.byteLength < 8) {
     return {
       ok: false,
-      reason: `Truncated safetensors prefix (${prefixRes.bytes.byteLength} bytes < 8)`,
+      reason: `Truncated safetensors prefix (${initialRes.bytes.byteLength} bytes < 8)`,
     };
   }
 
   let headerLen: number;
   try {
-    headerLen = parseSafetensorsHeaderLength(prefixRes.bytes);
+    headerLen = parseSafetensorsHeaderLength(initialRes.bytes.subarray(0, 8));
   } catch (err: unknown) {
     return {
       ok: false,
@@ -332,29 +339,42 @@ export async function fetchSafetensorsHeaderDetailed(
     };
   }
 
-  const headerRes = await fetchRangeWithRedirects(
-    url,
-    `bytes=8-${7 + headerLen}`,
-    options
-  );
-  if (!headerRes.ok) {
-    return {
-      ok: false,
-      reason: `Header Range failed: ${headerRes.reason}`,
-      statusCode: headerRes.statusCode,
-    };
-  }
-  if (headerRes.bytes.byteLength < headerLen) {
-    return {
-      ok: false,
-      reason: `Truncated safetensors header (${headerRes.bytes.byteLength} < ${headerLen} bytes)`,
-    };
+  let headerPayload: Uint8Array;
+  const availableHeaderBytes = initialRes.bytes.byteLength - 8;
+
+  if (availableHeaderBytes >= headerLen) {
+    // Fast path: full JSON header already fit inside the single-shot 128 KiB probe!
+    headerPayload = initialRes.bytes.subarray(8, 8 + headerLen);
+  } else {
+    // Overflow path: header > 131,064 bytes; fetch only the remaining tail bytes
+    const tailStart = initialRes.bytes.byteLength;
+    const tailEnd = 7 + headerLen;
+    const tailRes = await fetchRangeWithRedirects(
+      url,
+      `bytes=${tailStart}-${tailEnd}`,
+      options
+    );
+    if (!tailRes.ok) {
+      return {
+        ok: false,
+        reason: `Header overflow Range (${tailStart}-${tailEnd}) failed: ${tailRes.reason}`,
+        statusCode: tailRes.statusCode,
+      };
+    }
+    const combined = new Uint8Array(availableHeaderBytes + tailRes.bytes.byteLength);
+    combined.set(initialRes.bytes.subarray(8), 0);
+    combined.set(tailRes.bytes, availableHeaderBytes);
+    if (combined.byteLength < headerLen) {
+      return {
+        ok: false,
+        reason: `Truncated safetensors header (${combined.byteLength} < ${headerLen} bytes)`,
+      };
+    }
+    headerPayload = combined.subarray(0, headerLen);
   }
 
   try {
-    const jsonText = new TextDecoder("utf-8").decode(
-      headerRes.bytes.subarray(0, headerLen)
-    );
+    const jsonText = new TextDecoder("utf-8").decode(headerPayload);
     return {
       ok: true,
       header: parseSafetensorsHeaderJson(jsonText, options?.shardFilename),
@@ -362,7 +382,10 @@ export async function fetchSafetensorsHeaderDetailed(
   } catch (err: unknown) {
     return {
       ok: false,
-      reason: err instanceof Error ? `Invalid safetensors JSON: ${err.message}` : "Invalid safetensors JSON",
+      reason:
+        err instanceof Error
+          ? `Invalid safetensors JSON: ${err.message}`
+          : "Invalid safetensors JSON",
     };
   }
 }

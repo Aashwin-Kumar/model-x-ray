@@ -1,19 +1,31 @@
 export {
   CANONICAL_DEVICE_PRESETS as REAL_DEVICE_PRESETS,
   CANONICAL_DEVICE_PRESETS,
+  classifyCanonicalHeadroom,
   computeCanonicalOsReserveGiB,
+  evaluateBackendsForOsAndPreset,
   findCanonicalDevicePreset as findDevicePreset,
   findCanonicalDevicePreset,
+  getCanonicalPresetsForOs,
   getCanonicalPresetsForPlatform as getPresetsForPlatform,
   getCanonicalPresetsForPlatform,
   getDefaultEnvironmentForPreset,
+  getMemoryInputLabels,
+  isMobilePresetId,
+  resolvePresetBandwidthBounds,
 } from "@/core/sizing-engine/hardware-registry";
 
 export type {
+  BackendOsConstraint,
   CanonicalDevicePreset as RealDevicePreset,
   CanonicalDevicePreset,
+  CanonicalMemoryKind,
   GpuArchitectureFamily,
+  GpuVendorStack,
   HardwareCapabilities,
+  HeadroomAssessment,
+  HeadroomTier,
   InferenceBackendId,
+  PresetOsTarget,
   ReserveEnvironment,
 } from "@/core/sizing-engine/types";

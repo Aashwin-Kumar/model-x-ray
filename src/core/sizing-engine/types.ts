@@ -34,6 +34,28 @@ export interface CanonicalMobileProfile {
 
 export type ReserveEnvironment = "headless" | "desktop";
 
+export type PresetOsTarget = "android" | "ios" | "macos" | "windows" | "linux";
+
+export type CanonicalMemoryKind = "vram" | "unified" | "system_ram";
+
+export type GpuVendorStack = "cuda" | "rocm" | "metal" | "cpu" | "mobile";
+
+export type HeadroomTier = "comfortable" | "tight" | "oom_risk";
+
+export interface HeadroomAssessment {
+  readonly tier: HeadroomTier;
+  readonly freeGiB: number;
+  readonly label: string;
+}
+
+export interface BackendOsConstraint {
+  readonly backend: InferenceBackendId;
+  readonly enabled: boolean;
+  readonly displayLabel: string;
+  readonly mode: "native" | "wsl2-docker" | "metal-beta" | "mobile-app" | "unsupported";
+  readonly tooltip: string;
+}
+
 export type KvQuantizationMode = "fp16" | "q8" | "q4" | "nvfp4";
 
 export type InferenceBackendId =
@@ -81,10 +103,20 @@ export interface CanonicalDevicePreset {
   readonly defaultMemoryGiB: number;
   readonly memoryOptionsGiB: readonly number[];
   readonly memoryKind: "System RAM" | "Unified Memory" | "GPU VRAM";
+  /** Machine-readable canonical memory kind driving dynamic form labels (`vram` | `unified` | `system_ram`). */
+  readonly memoryKindCode: CanonicalMemoryKind;
   readonly memoryType: string;
+  /** Supported operating systems for cascading OS -> Hardware validation. */
+  readonly supportedOs: readonly PresetOsTarget[];
+  /** True for cloud-hosted VMs (e.g., Google Colab Free) whose target OS locks to Linux (Cloud). */
+  readonly isCloud?: boolean;
+  /** Accelerator / compute software stack (`cuda`, `rocm`, `metal`, `cpu`, `mobile`). */
+  readonly vendorStack: GpuVendorStack;
   /** Realistic memory bus bandwidth bounds in GB/s (null only for generic unknown custom GPU). */
   readonly bandwidthGBpsMin: number | null;
   readonly bandwidthGBpsMax: number | null;
+  /** Optional memory-tier-specific bandwidth bounds (e.g., A100 40 GiB PCIe = 1,555 GB/s vs 80 GiB SXM4 = 2,039 GB/s). */
+  readonly bandwidthByMemoryGiB?: Readonly<Record<number, readonly [number, number]>>;
   /** Peak/nominal bandwidth in GB/s for quick display badges. */
   readonly peakBandwidthGBps: number | null;
   /** True when the preset represents a generic RAM tier whose bus speed is unknown (e.g. DDR4–DDR5). */
@@ -192,11 +224,14 @@ export interface LayerArchitectureDispatch {
   readonly mambaStateSize: number | null;
   readonly loopPasses: number | null;
   readonly loopCoreLayers: number | null;
+  /** Optional QSA / sparse-attention shared indexer head count & dim (e.g., Qwen4-35B-A3B: 1 head × 128 dim in FP8). */
+  readonly qsaIndexerHeads?: number | null;
+  readonly qsaIndexerHeadDim?: number | null;
   readonly rawLayerTypesSummary: string | null;
 }
 
 export interface KvAndStateCalculation {
-  /** Growing per-token KV cache bytes (full attn + SWA + MLA). Null if geometry is unknown. */
+  /** Growing per-token KV cache bytes (full attn + SWA + MLA + QSA indexer). Null if geometry is unknown. */
   readonly kvCacheBytes: number | null;
   /** Fixed O(1) recurrent + conv1d state bytes (DeltaNet / Mamba / RWKV). */
   readonly recurrentStateBytes: number;
@@ -205,6 +240,8 @@ export interface KvAndStateCalculation {
   readonly fullAttentionKvBytes: number;
   readonly swaKvBytes: number;
   readonly mlaKvBytes: number;
+  /** Optional QSA sparse-attention indexer KV cache bytes (FP8). */
+  readonly indexerKvBytes: number;
   readonly swaEffectiveCells: number | null;
   readonly kvBytesPerElement: number;
   readonly kvPrecisionLabel: string;

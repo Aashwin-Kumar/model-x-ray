@@ -156,10 +156,12 @@ describe("Platform Detection, Verified Downloads & Connected Run Journey", () =>
     expect(checkBackendOsSupport("mlx", "android").supported).toBe(false);
     expect(checkBackendOsSupport("mlx", "macos").supported).toBe(true);
 
-    // vLLM requires WSL2 on Windows, native on Linux, unsupported on macOS
+    // vLLM requires WSL2 on Windows, native on Linux, vllm-metal on Apple Silicon macOS 15+; sglang unsupported on macOS
     expect(checkBackendOsSupport("vllm", "windows").mode).toBe("requires-wsl2");
     expect(checkBackendOsSupport("vllm", "linux").mode).toBe("native");
-    expect(checkBackendOsSupport("vllm", "macos").supported).toBe(false);
+    expect(checkBackendOsSupport("vllm", "macos").supported).toBe(true);
+    expect(checkBackendOsSupport("vllm", "macos").note).toMatch(/vllm-metal/i);
+    expect(checkBackendOsSupport("sglang", "macos").supported).toBe(false);
 
     // iOS limitations do not claim a universal 4.5 GB limit
     const iosInfo = getOsPlatformInfo("ios");

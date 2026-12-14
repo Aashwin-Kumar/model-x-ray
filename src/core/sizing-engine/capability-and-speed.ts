@@ -42,11 +42,14 @@ export function evaluateHardwareCapabilityGate(params: {
   const isBf16Selected =
     /\bBF16\b/.test(fmtUpper) && !/\b(Q4|Q8|INT4|INT8|FP8|NVFP4|MXFP4|1\.58)\b/.test(fmtUpper);
   if (isBf16Selected && isGpuTarget && !preset.capabilities.bf16) {
+    const isTuring = preset.architecture === "nvidia-turing";
     warnings.push({
       code: "BF16_UNSUPPORTED",
       severity: "critical",
       title: `HARDWARE DTYPE WARNING — Native BF16 Unsupported on ${preset.name}`,
-      detail: `${preset.name} (${ccLabel}) lacks native BFloat16 tensor cores. Loading a BF16 checkpoint in ${backend} will either fail, silently upcast weights to FP32 (2× VRAM), or force FP16 conversion (risking overflow/NaNs). Use a quantized GGUF (Q4_K_M / Q8_0) or verified FP16 checkpoint instead.`,
+      detail: isTuring
+        ? "No native BF16 Tensor Cores or FlashAttention-2 on Turing (SM 7.5): BF16 mixed-precision training fails; inference falls back to slow emulated BF16 or FP16 (risking NaNs on BF16-trained models)."
+        : `${preset.name} (${ccLabel}) lacks native BFloat16 tensor cores. Loading a BF16 checkpoint in ${backend} falls back to slow emulated BF16/FP32 or forces FP16 conversion (risking overflow/NaNs on BF16-trained models).`,
     });
   }
 
@@ -237,49 +240,74 @@ function formatTtftDurationRange(minSec: number, maxSec: number): string {
 }
 
 /**
- * CPU Prefill (Time-To-First-Token) Warning.
- * Triggered whenever running on CPU-only with `ctx >= 2048` and `activeParams >= 3B`.
- * Compute-bound prefill: `FLOPs ≈ 2 * activeParams * promptTokens`, evaluated over
- * realistic consumer x86 quantized GEMM throughput (`150–450 GFLOP/s`).
+ * Realistic CPU Prefill (Time-To-First-Token) Warning.
+ * Computes estimated prompt-processing throughput `ppTokPerSec` from active parameters + CPU tier
+ * and computes `ttftSeconds = ctxTokens / ppTokPerSec`.
+ * Emits the `Slow CPU Prefill` warning ONLY when estimated full-prompt TTFT exceeds 30 seconds.
  */
 export function calculateCpuPrefillWarning(params: {
   readonly isCpuOnly: boolean;
   readonly contextTokens: number;
   readonly activeParameterBillions: number | null;
+  readonly cpuArchitecture?: "cpu-x86_64" | "cpu-arm64" | "mobile";
 }): CpuPrefillWarning | null {
-  const { isCpuOnly, contextTokens, activeParameterBillions } = params;
+  const {
+    isCpuOnly,
+    contextTokens,
+    activeParameterBillions,
+    cpuArchitecture = "cpu-x86_64",
+  } = params;
 
   if (!isCpuOnly) return null;
-  if (contextTokens < 2048) return null;
-  if (activeParameterBillions === null || activeParameterBillions < 3.0) {
+  if (contextTokens < 1024) return null;
+  if (activeParameterBillions === null || activeParameterBillions <= 0) {
     return null;
   }
 
-  // Prefill FLOPs ≈ 2 * N_active * L_prompt
-  const totalFlops = 2 * (activeParameterBillions * 1e9) * contextTokens;
-  // Realistic sustained x86 CPU GEMM throughput for quantized llama.cpp (150 GFLOP/s thin laptop -> 450 GFLOP/s modern multi-core desktop)
-  const minGflops = 150;
-  const maxGflops = 450;
+  // Sustained quantized CPU GEMM throughput (GFLOP/s):
+  // - x86-64 desktop/laptop (AVX2/AVX-512): 200 (thin laptop) -> 550 (desktop multi-core)
+  // - ARM64 laptop/mobile NEON/SME: 140 -> 380
+  const [minGflops, maxGflops] =
+    cpuArchitecture === "cpu-arm64" || cpuArchitecture === "mobile"
+      ? [140, 380]
+      : [200, 550];
 
-  const ttftSecondsMin = Math.max(5, Math.round(totalFlops / (maxGflops * 1e9)));
-  const ttftSecondsMax = Math.max(
-    ttftSecondsMin + 10,
-    Math.round(totalFlops / (minGflops * 1e9))
+  // Prompt processing tokens/sec: ppTokPerSec = sustainedGflops / (2 * activeParamsB)
+  const ppTokPerSecMin = Math.max(
+    1,
+    minGflops / (2 * activeParameterBillions)
   );
+  const ppTokPerSecMax = Math.max(
+    ppTokPerSecMin,
+    maxGflops / (2 * activeParameterBillions)
+  );
+
+  const ttftSecondsMin = Math.max(1, Math.round(contextTokens / ppTokPerSecMax));
+  const ttftSecondsMax = Math.max(
+    ttftSecondsMin + 2,
+    Math.round(contextTokens / ppTokPerSecMin)
+  );
+
+  // Trigger Slow CPU Prefill ONLY when full-prompt TTFT exceeds 30 seconds
+  if (ttftSecondsMax <= 30) {
+    return null;
+  }
 
   const ctxShort =
     contextTokens >= 1024
       ? `${Math.round(contextTokens / 1024)}K`
       : `${contextTokens}`;
   const durationLabel = formatTtftDurationRange(ttftSecondsMin, ttftSecondsMax);
+  const ppMinFmt = Math.round(ppTokPerSecMin);
+  const ppMaxFmt = Math.round(ppTokPerSecMax);
 
   return {
     promptTokens: contextTokens,
     ttftSecondsMin,
     ttftSecondsMax,
     badgeLabel: "Slow CPU Prefill",
-    detail: `${ctxShort} prompt prefill may take ${durationLabel} on CPU (compute-bound TTFT for ${activeParameterBillions.toFixed(1).replace(/\.0$/, "")}B active params).`,
-    formulaText: `2 × ${activeParameterBillions.toFixed(2)}B active params × ${contextTokens.toLocaleString("en-US")} tokens ÷ (150–450 GFLOP/s CPU GEMM) = ${ttftSecondsMin}–${ttftSecondsMax}s (${durationLabel})`,
+    detail: `${ctxShort} full-prompt prefill estimated at ${durationLabel} on CPU (${ppMinFmt}–${ppMaxFmt} prompt tok/s for ${activeParameterBillions.toFixed(1).replace(/\.0$/, "")}B active params).`,
+    formulaText: `${contextTokens.toLocaleString("en-US")} prompt tokens ÷ (${ppMinFmt}–${ppMaxFmt} pp tok/s from ${minGflops}–${maxGflops} GFLOP/s ÷ 2×${activeParameterBillions.toFixed(2)}B active params) = ${ttftSecondsMin}–${ttftSecondsMax}s (${durationLabel})`,
     confidence: "ESTIMATED_RANGE",
   };
 }

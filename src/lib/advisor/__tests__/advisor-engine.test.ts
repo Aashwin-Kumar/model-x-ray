@@ -191,7 +191,7 @@ describe("ModelXray Advisor (rule-based deterministic engine)", () => {
       },
     ];
 
-    // Standard Phone (6 GB RAM -> ~2.8 GB usable): allows 1.58-bit BitNet 2B, rejects 3B & 8B
+    // Standard Phone (6 GB RAM with ~35–45% mobile OS reserve -> ~3.5 GB usable): allows compact models, rejects 8B
     const stdPhone = evaluateAdvisorCandidates(mobilePool, {
       task: "chat",
       deploymentMode: "local-offline",
@@ -203,7 +203,8 @@ describe("ModelXray Advisor (rule-based deterministic engine)", () => {
     expect(stdPhone.recommendations.some((r) => r.repoId === "Qwen/Qwen3-8B")).toBe(false);
     expect(stdPhone.recommendations.some((r) => r.repoId === "microsoft/bitnet-b1.58-2B-4T")).toBe(true);
     for (const rec of stdPhone.recommendations) {
-      expect(rec.usableMemoryGb).toBeLessThanOrEqual(2.8);
+      expect(rec.usableMemoryGb).toBeLessThanOrEqual(3.9);
+      expect(rec.usableMemoryGb).toBeGreaterThanOrEqual(3.0);
       expect(rec.plainEnglish.headroomLabel ?? "").not.toMatch(/IDE|browser/i);
       expect(rec.whySelected).toMatch(/PocketPal|microsoft\/BitNet|bitnet\.cpp|Edge Gallery/i);
     }

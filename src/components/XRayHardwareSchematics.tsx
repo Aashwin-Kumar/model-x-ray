@@ -52,19 +52,20 @@ function classifyRendererString(
 
   // 1. Mobile iOS / iPadOS check (never claim exact RAM from UA)
   if (osFamily === "ios" || /iphone|ipad/i.test(ua)) {
+    const isIpad = /ipad/i.test(ua) || (navigatorPlatform.toLowerCase().includes("mac") && maxTouchPoints > 1);
     return {
-      architectureLabel: "Apple Mobile",
+      architectureLabel: isIpad ? "Apple iPadOS" : "Apple Mobile",
       rendererSummary: cleanLabel || "Apple Mobile GPU",
       osFamily: "ios",
       platformId: "apple-silicon",
-      suggestedPresetId: "apple-iphone-pro",
+      suggestedPresetId: isIpad ? "ios-ipad-pro" : "ios-iphone-pro",
       approximateRamGb: null,
       memoryMasked: true,
       isMobileDevice: true,
     };
   }
 
-  // 1b. Mobile Android / ARM GPUs (dedicated android-mobile preset; never claim Windows laptop or exact RAM)
+  // 1b. Mobile Android / ARM GPUs (dedicated Android Unified RAM preset; never claim Windows laptop or exact RAM)
   if (
     osFamily === "android" ||
     /\b(mali|adreno|powervr|immortalis|xclipse)\b/i.test(lower) ||
@@ -75,7 +76,7 @@ function classifyRendererString(
       rendererSummary: cleanLabel || "Android Mobile GPU",
       osFamily: "android",
       platformId: "standard-pc",
-      suggestedPresetId: "android-mobile",
+      suggestedPresetId: "android-flagship",
       approximateRamGb: null,
       memoryMasked: true,
       isMobileDevice: true,
@@ -107,24 +108,34 @@ function classifyRendererString(
     };
   }
 
-  // 3. Datacenter / Workstation NVIDIA (including Turing T4 -> canonical cloud-colab-t4-15)
-  if (/\b(b200|h200|h100|a100|l40s|rtx 6000|a10g|nvidia l4|tesla t4|nvidia t4)\b/i.test(lower)) {
-    const rawPresetId = lower.includes("b200")
-      ? "cloud-b200-192"
-      : lower.includes("h200")
-        ? "cloud-h200-141"
-        : lower.includes("h100") || lower.includes("a100")
-          ? "cloud-h100-80"
-          : lower.includes("l40s") || lower.includes("6000")
-            ? "cloud-l40s-48"
-            : /\b(tesla t4|nvidia t4)\b/i.test(lower)
-              ? "cloud-colab-t4-15"
-              : "cloud-l4-24";
+  // 3. Datacenter / Workstation NVIDIA & AMD MI300X
+  if (/\b(b200|gb200|mi300x|h200|h100|a100|l40s|rtx pro 6000|rtx 6000|a10g|nvidia l4|tesla t4|nvidia t4)\b/i.test(lower)) {
+    const rawPresetId = /\bmi300x\b/i.test(lower)
+      ? "cloud-mi300x-192"
+      : lower.includes("b200") || lower.includes("gb200")
+        ? "cloud-b200-192"
+        : lower.includes("h200")
+          ? "cloud-h200-141"
+          : lower.includes("h100")
+            ? "cloud-h100-80"
+            : lower.includes("a100")
+              ? "cloud-a100-80"
+              : lower.includes("pro 6000")
+                ? "cloud-rtx-pro-6000-96"
+                : lower.includes("6000")
+                  ? "cloud-rtx6000-ada-48"
+                  : lower.includes("l40s")
+                    ? "cloud-l40s-48"
+                    : lower.includes("a10g")
+                      ? "cloud-a10g-24"
+                      : /\b(tesla t4|nvidia t4)\b/i.test(lower)
+                        ? "cloud-colab-t4-15"
+                        : "cloud-l4-24";
     const presetId = findCanonicalDevicePreset(rawPresetId)?.id ?? "cloud-l4-24";
     return {
-      architectureLabel: "NVIDIA Datacenter GPU",
-      rendererSummary: cleanLabel || "NVIDIA Datacenter GPU",
-      osFamily,
+      architectureLabel: rawPresetId === "cloud-mi300x-192" ? "AMD Instinct GPU" : "NVIDIA Datacenter GPU",
+      rendererSummary: cleanLabel || "Datacenter GPU",
+      osFamily: "linux",
       platformId: "workstation-cloud",
       suggestedPresetId: presetId,
       approximateRamGb: null,

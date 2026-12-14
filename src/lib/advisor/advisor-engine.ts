@@ -1,4 +1,7 @@
-import type { CpuPrefillWarning } from "@/core/sizing-engine";
+import {
+  classifyCanonicalHeadroom,
+  type CpuPrefillWarning,
+} from "@/core/sizing-engine";
 import { evaluateCustomHardware, type UserHardwareSpec } from "@/lib/analyzer/hardware-advisor";
 import type { InferenceBackendId } from "@/lib/analyzer/hardware-catalog";
 import { analyzeHardware } from "@/lib/analyzer/hardware-engine";
@@ -473,42 +476,26 @@ export function resolveDeploymentTarget(
 }
 
 /**
- * Pure, exhaustively-typed SSOT headroom copy formatter.
+ * Pure, exhaustively-typed SSOT headroom copy formatter backed by `@/core/sizing-engine`.
+ * Unified thresholds:
+ * - >= 4.0 GiB free -> Comfortable (multitasking safe)
+ * - 2.0–4.0 GiB free -> Tight (close heavy apps)
+ * - < 2.0 GiB free -> Swap / OOM Risk
  * Enforces deployment isolation so `private_cloud` and `edge_headless` NEVER emit
  * desktop strings ("IDE", "browser", "heavy apps").
  */
 export function getHeadroomStatus(
   freeGiB: number,
-  totalUsableGiB: number,
+  _totalUsableGiB: number,
   deploymentTarget: DeploymentTarget
 ): string {
-  const safeTotal = Math.max(0.1, totalUsableGiB);
-  const freeRatio = freeGiB / safeTotal;
-
   switch (deploymentTarget) {
-    case "local_desktop": {
-      if (freeRatio >= 0.25) return "Comfortable headroom (IDE + browser safe)";
-      if (freeRatio >= 0.12) return "Moderate headroom (light multitasking)";
-      return "Tight fit (close heavy apps first)";
-    }
-    case "edge_headless": {
-      if (freeRatio < 0.15 || freeGiB < 0.7) {
-        return "Tight fit (OS memory kill risk if background apps run)";
-      }
-      if (freeRatio >= 0.28) {
-        return "Safe phone headroom (below OS memory limit)";
-      }
-      return "Moderate fit (keep context <= 4K)";
-    }
-    case "private_cloud": {
-      if (freeRatio < 0.1 || freeGiB < 1.5) {
-        return "Tight fit: single-request only (OOM risk under concurrency)";
-      }
-      if (freeRatio >= 0.2 && freeGiB >= 2.5) {
-        return "Healthy headroom (API server + 4K–8K ctx)";
-      }
-      return "Moderate headroom (limit concurrent requests)";
-    }
+    case "local_desktop":
+      return classifyCanonicalHeadroom(freeGiB, "desktop").label;
+    case "edge_headless":
+      return classifyCanonicalHeadroom(freeGiB, "mobile").label;
+    case "private_cloud":
+      return classifyCanonicalHeadroom(freeGiB, "private_cloud").label;
     default: {
       const _exhaustive: never = deploymentTarget;
       return _exhaustive;
@@ -785,12 +772,12 @@ function buildTradeoffsSummary(params: {
   if (
     params.requiredMemoryGb !== null &&
     params.usableMemoryGb !== null &&
-    params.usableMemoryGb - params.requiredMemoryGb >= 3
+    params.usableMemoryGb - params.requiredMemoryGb >= 4.0
   ) {
     gains.push(
       params.effectiveDeployment === "private-cloud"
-        ? "Fits your VPC memory budget with healthy API serving headroom"
-        : "Fits your hardware with comfortable multitasking headroom"
+        ? "Fits your VPC memory budget with healthy API serving headroom (>= 4.0 GiB free)"
+        : "Comfortable (multitasking safe): >= 4.0 GiB free headroom"
     );
   }
 
@@ -818,12 +805,12 @@ function buildTradeoffsSummary(params: {
   if (
     params.requiredMemoryGb !== null &&
     params.usableMemoryGb !== null &&
-    params.usableMemoryGb - params.requiredMemoryGb < 1.5
+    params.usableMemoryGb - params.requiredMemoryGb < 2.0
   ) {
     losses.push(
       params.effectiveDeployment === "private-cloud"
-        ? "Tight memory margin (<1.5 GiB free): single-request only, OOM risk under concurrent API traffic"
-        : "Tight memory margin: close heavy apps first"
+        ? "Swap / OOM Risk (<2.0 GiB free): single-request only, OOM risk under concurrent API traffic"
+        : "Swap / OOM Risk (<2.0 GiB free): close heavy apps first"
     );
   }
   if (losses.length === 0) {

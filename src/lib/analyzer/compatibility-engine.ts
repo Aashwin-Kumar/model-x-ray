@@ -4,6 +4,7 @@ import {
   calculateCpuPrefillWarning,
   calculateDecodeSpeedRange,
   calculateDispatchedKvAndState,
+  classifyCanonicalHeadroom,
   computeCanonicalOsReserveGiB,
   deriveStructuralBucketsFromMetadata,
   estimateCanonicalDownloadTimes,
@@ -11,6 +12,8 @@ import {
   extractLayerArchitectureDispatch,
   getDefaultEnvironmentForPreset,
   getKvPrecisionLabel,
+  isMobilePresetId as canonicalIsMobilePresetId,
+  resolvePresetBandwidthBounds,
   resolveTextConfigLayer,
   solveMaxSafeContextTokens,
   supportsVerifiedAwqGptq,
@@ -21,6 +24,7 @@ import {
   type CpuPrefillWarning,
   type DecodeSpeedRange,
   type HardwareCapabilityWarning,
+  type HeadroomAssessment,
   type KvQuantizationMode,
   type LayerArchitectureDispatch,
   type MaxContextAuditBreakdown,
@@ -180,7 +184,7 @@ export const CAPABILITY_MATRIX: Readonly<
 };
 
 export function isMobilePresetId(presetId: string | null | undefined): boolean {
-  return presetId === "apple-iphone-pro" || presetId === "android-mobile";
+  return canonicalIsMobilePresetId(presetId);
 }
 
 export function resolveDeviceClass(
@@ -484,6 +488,7 @@ export interface CompatibilityReport {
   readonly memoryBudgetSource: "user-measured" | "conservative-estimate";
   readonly memoryBudgetNote: string;
   readonly headroomBytes: number | null;
+  readonly headroomAssessment?: HeadroomAssessment | null;
   readonly memory: MemoryCalculationResult;
   readonly capabilities: OperationalCapabilities;
   readonly performance: BenchmarkPerformanceResult;
@@ -1731,12 +1736,30 @@ export function evaluateHardwareCompatibility(
         : input.platformId === "apple-silicon"
           ? "Unified Memory"
           : "GPU VRAM",
+    memoryKindCode:
+      input.platformId === "standard-pc"
+        ? "system_ram"
+        : input.platformId === "apple-silicon"
+          ? "unified"
+          : "vram",
     memoryType:
       input.platformId === "standard-pc"
         ? "DDR4 / DDR5"
         : input.platformId === "apple-silicon"
           ? "Unified LPDDR5X"
           : "GDDR6",
+    supportedOs:
+      input.platformId === "apple-silicon"
+        ? ["macos"]
+        : input.platformId === "workstation-cloud"
+          ? ["linux"]
+          : ["windows", "linux"],
+    vendorStack:
+      input.platformId === "apple-silicon"
+        ? "metal"
+        : input.platformId === "standard-pc"
+          ? "cpu"
+          : "cuda",
     bandwidthGBpsMin: null,
     bandwidthGBpsMax: null,
     peakBandwidthGBps: null,
@@ -1773,15 +1796,23 @@ export function evaluateHardwareCompatibility(
     preset.supportsMultiGpu && input.gpuCount && input.gpuCount > 1
       ? input.gpuCount
       : 1;
+  const resolvedBwBounds = resolvePresetBandwidthBounds(
+    preset,
+    input.installedMemoryGiB
+  );
+  const bwMinBase = resolvedBwBounds?.[0] ?? preset.bandwidthGBpsMin;
+  const bwMaxBase = resolvedBwBounds?.[1] ?? preset.bandwidthGBpsMax;
   const effectiveBandwidthGBps =
-    preset.peakBandwidthGBps !== null
-      ? Math.round(preset.peakBandwidthGBps * (gpuCount > 1 ? gpuCount * 0.85 : 1))
-      : null;
+    bwMaxBase !== null
+      ? Math.round(bwMaxBase * (gpuCount > 1 ? gpuCount * 0.85 : 1))
+      : preset.peakBandwidthGBps !== null
+        ? Math.round(preset.peakBandwidthGBps * (gpuCount > 1 ? gpuCount * 0.85 : 1))
+        : null;
   const effectiveBandwidthRangeGBps: readonly [number, number] | null =
-    preset.bandwidthGBpsMin !== null && preset.bandwidthGBpsMax !== null
+    bwMinBase !== null && bwMaxBase !== null
       ? [
-        Math.round(preset.bandwidthGBpsMin * (gpuCount > 1 ? gpuCount * 0.85 : 1)),
-        Math.round(preset.bandwidthGBpsMax * (gpuCount > 1 ? gpuCount * 0.85 : 1)),
+        Math.round(bwMinBase * (gpuCount > 1 ? gpuCount * 0.85 : 1)),
+        Math.round(bwMaxBase * (gpuCount > 1 ? gpuCount * 0.85 : 1)),
       ]
       : null;
 
@@ -2242,6 +2273,12 @@ export function evaluateHardwareCompatibility(
         isCpuOnly: deviceClass === "cpu_only" || deviceClass === "mobile_arm",
         contextTokens,
         activeParameterBillions: activeParamBillions,
+        cpuArchitecture:
+          deviceClass === "mobile_arm"
+            ? "mobile"
+            : preset.architecture === "cpu-arm64"
+              ? "cpu-arm64"
+              : "cpu-x86_64",
       })
       : null;
 
@@ -2455,13 +2492,13 @@ export function evaluateHardwareCompatibility(
   if (
     workloadFamily === "llm" &&
     canRunInference &&
-    preset.bandwidthGBpsMin !== null &&
-    preset.bandwidthGBpsMax !== null &&
+    bwMinBase !== null &&
+    bwMaxBase !== null &&
     weightBytes > 0
   ) {
     const range = calculateDecodeSpeedRange({
-      bandwidthGBpsMin: preset.bandwidthGBpsMin,
-      bandwidthGBpsMax: preset.bandwidthGBpsMax,
+      bandwidthGBpsMin: bwMinBase,
+      bandwidthGBpsMax: bwMaxBase,
       efficiencyFactorRange: preset.efficiencyFactorRange,
       memoryType: preset.memoryType,
       isGenericBandwidthRange: preset.isGenericBandwidthRange,
@@ -2612,6 +2649,14 @@ export function evaluateHardwareCompatibility(
     memoryBudgetSource: budget.source,
     memoryBudgetNote: budget.note,
     headroomBytes: budget.budgetBytes - totalInferenceBytes,
+    headroomAssessment: classifyCanonicalHeadroom(
+      bytesToGiB(Math.max(0, budget.budgetBytes - totalInferenceBytes), 2),
+      deviceClass === "mobile_arm"
+        ? "mobile"
+        : budget.reserveMode === "headless" && input.platformId === "workstation-cloud"
+          ? "private_cloud"
+          : "desktop"
+    ),
     memory: {
       checkpointStorageBytes,
       checkpointStorageBasis,

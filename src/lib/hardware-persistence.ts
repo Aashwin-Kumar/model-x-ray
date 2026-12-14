@@ -445,7 +445,15 @@ export function buildHardwareInputFromAdvisor(
           ? "cloud-colab-t4-15"
           : vram <= 24
             ? "cloud-l4-24"
-            : "cloud-l40s-48";
+            : vram <= 48
+              ? "cloud-l40s-48"
+              : vram <= 80
+                ? "cloud-h100-80"
+                : vram <= 96
+                  ? "cloud-rtx-pro-6000-96"
+                  : vram <= 141
+                    ? "cloud-h200-141"
+                    : "cloud-b200-192";
       return {
         platformId: "workstation-cloud",
         devicePresetId: presetId,
@@ -453,19 +461,29 @@ export function buildHardwareInputFromAdvisor(
         backend: isLlmTask ? (vram <= 16 ? "llama.cpp" : "vllm") : undefined,
         contextTokens: 4096,
         reserveMode: "headless",
+        osFamily: "linux",
       };
     }
     case "mobile-edge": {
       const isIos = ctx.mobileOs === "ios";
       const safeRam = Math.min(64, Math.max(4, Math.round(ctx.ramGb)));
+      const presetId = isIos
+        ? safeRam >= 12
+          ? "ios-ipad-pro"
+          : "ios-iphone-pro"
+        : safeRam >= 24
+          ? "android-ultra-tablet"
+          : safeRam >= 12
+            ? "android-flagship"
+            : "android-midrange";
       return {
         platformId: isIos ? "apple-silicon" : "standard-pc",
-        devicePresetId: isIos ? "apple-iphone-pro" : "android-mobile",
+        devicePresetId: presetId,
         installedMemoryGiB: safeRam,
         backend: isLlmTask ? "llama.cpp" : undefined,
         contextTokens: 4096,
         reserveMode: "desktop",
-        osFamily: ctx.mobileOs,
+        osFamily: isIos ? "ios" : "android",
       };
     }
   }

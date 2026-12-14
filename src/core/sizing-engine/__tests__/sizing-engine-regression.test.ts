@@ -1,13 +1,22 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   bucketTensorsByStructure,
+  calculateCpuPrefillWarning,
   calculateDispatchedKvAndState,
+  classifyCanonicalHeadroom,
+  evaluateBackendsForOsAndPreset,
+  evaluateHardwareCapabilityGate,
   extractLayerArchitectureDispatch,
   fetchSafetensorsHeaderDetailed,
+  findCanonicalDevicePreset,
+  getCanonicalPresetsForOs,
+  getKvBytesPerElement,
+  getMemoryInputLabels,
   mapWithBoundedConcurrency,
   parseGgufHeaderBuffer,
   parseSafetensorsHeaderJson,
   parseSafetensorsHeaderLength,
+  resolvePresetBandwidthBounds,
   BYTES_PER_MIB,
   bytesToGiB,
   bytesToMiB,
@@ -211,7 +220,8 @@ describe("Mandatory Ground-Truth Regression Suite (core/sizing-engine)", () => {
     expect(kv128k.recurrentStateBytes).toBe(kv4k.recurrentStateBytes);
 
     // Must be reported as a separate Recurrent state line item in CompatibilityReport
-    const report = evaluateHardwareCompatibility(verified, "llm", {
+    // On vLLM, prefix caching doubles hybrid DeltaNet recurrent state; on llama.cpp it stays 1x (~50 MiB).
+    const reportVllm = evaluateHardwareCompatibility(verified, "llm", {
       platformId: "gaming-gpu",
       devicePresetId: "gpu-rtx-4090-24",
       installedMemoryGiB: 24,
@@ -219,10 +229,19 @@ describe("Mandatory Ground-Truth Regression Suite (core/sizing-engine)", () => {
       variantId: "official-primary",
       contextTokens: 131_072,
     });
-    expect(report.memory.kvCacheBytes).toBe(4096 * BYTES_PER_MIB);
-    expect(report.memory.recurrentStateBytes).toBe(kv128k.recurrentStateBytes);
+    const reportLlama = evaluateHardwareCompatibility(verified, "llm", {
+      platformId: "gaming-gpu",
+      devicePresetId: "gpu-rtx-4090-24",
+      installedMemoryGiB: 24,
+      backend: "llama.cpp",
+      variantId: "theoretical-q4",
+      contextTokens: 131_072,
+    });
+    expect(reportVllm.memory.kvCacheBytes).toBe(4096 * BYTES_PER_MIB);
+    expect(reportVllm.memory.recurrentStateBytes).toBe(kv128k.recurrentStateBytes * 2);
+    expect(reportLlama.memory.recurrentStateBytes).toBe(kv128k.recurrentStateBytes);
     expect(
-      report.memory.items.some((item) => /recurrent state/i.test(item.label))
+      reportVllm.memory.items.some((item) => /recurrent state/i.test(item.label))
     ).toBe(true);
   });
 
@@ -728,7 +747,7 @@ describe("Mandatory Ground-Truth Regression Suite (core/sizing-engine)", () => {
     expect(extractContextWindow(vlmLangCfg)?.tokens).toBe(262_144);
   });
 
-  it("Gap Audit 2: HTTP 302 LFS/Xet redirects preserve Range headers, strip cross-origin Auth, and multi-shard concurrency stays bounded", async () => {
+  it("Gap Audit 2: Single-shot 128 KiB safetensors fetch preserves Range across HTTP 302 LFS/Xet redirects, strips cross-origin Auth, and bounds 36-shard concurrency", async () => {
     const headerJson = JSON.stringify({
       "model.layers.0.weight": {
         dtype: "BF16",
@@ -737,8 +756,13 @@ describe("Mandatory Ground-Truth Regression Suite (core/sizing-engine)", () => {
       },
     });
     const headerBytes = new TextEncoder().encode(headerJson);
-    const prefix = new Uint8Array(8);
-    new DataView(prefix.buffer).setBigUint64(0, BigInt(headerBytes.byteLength), true);
+    const singleShotBuf = new Uint8Array(8 + headerBytes.byteLength);
+    new DataView(singleShotBuf.buffer).setBigUint64(
+      0,
+      BigInt(headerBytes.byteLength),
+      true
+    );
+    singleShotBuf.set(headerBytes, 8);
 
     const seenRequests: Array<{ url: string; range: string | null; auth: string | null }> = [];
     const mockFetch: typeof fetch = vi.fn(async (input, init) => {
@@ -759,10 +783,7 @@ describe("Mandatory Ground-Truth Regression Suite (core/sizing-engine)", () => {
         });
       }
 
-      if (headers.Range === "bytes=0-7") {
-        return new Response(prefix, { status: 206 });
-      }
-      return new Response(headerBytes, { status: 206 });
+      return new Response(singleShotBuf, { status: 206 });
     });
 
     const parsed = await fetchSafetensorsHeaderDetailed(
@@ -778,15 +799,13 @@ describe("Mandatory Ground-Truth Regression Suite (core/sizing-engine)", () => {
     if (parsed.ok) {
       expect(parsed.header.totalTensorBytes).toBe(512);
     }
-    // Verify Range preserved on Xet redirect AND Authorization stripped on cross-origin hop!
+    // Single-shot 128 KiB Range request: only 1 Xet request needed when N <= 131064, Range preserved & Auth stripped!
     const xetCalls = seenRequests.filter((r) =>
       r.url.startsWith("https://cas-bridge.xethub.hf.co/")
     );
-    expect(xetCalls.length).toBe(2);
-    expect(xetCalls[0]?.range).toBe("bytes=0-7");
+    expect(xetCalls.length).toBe(1);
+    expect(xetCalls[0]?.range).toBe("bytes=0-131071");
     expect(xetCalls[0]?.auth).toBeNull();
-    expect(xetCalls[1]?.range).toBe(`bytes=8-${7 + headerBytes.byteLength}`);
-    expect(xetCalls[1]?.auth).toBeNull();
 
     // Verify 36-shard bounded concurrency never exceeds limit of 6
     let active = 0;
@@ -933,5 +952,276 @@ describe("Mandatory Ground-Truth Regression Suite (core/sizing-engine)", () => {
     expect(mobile12.bandwidthGBpsMax).toBeGreaterThan(mobile12.bandwidthGBpsMin);
     expect(mobile12.usableGb).toBeLessThan(12);
     expect(mobile12.usableGb + mobile12.reserveGb).toBeCloseTo(12, 1);
+  });
+
+  it("Hardware Spec & Cascade 1: Android & iOS return ONLY mobile Unified RAM presets, use 'Device Unified Memory (GiB)', auto-select llama.cpp, and reject transformers & vllm", () => {
+    for (const mobileOs of ["android", "ios"] as const) {
+      const presets = getCanonicalPresetsForOs(mobileOs);
+      expect(presets.length).toBeGreaterThanOrEqual(2);
+      for (const p of presets) {
+        expect(p.supportedOs).toEqual([mobileOs]);
+        expect(p.memoryKindCode).toBe("unified");
+        expect(getMemoryInputLabels(p.memoryKindCode).installedLabel).toBe(
+          "Device Unified Memory (GiB)"
+        );
+        const backendEval = evaluateBackendsForOsAndPreset(mobileOs, p, [
+          "llama.cpp",
+          "transformers",
+          "vllm",
+        ]);
+        expect(backendEval.recommendedDefault).toBe("llama.cpp");
+        expect(backendEval.enabledBackends).toContain("llama.cpp");
+        expect(backendEval.enabledBackends).not.toContain("transformers");
+        expect(backendEval.enabledBackends).not.toContain("vllm");
+        const tfOpt = backendEval.options.find((o) => o.backend === "transformers");
+        const vllmOpt = backendEval.options.find((o) => o.backend === "vllm");
+        expect(tfOpt?.enabled).toBe(false);
+        expect(vllmOpt?.enabled).toBe(false);
+        expect(tfOpt?.tooltip).toMatch(/not supported natively on mobile OS/i);
+      }
+    }
+
+    // Windows excludes DGX Spark, Colab Free, H200, B200, and MI300X; labels vllm as WSL2/Docker only
+    const winWorkstation = getCanonicalPresetsForOs("windows", "workstation-cloud");
+    const winIds = new Set(winWorkstation.map((p) => p.id));
+    expect(winIds.has("cloud-dgx-spark-128")).toBe(false);
+    expect(winIds.has("cloud-colab-t4-15")).toBe(false);
+    expect(winIds.has("cloud-h200-141")).toBe(false);
+    expect(winIds.has("cloud-b200-192")).toBe(false);
+    expect(winIds.has("cloud-mi300x-192")).toBe(false);
+    const l40s = findCanonicalDevicePreset("cloud-l40s-48")!;
+    const winBackends = evaluateBackendsForOsAndPreset("windows", l40s);
+    const winVllm = winBackends.options.find((o) => o.backend === "vllm");
+    expect(winVllm?.enabled).toBe(false);
+    expect(winVllm?.displayLabel).toBe("vllm (WSL2 / Docker Only)");
+
+    // macOS labels vllm as vllm (vllm-metal · macOS 15+)
+    const mPro = findCanonicalDevicePreset("apple-m-pro")!;
+    const macBackends = evaluateBackendsForOsAndPreset("macos", mPro);
+    const macVllm = macBackends.options.find((o) => o.backend === "vllm");
+    expect(macVllm?.enabled).toBe(true);
+    expect(macVllm?.displayLabel).toBe("vllm (vllm-metal · macOS 15+)");
+  });
+
+  it("Hardware Spec & Cascade 2: NVIDIA DGX Spark locks OS to Linux and uses Unified Memory (NOT VRAM)", () => {
+    const spark = findCanonicalDevicePreset("cloud-dgx-spark-128")!;
+    expect(spark).toBeDefined();
+    expect(spark.supportedOs).toEqual(["linux"]);
+    expect(spark.memoryKindCode).toBe("unified");
+    expect(spark.memoryKind).toBe("Unified Memory");
+    expect(spark.bandwidthGBpsMax).toBe(273);
+    expect(getMemoryInputLabels(spark.memoryKindCode).installedLabel).toBe(
+      "Device Unified Memory (GiB)"
+    );
+  });
+
+  it("Hardware Spec & Cascade 3: Split GPU cards (L4 vs A10G, RTX PRO 6000 Blackwell, MI300X vs B200, A100 40G vs 80G) produce distinct speeds & capability gates", () => {
+    const l4 = findCanonicalDevicePreset("cloud-l4-24")!;
+    const a10g = findCanonicalDevicePreset("cloud-a10g-24")!;
+    const rtxPro6000 = findCanonicalDevicePreset("cloud-rtx-pro-6000-96")!;
+    const mi300x = findCanonicalDevicePreset("cloud-mi300x-192")!;
+    const b200 = findCanonicalDevicePreset("cloud-b200-192")!;
+    const a100 = findCanonicalDevicePreset("cloud-a100-80")!;
+
+    // L4 (300 GB/s, fp8: true) vs A10G (600 GB/s, fp8: false)
+    expect(l4.bandwidthGBpsMax).toBe(300);
+    expect(l4.capabilities.fp8).toBe(true);
+    expect(a10g.bandwidthGBpsMax).toBe(600);
+    expect(a10g.capabilities.fp8).toBe(false);
+
+    // FP8 gate triggers on A10G but NOT on L4
+    const l4Fp8Gate = evaluateHardwareCapabilityGate({
+      preset: l4,
+      precisionFormat: "FP8",
+      nativeWeightFormat: "FP8",
+      isOfficialCheckpoint: true,
+      requiresNvfp4OrDequant: false,
+      backend: "vllm",
+    });
+    const a10gFp8Gate = evaluateHardwareCapabilityGate({
+      preset: a10g,
+      precisionFormat: "FP8",
+      nativeWeightFormat: "FP8",
+      isOfficialCheckpoint: true,
+      requiresNvfp4OrDequant: false,
+      backend: "vllm",
+    });
+    expect(l4Fp8Gate.some((w) => w.code === "FP8_UNSUPPORTED")).toBe(false);
+    expect(a10gFp8Gate.some((w) => w.code === "FP8_UNSUPPORTED")).toBe(true);
+
+    // RTX PRO 6000 Blackwell (1,597–1,792 GB/s, nvfp4: true)
+    expect(rtxPro6000.bandwidthGBpsMax).toBe(1792);
+    expect(rtxPro6000.capabilities.nvfp4).toBe(true);
+
+    // MI300X (5,300 GB/s, ROCm, nvfp4: false) vs B200 (8,000 GB/s, CUDA, nvfp4: true)
+    expect(mi300x.bandwidthGBpsMax).toBe(5300);
+    expect(mi300x.vendorStack).toBe("rocm");
+    expect(mi300x.capabilities.nvfp4).toBe(false);
+    expect(b200.bandwidthGBpsMax).toBe(8000);
+    expect(b200.vendorStack).toBe("cuda");
+    expect(b200.capabilities.nvfp4).toBe(true);
+
+    const mi300xNvfp4Gate = evaluateHardwareCapabilityGate({
+      preset: mi300x,
+      precisionFormat: "NVFP4",
+      nativeWeightFormat: "NVFP4",
+      isOfficialCheckpoint: true,
+      requiresNvfp4OrDequant: true,
+      backend: "vllm",
+    });
+    const b200Nvfp4Gate = evaluateHardwareCapabilityGate({
+      preset: b200,
+      precisionFormat: "NVFP4",
+      nativeWeightFormat: "NVFP4",
+      isOfficialCheckpoint: true,
+      requiresNvfp4OrDequant: true,
+      backend: "vllm",
+    });
+    expect(mi300xNvfp4Gate.some((w) => w.code === "NVFP4_UNSUPPORTED")).toBe(true);
+    expect(b200Nvfp4Gate.some((w) => w.code === "NVFP4_UNSUPPORTED")).toBe(false);
+
+    // A100 per-VRAM bandwidth resolution: 40 GiB PCIe = 1,555 GB/s vs 80 GiB SXM4 = 2,039 GB/s
+    expect(resolvePresetBandwidthBounds(a100, 40)).toEqual([1555, 1555]);
+    expect(resolvePresetBandwidthBounds(a100, 80)).toEqual([2039, 2039]);
+
+    // Compare distinct decode speeds: L4 vs A10G and MI300X vs B200
+    const meta8b = extractVerifiedModelMetadata(
+      "Qwen/Qwen3-8B",
+      {
+        id: "Qwen/Qwen3-8B",
+        pipeline_tag: "text-generation",
+        safetensors: { total: 8_190_735_360, parameters: { BF16: 8_190_735_360 } },
+        siblings: [{ rfilename: "model.safetensors", size: 16_381_470_720 }],
+      },
+      {
+        num_hidden_layers: 36,
+        hidden_size: 4096,
+        num_attention_heads: 32,
+        num_key_value_heads: 8,
+        head_dim: 128,
+        max_position_embeddings: 40_960,
+      }
+    );
+    const l4Eval = evaluateHardwareCompatibility(meta8b, "llm", {
+      platformId: "workstation-cloud",
+      devicePresetId: "cloud-l4-24",
+      installedMemoryGiB: 24,
+      backend: "vllm",
+      variantId: "official-primary",
+      contextTokens: 4096,
+    });
+    const a10gEval = evaluateHardwareCompatibility(meta8b, "llm", {
+      platformId: "workstation-cloud",
+      devicePresetId: "cloud-a10g-24",
+      installedMemoryGiB: 24,
+      backend: "vllm",
+      variantId: "official-primary",
+      contextTokens: 4096,
+    });
+    expect(a10gEval.bandwidthEstimate!.tokPerSecMax).toBeGreaterThan(
+      l4Eval.bandwidthEstimate!.tokPerSecMax
+    );
+  });
+
+  it("Hardware Spec & Cascade 4: Exact NVFP4 = 0.5625 B/elem, llama.cpp vs vllm SWA & hybrid prefix-caching state, QSA indexer KV, TTFT > 30s gate, and unified headroom policy", () => {
+    // 1. Exact NVFP4 = 9 / 16 = 0.5625 bytes/elem
+    expect(getKvBytesPerElement("nvfp4")).toBe(0.5625);
+
+    // 2. llama.cpp vs vllm SWA produce distinct memory allocations
+    const swaDispatch = extractLayerArchitectureDispatch({
+      architectures: ["MistralForCausalLM"],
+      num_hidden_layers: 32,
+      num_key_value_heads: 8,
+      head_dim: 128,
+      sliding_window: 4096,
+    });
+    const llamaSwa = calculateDispatchedKvAndState({
+      dispatch: swaDispatch,
+      workloadFamily: "llm",
+      numKeyValueHeads: 8,
+      headDim: 128,
+      hiddenSize: 4096,
+      contextTokens: 32_768,
+      kvPrecision: "fp16",
+      backend: "llama.cpp",
+    });
+    const vllmSwa = calculateDispatchedKvAndState({
+      dispatch: swaDispatch,
+      workloadFamily: "llm",
+      numKeyValueHeads: 8,
+      headDim: 128,
+      hiddenSize: 4096,
+      contextTokens: 32_768,
+      kvPrecision: "fp16",
+      backend: "vllm",
+      maxNumBatchedTokens: 2048,
+    });
+    // llama.cpp: ceil((4096 + 512) / 256) * 256 = 4608 cells; vLLM: 4096 + 2 * 2048 = 8192 cells
+    expect(llamaSwa.swaEffectiveCells).toBe(4608);
+    expect(vllmSwa.swaEffectiveCells).toBe(8192);
+    expect(vllmSwa.kvCacheBytes!).toBeGreaterThan(llamaSwa.kvCacheBytes!);
+
+    // 3. vLLM prefix caching doubles DeltaNet recurrent state vs llama.cpp + optional QSA indexer FP8 KV
+    const qsaHybridDispatch = extractLayerArchitectureDispatch({
+      architectures: ["Qwen4MoeForCausalLM"],
+      text_config: {
+        num_hidden_layers: 40,
+        hidden_size: 2048,
+        num_attention_heads: 16,
+        num_key_value_heads: 4,
+        head_dim: 256,
+        layer_types: Array.from({ length: 40 }, (_, i) =>
+          (i + 1) % 4 === 0 ? "full_attention" : "linear_attention"
+        ),
+        linear_num_key_heads: 16,
+        linear_num_value_heads: 32,
+        linear_key_head_dim: 128,
+        linear_value_head_dim: 128,
+        linear_conv_kernel_dim: 4,
+        qsa_config: { num_heads: 1, head_dim: 128 },
+      },
+    } as HfConfigJson);
+    const hybridLlama = calculateDispatchedKvAndState({
+      dispatch: qsaHybridDispatch,
+      workloadFamily: "llm",
+      numKeyValueHeads: 4,
+      headDim: 256,
+      hiddenSize: 2048,
+      contextTokens: 32_768,
+      backend: "llama.cpp",
+    });
+    const hybridVllm = calculateDispatchedKvAndState({
+      dispatch: qsaHybridDispatch,
+      workloadFamily: "llm",
+      numKeyValueHeads: 4,
+      headDim: 256,
+      hiddenSize: 2048,
+      contextTokens: 32_768,
+      backend: "vllm",
+      vllmPrefixCaching: true,
+    });
+    expect(hybridVllm.recurrentStateBytes).toBe(hybridLlama.recurrentStateBytes * 2);
+    // QSA indexer KV = 10 full_attn layers * 1 head * 128 dim * 32768 ctx * 1B FP8 = 41,943,040 bytes (40 MiB)
+    expect(hybridLlama.indexerKvBytes).toBe(10 * 1 * 128 * 32_768 * 1);
+
+    // 4. CPU Prefill warning triggers ONLY when full-prompt TTFT > 30s
+    const fastSmallPrompt = calculateCpuPrefillWarning({
+      isCpuOnly: true,
+      contextTokens: 1024,
+      activeParameterBillions: 1.5,
+    });
+    expect(fastSmallPrompt).toBeNull();
+    const slowLongPrompt = calculateCpuPrefillWarning({
+      isCpuOnly: true,
+      contextTokens: 4096,
+      activeParameterBillions: 8.0,
+    });
+    expect(slowLongPrompt).not.toBeNull();
+    expect(slowLongPrompt!.ttftSecondsMax).toBeGreaterThan(30);
+
+    // 5. Unified headroom policy table: >= 4.0 Comfortable, 2.0–4.0 Tight, < 2.0 Swap / OOM Risk
+    expect(classifyCanonicalHeadroom(4.2, "desktop").tier).toBe("comfortable");
+    expect(classifyCanonicalHeadroom(2.8, "desktop").tier).toBe("tight");
+    expect(classifyCanonicalHeadroom(1.4, "desktop").tier).toBe("oom_risk");
   });
 });

@@ -178,8 +178,8 @@ export function inferOsFromPresetId(
   explicitOs?: ClientOsFamily
 ): ClientOsFamily {
   if (explicitOs && explicitOs !== "unknown") return explicitOs;
-  if (presetId === "apple-iphone-pro") return "ios";
-  if (presetId === "android-mobile") return "android";
+  if (presetId === "apple-iphone-pro" || presetId?.startsWith("ios-")) return "ios";
+  if (presetId === "android-mobile" || presetId?.startsWith("android-")) return "android";
   if (presetId?.startsWith("apple-m-")) return "macos";
   if (presetId?.startsWith("cloud-")) return "linux";
   return "unknown";
@@ -287,11 +287,14 @@ export function checkBackendOsSupport(
         note: "Runs natively on macOS via microsoft/BitNet (bitnet.cpp) CPU lookup-table kernels (TL1 on Apple Silicon) — does not use Metal GPU offload, LM Studio, or Ollama.",
       };
     }
-    if (
-      backend === "vllm" ||
-      backend === "sglang" ||
-      backend === "tensorrt-llm"
-    ) {
+    if (backend === "vllm") {
+      return {
+        supported: true,
+        mode: "native",
+        note: "Supported on Apple Silicon macOS 15+ via vllm-metal (Metal backend).",
+      };
+    }
+    if (backend === "sglang" || backend === "tensorrt-llm") {
       return {
         supported: false,
         mode: "unsupported",

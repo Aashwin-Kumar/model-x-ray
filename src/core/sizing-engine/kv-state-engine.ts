@@ -14,7 +14,7 @@ import { BYTES_PER_MIB, formatMemoryAuto, formatMiB, gibToBytes } from "./units"
  * - FP16 / BF16: 2.0 bytes/elem
  * - Q8_0 (GGML block of 32 int8 + 2B fp16 scale = 34B / 32): 1.0625 bytes/elem (53.125% of FP16)
  * - Q4_0 (GGML block of 32 int4 + 2B fp16 scale = 18B / 32): 0.5625 bytes/elem (28.125% of FP16)
- * - NVFP4 (micro-scaled FP4 block): ~0.55 bytes/elem
+ * - NVFP4 (16 × 4-bit E2M1 + 1 × 8-bit FP8 scale = 9B / 16): 0.5625 bytes/elem
  */
 export function getKvBytesPerElement(kvMode: KvQuantizationMode): number {
   switch (kvMode) {
@@ -25,7 +25,7 @@ export function getKvBytesPerElement(kvMode: KvQuantizationMode): number {
     case "q4":
       return 18 / 32; // 0.5625
     case "nvfp4":
-      return 0.55;
+      return 9 / 16; // 0.5625 (exact NVFP4 block: 16x E2M1 + 1x FP8 scale)
   }
 }
 
@@ -173,6 +173,28 @@ export function extractLayerArchitectureDispatch(
       ? Math.max(0, loopCfg.core_end - loopCfg.core_start)
       : null;
 
+  // Optional QSA / sparse-attention Indexer head (e.g., Qwen4-35B-A3B: 1 shared head, head_dim = 128, FP8)
+  const qsaCfg = (txt.qsa_config ?? cfg.qsa_config ?? txt.indexer_config ?? cfg.indexer_config) as
+    | { num_heads?: number; n_heads?: number; head_dim?: number; indexer_head_dim?: number }
+    | undefined;
+  const qsaIndexerHeadDim = readNum(
+    qsaCfg?.head_dim,
+    qsaCfg?.indexer_head_dim,
+    txt.qsa_indexer_head_dim,
+    txt.indexer_head_dim,
+    cfg.qsa_indexer_head_dim,
+    cfg.indexer_head_dim
+  );
+  const qsaIndexerHeads =
+    readNum(
+      qsaCfg?.num_heads,
+      qsaCfg?.n_heads,
+      txt.qsa_indexer_n_heads,
+      txt.indexer_n_heads,
+      cfg.qsa_indexer_n_heads,
+      cfg.indexer_n_heads
+    ) ?? (qsaIndexerHeadDim !== null ? 1 : null);
+
   const isDeltaNetHint =
     linearNumValueHeads !== null ||
     linearKeyHeadDim !== null ||
@@ -255,6 +277,8 @@ export function extractLayerArchitectureDispatch(
       mambaStateSize,
       loopPasses,
       loopCoreLayers,
+      qsaIndexerHeads,
+      qsaIndexerHeadDim,
       rawLayerTypesSummary: parts.join(" + "),
     };
   }
@@ -347,6 +371,8 @@ export function extractLayerArchitectureDispatch(
       mambaStateSize,
       loopPasses,
       loopCoreLayers,
+      qsaIndexerHeads,
+      qsaIndexerHeadDim,
       rawLayerTypesSummary: `${attnCount} full_attention + ${linCount} ${subtype === "gated-deltanet" ? "linear_attention (Gated DeltaNet)" : "linear_recurrent"}`,
     };
   }
@@ -459,6 +485,8 @@ export function extractLayerArchitectureDispatch(
       mambaStateSize,
       loopPasses,
       loopCoreLayers,
+      qsaIndexerHeads,
+      qsaIndexerHeadDim,
       rawLayerTypesSummary:
         fullCount > 0
           ? `${fullCount} full_attention + ${swaCount} sliding_window (${slidingWindowSize})`
@@ -486,6 +514,8 @@ export function extractLayerArchitectureDispatch(
     mambaStateSize,
     loopPasses,
     loopCoreLayers,
+    qsaIndexerHeads,
+    qsaIndexerHeadDim,
     rawLayerTypesSummary:
       totalLayers > 0 ? `${totalLayers} full_attention` : null,
   };
@@ -503,6 +533,10 @@ export interface KvCalculationParams {
   readonly backend?: InferenceBackendId;
   /** When true on llama.cpp, disables SWA cell capping (`--swa-full`). */
   readonly swaFull?: boolean;
+  /** vLLM `max_num_batched_tokens` for SWA ring sizing (default 2048). */
+  readonly maxNumBatchedTokens?: number;
+  /** vLLM prefix caching enabled (adds ~2x hybrid recurrent state reserve on DeltaNet/Mamba). */
+  readonly vllmPrefixCaching?: boolean;
 }
 
 /**
@@ -523,10 +557,13 @@ export function calculateDispatchedKvAndState(
     kvPrecision = "fp16",
     backend,
     swaFull = false,
+    maxNumBatchedTokens = 2048,
+    vllmPrefixCaching = true,
   } = params;
 
   const kvBytesPerElement = getKvBytesPerElement(kvPrecision);
   const kvPrecisionLabel = getKvPrecisionLabel(kvPrecision);
+  const isVllmRuntime = backend === "vllm" || backend === "sglang";
 
   if (workloadFamily !== "llm") {
     return {
@@ -536,6 +573,7 @@ export function calculateDispatchedKvAndState(
       fullAttentionKvBytes: 0,
       swaKvBytes: 0,
       mlaKvBytes: 0,
+      indexerKvBytes: 0,
       swaEffectiveCells: null,
       kvBytesPerElement,
       kvPrecisionLabel,
@@ -550,6 +588,12 @@ export function calculateDispatchedKvAndState(
   const safeBatch = Math.max(1, Math.round(batchSize));
 
   // 1. Fixed O(1) recurrent state for Linear / Hybrid layers (DeltaNet / Mamba / RWKV)
+  // On vLLM with prefix caching enabled, hybrid DeltaNet/Mamba allocates ~2x recurrent state slots.
+  const hybridStateMultiplier =
+    isVllmRuntime && vllmPrefixCaching ? 2 : 1;
+  const hybridPrefixNote =
+    hybridStateMultiplier > 1 ? " × 2 (vLLM prefix-caching state reserve)" : "";
+
   let recurrentStateBytes = 0;
   let recurrentStateFormula: string | null = null;
 
@@ -570,17 +614,19 @@ export function calculateDispatchedKvAndState(
       const convChannels = 2 * kHeads * kDim + vHeads * vDim;
       const convStateBytes =
         Llin * safeBatch * convChannels * Math.max(1, convKernel - 1) * 4;
-      recurrentStateBytes = Math.round(stateMatrixBytes + convStateBytes);
+      recurrentStateBytes = Math.round(
+        (stateMatrixBytes + convStateBytes) * hybridStateMultiplier
+      );
       recurrentStateFormula =
-        `${Llin} DeltaNet layers × batch ${safeBatch} × [(${vHeads} v_heads × ${kDim}×${vDim} × 4B FP32 state) + (${convChannels} conv_ch × ${Math.max(1, convKernel - 1)} × 4B conv1d)] = ${formatMiB(recurrentStateBytes, 1)}`;
+        `${Llin} DeltaNet layers × batch ${safeBatch} × [(${vHeads} v_heads × ${kDim}×${vDim} × 4B FP32 state) + (${convChannels} conv_ch × ${Math.max(1, convKernel - 1)} × 4B conv1d)]${hybridPrefixNote} = ${formatMiB(recurrentStateBytes, 1)}`;
     } else if (dispatch.linearSubtype === "rwkv") {
       if (hiddenSize !== null) {
         const dHead = headDim ?? 64;
         recurrentStateBytes = Math.round(
-          Llin * safeBatch * hiddenSize * (dHead + 2) * 2
+          Llin * safeBatch * hiddenSize * (dHead + 2) * 2 * hybridStateMultiplier
         );
         recurrentStateFormula =
-          `${Llin} RWKV layers × batch ${safeBatch} × ${hiddenSize} hidden × (${dHead} + 2) × 2B = ${formatMiB(recurrentStateBytes, 1)}`;
+          `${Llin} RWKV layers × batch ${safeBatch} × ${hiddenSize} hidden × (${dHead} + 2) × 2B${hybridPrefixNote} = ${formatMiB(recurrentStateBytes, 1)}`;
       }
     } else {
       // Mamba / SSM exact per-request state: L * B * (D * expand) * (d_conv + d_state) * 2
@@ -590,10 +636,10 @@ export function calculateDispatchedKvAndState(
         const dConv = dispatch.linearConvKernel ?? 4;
         const dInner = hiddenSize * expand;
         recurrentStateBytes = Math.round(
-          Llin * safeBatch * dInner * (dConv + dState) * 2
+          Llin * safeBatch * dInner * (dConv + dState) * 2 * hybridStateMultiplier
         );
         recurrentStateFormula =
-          `${Llin} Mamba layers × batch ${safeBatch} × (${hiddenSize}×${expand}) × (${dConv} conv + ${dState} state) × 2B = ${formatMiB(recurrentStateBytes, 1)}`;
+          `${Llin} Mamba layers × batch ${safeBatch} × (${hiddenSize}×${expand}) × (${dConv} conv + ${dState} state) × 2B${hybridPrefixNote} = ${formatMiB(recurrentStateBytes, 1)}`;
       }
     }
   }
@@ -613,6 +659,7 @@ export function calculateDispatchedKvAndState(
         fullAttentionKvBytes: 0,
         swaKvBytes: 0,
         mlaKvBytes: 0,
+        indexerKvBytes: 0,
         swaEffectiveCells: null,
         kvBytesPerElement,
         kvPrecisionLabel,
@@ -630,6 +677,7 @@ export function calculateDispatchedKvAndState(
       fullAttentionKvBytes: 0,
       swaKvBytes: 0,
       mlaKvBytes: 0,
+      indexerKvBytes: 0,
       swaEffectiveCells: null,
       kvBytesPerElement,
       kvPrecisionLabel,
@@ -655,9 +703,10 @@ export function calculateDispatchedKvAndState(
     );
   }
 
-  // 3. Full Attention + Sliding Window Attention
+  // 3. Full Attention + Sliding Window Attention (Runtime-Branched)
   let fullAttentionKvBytes = 0;
   let swaKvBytes = 0;
+  let indexerKvBytes = 0;
   let swaEffectiveCells: number | null = null;
 
   if (dispatch.fullAttentionLayers > 0 || dispatch.slidingWindowLayers > 0) {
@@ -669,6 +718,7 @@ export function calculateDispatchedKvAndState(
         fullAttentionKvBytes: 0,
         swaKvBytes: 0,
         mlaKvBytes,
+        indexerKvBytes: 0,
         swaEffectiveCells: null,
         kvBytesPerElement,
         kvPrecisionLabel,
@@ -692,15 +742,39 @@ export function calculateDispatchedKvAndState(
       formulaParts.push(
         `Full Attn: 2 × ${dispatch.fullAttentionLayers}L × ${numKeyValueHeads} kv_heads × ${headDim} head_dim × ${effectiveCtx.toLocaleString("en-US")} ctx × ${safeBatch} batch × ${kvBytesPerElement}B (${kvPrecisionLabel}) = ${formatMemoryAuto(fullAttentionKvBytes)}`
       );
+
+      // Optional QSA Sparse-Attention Indexer KV cache (1 shared head, head_dim = 128, FP8 = 1B/elem)
+      if (
+        dispatch.qsaIndexerHeads &&
+        dispatch.qsaIndexerHeadDim &&
+        dispatch.qsaIndexerHeads > 0 &&
+        dispatch.qsaIndexerHeadDim > 0
+      ) {
+        indexerKvBytes = Math.round(
+          dispatch.fullAttentionLayers *
+            dispatch.qsaIndexerHeads *
+            dispatch.qsaIndexerHeadDim *
+            effectiveCtx *
+            safeBatch *
+            1.0
+        );
+        formulaParts.push(
+          `QSA Indexer (FP8): ${dispatch.fullAttentionLayers}L × ${dispatch.qsaIndexerHeads} head × ${dispatch.qsaIndexerHeadDim} dim × ${effectiveCtx.toLocaleString("en-US")} ctx × ${safeBatch} batch × 1B = ${formatMemoryAuto(indexerKvBytes)}`
+        );
+      }
     }
 
     if (dispatch.slidingWindowLayers > 0) {
       const sw = dispatch.slidingWindowSize ?? effectiveCtx;
       const isLlamaCpp = backend === "llama.cpp" || backend === "ollama";
       if (!swaFull) {
-        swaEffectiveCells = isLlamaCpp
-          ? Math.ceil((sw + 512) / 256) * 256
-          : sw;
+        if (isLlamaCpp) {
+          swaEffectiveCells = Math.ceil((sw + 512) / 256) * 256;
+        } else if (isVllmRuntime) {
+          swaEffectiveCells = sw + 2 * Math.max(256, maxNumBatchedTokens);
+        } else {
+          swaEffectiveCells = sw;
+        }
       } else {
         swaEffectiveCells = effectiveCtx;
       }
@@ -714,13 +788,19 @@ export function calculateDispatchedKvAndState(
           safeBatch *
           kvBytesPerElement
       );
+      const swaRuntimeTag = isLlamaCpp
+        ? "llama.cpp SWA"
+        : isVllmRuntime
+          ? "vLLM SWA"
+          : "SWA";
       formulaParts.push(
-        `SWA: 2 × ${dispatch.slidingWindowLayers}L × ${numKeyValueHeads} kv_heads × ${headDim} head_dim × min(${effectiveCtx.toLocaleString("en-US")}, ${swaEffectiveCells.toLocaleString("en-US")}) × ${safeBatch} batch × ${kvBytesPerElement}B (${kvPrecisionLabel}) = ${formatMemoryAuto(swaKvBytes)}`
+        `${swaRuntimeTag}: 2 × ${dispatch.slidingWindowLayers}L × ${numKeyValueHeads} kv_heads × ${headDim} head_dim × min(${effectiveCtx.toLocaleString("en-US")}, ${swaEffectiveCells.toLocaleString("en-US")}) × ${safeBatch} batch × ${kvBytesPerElement}B (${kvPrecisionLabel}) = ${formatMemoryAuto(swaKvBytes)}`
       );
     }
   }
 
-  let kvCacheBytes = fullAttentionKvBytes + swaKvBytes + mlaKvBytes;
+  let kvCacheBytes =
+    fullAttentionKvBytes + swaKvBytes + mlaKvBytes + indexerKvBytes;
 
   // Looped transformer core pass multiplier (e.g., Inkling-2-Mini)
   if (
@@ -746,6 +826,7 @@ export function calculateDispatchedKvAndState(
       fullAttentionKvBytes: 0,
       swaKvBytes: 0,
       mlaKvBytes: 0,
+      indexerKvBytes: 0,
       swaEffectiveCells: null,
       kvBytesPerElement,
       kvPrecisionLabel,
@@ -776,7 +857,7 @@ export function calculateDispatchedKvAndState(
       totalHybrid > 0
         ? Math.round((dispatch.linearRecurrentLayers / totalHybrid) * 100)
         : 0;
-    note = `Hybrid architecture: ${dispatch.fullAttentionLayers + dispatch.slidingWindowLayers} Attention layers (${formatMemoryAuto(kvCacheBytes)} ${kvPrecisionLabel} KV at ${effectiveCtx.toLocaleString("en-US")} ctx) + ${dispatch.linearRecurrentLayers} ${linearLabel} layers (${formatMemoryAuto(recurrentStateBytes)} O(1) recurrent state, ~${reductionPct}% KV reduction vs. dense Transformer; batch ${safeBatch}).`;
+    note = `Hybrid architecture: ${dispatch.fullAttentionLayers + dispatch.slidingWindowLayers} Attention layers (${formatMemoryAuto(kvCacheBytes)} ${kvPrecisionLabel} KV at ${effectiveCtx.toLocaleString("en-US")} ctx) + ${dispatch.linearRecurrentLayers} ${linearLabel} layers (${formatMemoryAuto(recurrentStateBytes)} O(1) recurrent state${hybridPrefixNote}, ~${reductionPct}% KV reduction vs. dense Transformer; batch ${safeBatch}).`;
   }
 
   return {
@@ -786,6 +867,7 @@ export function calculateDispatchedKvAndState(
     fullAttentionKvBytes,
     swaKvBytes,
     mlaKvBytes,
+    indexerKvBytes,
     swaEffectiveCells,
     kvBytesPerElement,
     kvPrecisionLabel,

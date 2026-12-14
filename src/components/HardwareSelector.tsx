@@ -43,7 +43,10 @@ import {
   type ClientOsFamily,
 } from "@/lib/analyzer/platform-detection";
 import {
+  evaluateBackendsForOsAndPreset,
   findDevicePreset,
+  getCanonicalPresetsForOs,
+  getMemoryInputLabels,
   getPresetsForPlatform,
   type InferenceBackendId,
   type RealDevicePreset,
@@ -453,14 +456,29 @@ export function HardwareSelector({
   const [pickedPlatform, setPickedPlatform] = useState<HardwareTierId | null>(
     checkInput?.platformId ?? null
   );
-
-  const platformPresets = pickedPlatform
-    ? getPresetsForPlatform(pickedPlatform)
-    : [];
-
+  const [osFamily, setOsFamily] = useState<ClientOsFamily>(
+    checkInput?.osFamily ??
+      inferOsFromPresetId(checkInput?.devicePresetId)
+  );
   const [presetId, setPresetId] = useState<string>(
     checkInput?.devicePresetId ?? ""
   );
+
+  // Cascading OS -> Hardware filter so impossible combos (e.g. Android + NVIDIA T4) cannot appear
+  const platformPresets = useMemo(() => {
+    if (!pickedPlatform) return [];
+    const effectiveFilterOs: ClientOsFamily =
+      osFamily !== "unknown" ? osFamily : "unknown";
+    if (
+      effectiveFilterOs === "android" ||
+      effectiveFilterOs === "ios" ||
+      effectiveFilterOs === "macos"
+    ) {
+      return getCanonicalPresetsForOs(effectiveFilterOs);
+    }
+    return getCanonicalPresetsForOs(effectiveFilterOs, pickedPlatform);
+  }, [pickedPlatform, osFamily]);
+
   const activePreset =
     platformPresets.find((p) => p.id === presetId) ?? platformPresets[0] ?? null;
 
@@ -500,10 +518,6 @@ export function HardwareSelector({
     Boolean(checkInput?.offloadLookupTables)
   );
   const [copiedVerifyCmd, setCopiedVerifyCmd] = useState<boolean>(false);
-  const [osFamily, setOsFamily] = useState<ClientOsFamily>(
-    checkInput?.osFamily ??
-      inferOsFromPresetId(checkInput?.devicePresetId)
-  );
   const [batchSize, setBatchSize] = useState<number>(
     checkInput?.batchSize ?? 1
   );
@@ -546,14 +560,34 @@ export function HardwareSelector({
     [meta, workloadFamily, activePreset]
   );
 
-  // Keep selected backend strictly within the model × device compatible set
+  const effectiveOsForValidation: ClientOsFamily = activePreset?.isCloud
+    ? "linux"
+    : activePreset && activePreset.supportedOs.length === 1
+      ? activePreset.supportedOs[0]!
+      : inferOsFromPresetId(activePreset?.id, osFamily);
+
+  const osBackendEvaluation = useMemo(
+    () =>
+      activePreset
+        ? evaluateBackendsForOsAndPreset(
+            effectiveOsForValidation,
+            activePreset,
+            resolvedBackends?.compatible ?? activePreset.supportedBackends
+          )
+        : null,
+    [activePreset, effectiveOsForValidation, resolvedBackends]
+  );
+
+  // Keep selected backend strictly within the cascading OS × device × model compatible set
   useEffect(() => {
-    if (!resolvedBackends || resolvedBackends.compatible.length === 0) return;
-    if (!resolvedBackends.compatible.includes(backend)) {
-      setBackend(resolvedBackends.defaultBackend);
+    if (!osBackendEvaluation || osBackendEvaluation.enabledBackends.length === 0) {
+      return;
+    }
+    if (!osBackendEvaluation.enabledBackends.includes(backend)) {
+      setBackend(osBackendEvaluation.recommendedDefault);
       setSelectedVariantId("");
     }
-  }, [resolvedBackends, backend]);
+  }, [osBackendEvaluation, backend]);
 
   const scrollToSectionTop = () => {
     if (typeof window === "undefined") return;
@@ -670,15 +704,35 @@ export function HardwareSelector({
     setDetectedRendererBanner(null);
     setDetectedIsMobile(false);
     setHighlightMemoryPicker(false);
-    const presets = getPresetsForPlatform(id);
-    const first = presets[0];
+
+    // Align OS cleanly when switching hardware architecture categories
+    let nextOs: ClientOsFamily = osFamily;
+    if (id === "apple-silicon") {
+      nextOs = "macos";
+    } else if (id === "workstation-cloud") {
+      nextOs = "linux";
+    } else if (
+      nextOs === "android" ||
+      nextOs === "ios" ||
+      nextOs === "macos"
+    ) {
+      nextOs = "windows";
+    }
+    setOsFamily(nextOs);
+
+    const presets = getCanonicalPresetsForOs(nextOs, id);
+    const first = presets[0] ?? getPresetsForPlatform(id)[0];
     if (first) {
       setPresetId(first.id);
       setInstalledGiB(first.defaultMemoryGiB);
       setReserveMode(first.defaultEnvironment);
-      setBackend(
-        resolveCompatibleBackends(meta, workloadFamily, first).defaultBackend
+      const modelCompat = resolveCompatibleBackends(meta, workloadFamily, first);
+      const osBackends = evaluateBackendsForOsAndPreset(
+        nextOs,
+        first,
+        modelCompat.compatible
       );
+      setBackend(osBackends.recommendedDefault);
       setUseCustomInstalled(false);
       setCustomInstalled("");
       setGpuCount(1);
@@ -688,20 +742,61 @@ export function HardwareSelector({
     navigateStage("ask-details", true);
   };
 
+  const handleSelectOs = (nextOs: ClientOsFamily) => {
+    if (activePreset?.isCloud) return; // Cloud VM locks target OS to Linux (Cloud)
+    setOsFamily(nextOs);
+    setDetectedIsMobile(nextOs === "ios" || nextOs === "android");
+    setSelectedVariantId("");
+
+    const validPresets = getCanonicalPresetsForOs(
+      nextOs,
+      nextOs === "android" || nextOs === "ios" || nextOs === "macos"
+        ? undefined
+        : pickedPlatform ?? undefined
+    );
+    const keepCurrent =
+      activePreset && validPresets.some((p) => p.id === activePreset.id);
+    const targetPreset = keepCurrent ? activePreset : validPresets[0];
+
+    if (targetPreset) {
+      setPickedPlatform(targetPreset.platformId);
+      setPresetId(targetPreset.id);
+      if (!keepCurrent) {
+        setInstalledGiB(targetPreset.defaultMemoryGiB);
+        setReserveMode(targetPreset.defaultEnvironment);
+        setUseCustomInstalled(false);
+        setCustomInstalled("");
+        if (!targetPreset.supportsMultiGpu) setGpuCount(1);
+      }
+      const modelCompat = resolveCompatibleBackends(
+        meta,
+        workloadFamily,
+        targetPreset
+      );
+      const osBackends = evaluateBackendsForOsAndPreset(
+        nextOs,
+        targetPreset,
+        modelCompat.compatible
+      );
+      setBackend(osBackends.recommendedDefault);
+    }
+  };
+
   const handleTestDetectedPhone = () => {
     const isIos = osFamily === "ios";
     const targetPlatform: HardwareTierId = isIos ? "apple-silicon" : "standard-pc";
-    const targetPresetId = isIos ? "apple-iphone-pro" : "android-mobile";
+    const targetPresetId = isIos ? "ios-iphone-pro" : "android-flagship";
     const preset = findDevicePreset(targetPresetId);
     setPickedPlatform(targetPlatform);
+    setOsFamily(isIos ? "ios" : "android");
+    setDetectedIsMobile(true);
     setSelectedVariantId("");
     setDetectedRendererBanner(null);
     if (preset) {
       setPresetId(preset.id);
       setInstalledGiB(preset.defaultMemoryGiB);
-      setBackend(
-        resolveCompatibleBackends(meta, workloadFamily, preset).defaultBackend
-      );
+      setReserveMode(preset.defaultEnvironment);
+      setBackend("llama.cpp");
       setUseCustomInstalled(false);
       setCustomInstalled("");
       setGpuCount(1);
@@ -789,20 +884,37 @@ export function HardwareSelector({
   const handleChoosePreset = (id: string) => {
     setPresetId(id);
     setSelectedVariantId("");
-    const found = platformPresets.find((p) => p.id === id);
+    const found =
+      platformPresets.find((p) => p.id === id) ?? findDevicePreset(id);
     if (found) {
+      setPickedPlatform(found.platformId);
       setInstalledGiB(found.defaultMemoryGiB);
       setReserveMode(found.defaultEnvironment);
-      setBackend(
-        resolveCompatibleBackends(meta, workloadFamily, found).defaultBackend
-      );
       setUseCustomInstalled(false);
       setCustomInstalled("");
       if (!found.supportsMultiGpu) setGpuCount(1);
-      if (found.id === "apple-iphone-pro") setOsFamily("ios");
-      else if (found.id === "android-mobile") setOsFamily("android");
-      else if (found.id.startsWith("apple-m-")) setOsFamily("macos");
-      else if (found.id.startsWith("cloud-")) setOsFamily("linux");
+
+      let nextOs: ClientOsFamily = osFamily;
+      if (found.isCloud) {
+        nextOs = "linux";
+      } else if (found.supportedOs.length === 1) {
+        nextOs = found.supportedOs[0]!;
+      } else if (
+        nextOs === "unknown" ||
+        !found.supportedOs.includes(nextOs)
+      ) {
+        nextOs = found.supportedOs[0] ?? "linux";
+      }
+      setOsFamily(nextOs);
+      setDetectedIsMobile(nextOs === "ios" || nextOs === "android");
+
+      const modelCompat = resolveCompatibleBackends(meta, workloadFamily, found);
+      const osBackends = evaluateBackendsForOsAndPreset(
+        nextOs,
+        found,
+        modelCompat.compatible
+      );
+      setBackend(osBackends.recommendedDefault);
     }
   };
 
@@ -1107,9 +1219,9 @@ export function HardwareSelector({
             <button
               type="button"
               onClick={() => navigateStage("pick-system", true)}
-              className="font-tech w-fit rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-hover)] hover:text-[var(--text-primary)]"
+              className="font-tech w-fit shrink-0 whitespace-nowrap rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-hover)] hover:text-[var(--text-primary)]"
             >
-              ← Change architecture
+              ← Architecture
             </button>
           </div>
 
@@ -1168,43 +1280,54 @@ export function HardwareSelector({
             )
           )}
 
-          {/* Operating System Override (separates iOS, Android, macOS, Windows, Linux) */}
+          {/* Operating System Override (Cascades into Hardware Tiers, Memory Labels & Backends) */}
           <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <label className="font-tech block text-[11px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]">
-                Operating System (Override anytime)
+                {activePreset.isCloud
+                  ? "Target Operating System (Cloud VM)"
+                  : "Operating System (Filters Hardware & Backends)"}
               </label>
               <span className="font-tech text-[11px] text-[var(--text-secondary)]">
-                {getOsPlatformInfo(inferOsFromPresetId(activePreset.id, osFamily)).label}
+                {activePreset.isCloud
+                  ? "Linux (Cloud)"
+                  : getOsPlatformInfo(effectiveOsForValidation).label}
               </span>
             </div>
-            <div
-              role="group"
-              aria-label="Select operating system"
-              className="flex flex-wrap gap-1.5"
-            >
-              {CLIENT_OS_OPTIONS.map((opt) => {
-                const effectiveOs = inferOsFromPresetId(activePreset.id, osFamily);
-                const active = effectiveOs === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => {
-                      setOsFamily(opt.id);
-                      setDetectedIsMobile(opt.id === "ios" || opt.id === "android");
-                    }}
-                    className={`font-tech rounded-sm border px-2.5 py-1 text-[11px] font-medium transition-colors ${
-                      active
-                        ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
-                        : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-hover)] hover:text-[var(--text-primary)]"
-                    }`}
-                  >
-                    {opt.shortLabel}
-                  </button>
-                );
-              })}
-            </div>
+            {activePreset.isCloud ? (
+              <div className="flex flex-wrap items-center gap-2 rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs">
+                <span className="font-tech rounded-xs border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--accent-text)]">
+                  Linux (Cloud)
+                </span>
+                <span className="text-[var(--text-secondary)]">
+                  Cloud VM runs Linux regardless of your local device.
+                </span>
+              </div>
+            ) : (
+              <div
+                role="group"
+                aria-label="Select operating system"
+                className="flex flex-wrap gap-1.5"
+              >
+                {CLIENT_OS_OPTIONS.map((opt) => {
+                  const active = effectiveOsForValidation === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => handleSelectOs(opt.id)}
+                      className={`font-tech whitespace-nowrap rounded-sm border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                        active
+                          ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
+                          : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-hover)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      {opt.shortLabel}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           {/* 1. Concrete Real Hardware Preset (Dynamic 6-Col Hairline Bento Grid — Zero Orphan Cells) */}
@@ -1231,9 +1354,9 @@ export function HardwareSelector({
                         : "bg-[var(--bg-card)] hover:bg-[var(--bg-surface)]"
                     }`}
                   >
-                    <div>
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="flex min-w-0 items-start gap-2">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-start justify-between gap-x-2 gap-y-1">
+                        <div className="flex min-w-0 flex-1 items-start gap-2">
                           <PresetIcon
                             className={`mt-0.5 h-4 w-4 shrink-0 transition-colors ${active
                               ? "text-[var(--accent-text)]"
@@ -1241,7 +1364,7 @@ export function HardwareSelector({
                               }`}
                           />
                           <p
-                            className={`text-sm font-semibold leading-snug ${active
+                            className={`break-words text-sm font-semibold leading-snug ${active
                               ? "text-[var(--accent-text)]"
                               : "text-[var(--text-primary)]"
                               }`}
@@ -1251,10 +1374,10 @@ export function HardwareSelector({
                         </div>
                         {preset.bandwidthGBpsMin !== null &&
                           preset.bandwidthGBpsMax !== null && (
-                            <span className="font-tech tabular-nums shrink-0 text-[11px] text-[var(--text-muted)]">
+                            <span className="font-tech tabular-nums shrink-0 whitespace-nowrap text-[11px] text-[var(--text-muted)]">
                               {preset.bandwidthGBpsMin === preset.bandwidthGBpsMax
-                                ? `${preset.bandwidthGBpsMax} GB/s`
-                                : `${preset.bandwidthGBpsMin}–${preset.bandwidthGBpsMax} GB/s`}
+                                ? `${preset.bandwidthGBpsMax.toLocaleString("en-US")}\u00A0GB/s`
+                                : `${preset.bandwidthGBpsMin.toLocaleString("en-US")}–${preset.bandwidthGBpsMax.toLocaleString("en-US")}\u00A0GB/s`}
                             </span>
                           )}
                       </div>
@@ -1286,9 +1409,9 @@ export function HardwareSelector({
                 <div className="flex items-center gap-1.5">
                   <RamModuleIcon className="h-4 w-4 shrink-0 text-[var(--accent-text)]" />
                   <label className="block text-sm font-semibold text-[var(--text-primary)]">
-                    Installed {activePreset.memoryKind} (GiB)
+                    {getMemoryInputLabels(activePreset.memoryKindCode).installedLabel}
                   </label>
-                  <InfoTooltip label={`Installed ${activePreset.memoryKind}`}>
+                  <InfoTooltip label={getMemoryInputLabels(activePreset.memoryKindCode).installedLabel}>
                     {pickedPlatform === "apple-silicon" ? (
                       <p>
                         This is the total RAM in your Mac. Choose the amount your
@@ -1394,10 +1517,10 @@ export function HardwareSelector({
                   htmlFor="measured-available-memory"
                   className="block text-sm font-semibold text-[var(--text-primary)]"
                 >
-                  Currently available {activePreset.memoryKind} (optional)
+                  {getMemoryInputLabels(activePreset.memoryKindCode).availableLabel}
                 </label>
                 <InfoTooltip
-                  label={`Currently available ${activePreset.memoryKind}`}
+                  label={getMemoryInputLabels(activePreset.memoryKindCode).availableLabel}
                 >
                   {pickedPlatform === "apple-silicon" ? (
                     <p>
@@ -1577,24 +1700,28 @@ export function HardwareSelector({
               })() : (
                 <>
                   <div className="flex flex-wrap gap-1.5">
-                    {(resolvedBackends?.compatible ?? activePreset.supportedBackends).map(
-                      (b) => (
-                        <button
-                          key={b}
-                          type="button"
-                          onClick={() => {
-                            setBackend(b);
-                            setSelectedVariantId("");
-                          }}
-                          className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${backend === b
-                            ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
-                            : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-hover)] hover:text-[var(--text-primary)]"
-                            }`}
-                        >
-                          {b}
-                        </button>
-                      )
-                    )}
+                    {(osBackendEvaluation?.options ?? []).map((opt) => (
+                      <button
+                        key={opt.backend}
+                        type="button"
+                        disabled={!opt.enabled}
+                        title={opt.tooltip}
+                        onClick={() => {
+                          if (!opt.enabled) return;
+                          setBackend(opt.backend);
+                          setSelectedVariantId("");
+                        }}
+                        className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                          !opt.enabled
+                            ? "cursor-not-allowed border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] opacity-50"
+                            : backend === opt.backend
+                              ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
+                              : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-hover)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        {opt.displayLabel}
+                      </button>
+                    ))}
                   </div>
                   {(() => {
                     const step2Guardrail = getBackendGuardrailWarning(

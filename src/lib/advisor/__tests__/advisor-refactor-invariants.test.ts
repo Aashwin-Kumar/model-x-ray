@@ -172,15 +172,15 @@ describe("Advisor SSOT Refactor Invariants", () => {
       "Tight fit: single-request only (OOM risk under concurrency)"
     );
 
-    // Verify desktop tiers
+    // Verify unified canonical desktop tiers (>= 4.0 GiB Comfortable, 2.0–4.0 GiB Tight, < 2.0 GiB Swap / OOM Risk)
     expect(getHeadroomStatus(5.0, 15.0, "local_desktop")).toBe(
-      "Comfortable headroom (IDE + browser safe)"
+      "Comfortable (multitasking safe)"
     );
     expect(getHeadroomStatus(2.5, 15.0, "local_desktop")).toBe(
-      "Moderate headroom (light multitasking)"
+      "Tight (close heavy apps)"
     );
     expect(getHeadroomStatus(1.0, 15.0, "local_desktop")).toBe(
-      "Tight fit (close heavy apps first)"
+      "Swap / OOM Risk"
     );
   });
 
