@@ -2,12 +2,14 @@
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
+  AlertTriangle,
   ArrowRight,
   ArrowUpRight,
   Award,
   Check,
   ChevronDown,
   Copy,
+  FileCheck2,
   Info,
   Link2,
   RotateCcw,
@@ -55,7 +57,12 @@ import type {
   VerifiedModelMetadata,
   WorkloadFamily,
 } from "@/lib/analyzer/types";
-import { bytesToGiB, formatGBDecimal, formatGiB } from "@/lib/analyzer/units";
+import {
+  bytesToGiB,
+  formatGBDecimal,
+  formatGiB,
+  formatMemoryAuto,
+} from "@/lib/analyzer/units";
 import {
   AppleSiliconChipIcon,
   CoolingFanIcon,
@@ -285,13 +292,13 @@ function InfoTooltip({ label, align = "left", children }: InfoTooltipProps) {
 }
 
 /**
- * Hover + tap tooltip for transparent bandwidth-bound tok/s math.
+ * Hover + tap tooltip for transparent bandwidth-bound tok/s range math.
  */
 function TokPerSecTooltip({
-  tokPerSec,
+  displayText,
   formulaText,
 }: {
-  readonly tokPerSec: number;
+  readonly displayText: string;
   readonly formulaText: string;
 }) {
   const [pinned, setPinned] = useState(false);
@@ -332,15 +339,15 @@ function TokPerSecTooltip({
         aria-expanded={isOpen}
         className="font-tech tabular-nums cursor-help border-b border-dotted border-[var(--text-muted)] font-medium text-[var(--accent-text)] transition-colors hover:border-[var(--accent)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
       >
-        ~{tokPerSec} tok/s
+        {displayText}
       </button>
       {isOpen && (
         <span
           role="tooltip"
-          className="absolute bottom-full right-0 z-30 mb-2 w-72 max-w-[calc(100vw-3rem)] rounded-lg border border-[var(--border-hover)] bg-[var(--bg-elevated)] p-3 text-left font-sans text-xs font-normal leading-relaxed text-[var(--text-secondary)] shadow-xl"
+          className="absolute bottom-full right-0 z-30 mb-2 w-80 max-w-[calc(100vw-3rem)] rounded-lg border border-[var(--border-hover)] bg-[var(--bg-elevated)] p-3 text-left font-sans text-xs font-normal leading-relaxed text-[var(--text-secondary)] shadow-xl"
         >
           <span className="font-tech mb-1 block text-[10px] font-semibold uppercase tracking-wider text-[var(--text-primary)]">
-            Bandwidth-bound decode formula
+            Bandwidth-bound decode formula [ESTIMATED_RANGE]
           </span>
           <span className="font-tech tabular-nums text-[11px] text-[var(--text-secondary)]">
             {formulaText}
@@ -487,8 +494,12 @@ export function HardwareSelector({
     checkInput?.unlockWiredLimit ?? false
   );
   const [reserveMode, setReserveMode] = useState<ReserveMode>(
-    checkInput?.reserveMode ?? "desktop"
+    checkInput?.reserveMode ?? activePreset?.defaultEnvironment ?? "desktop"
   );
+  const [offloadLookupTables, setOffloadLookupTables] = useState<boolean>(
+    Boolean(checkInput?.offloadLookupTables)
+  );
+  const [copiedVerifyCmd, setCopiedVerifyCmd] = useState<boolean>(false);
   const [osFamily, setOsFamily] = useState<ClientOsFamily>(
     checkInput?.osFamily ??
       inferOsFromPresetId(checkInput?.devicePresetId)
@@ -634,7 +645,11 @@ export function HardwareSelector({
     if (checkInput.pcSystemRamGiB) setPcSystemRamGiB(checkInput.pcSystemRamGiB);
     if (checkInput.gpuCount) setGpuCount(checkInput.gpuCount);
     setUnlockWiredLimit(Boolean(checkInput.unlockWiredLimit));
-    setReserveMode(checkInput.reserveMode ?? "desktop");
+    const hydratedPreset = findDevicePreset(checkInput.devicePresetId);
+    setReserveMode(
+      checkInput.reserveMode ?? hydratedPreset?.defaultEnvironment ?? "desktop"
+    );
+    setOffloadLookupTables(Boolean(checkInput.offloadLookupTables));
     setSelectedVariantId(checkInput.variantId ?? "");
     setUseCustomInstalled(false);
     setCustomInstalled("");
@@ -660,6 +675,7 @@ export function HardwareSelector({
     if (first) {
       setPresetId(first.id);
       setInstalledGiB(first.defaultMemoryGiB);
+      setReserveMode(first.defaultEnvironment);
       setBackend(
         resolveCompatibleBackends(meta, workloadFamily, first).defaultBackend
       );
@@ -719,6 +735,7 @@ export function HardwareSelector({
       if (matchedPreset) {
         setPresetId(matchedPreset.id);
         setInstalledGiB(matchedPreset.defaultMemoryGiB);
+        setReserveMode(matchedPreset.defaultEnvironment);
         setBackend(
           resolveCompatibleBackends(meta, workloadFamily, matchedPreset).defaultBackend
         );
@@ -775,6 +792,7 @@ export function HardwareSelector({
     const found = platformPresets.find((p) => p.id === id);
     if (found) {
       setInstalledGiB(found.defaultMemoryGiB);
+      setReserveMode(found.defaultEnvironment);
       setBackend(
         resolveCompatibleBackends(meta, workloadFamily, found).defaultBackend
       );
@@ -854,6 +872,7 @@ export function HardwareSelector({
       readonly kvPrecision?: KvCachePrecision;
       readonly batchSize?: number;
       readonly reserveMode?: ReserveMode;
+      readonly offloadLookupTables?: boolean;
       readonly skipScroll?: boolean;
     }
   ) => {
@@ -890,7 +909,10 @@ export function HardwareSelector({
     const effectiveCtx = overrides?.contextTokens ?? contextTokens;
     const effectiveKvPrecision = overrides?.kvPrecision ?? kvPrecision;
     const effectiveBatchSize = overrides?.batchSize ?? batchSize;
-    const effectiveReserveMode = overrides?.reserveMode ?? reserveMode;
+    const effectiveReserveMode =
+      overrides?.reserveMode ?? reserveMode ?? activePreset.defaultEnvironment;
+    const effectiveOffloadLookupTables =
+      overrides?.offloadLookupTables ?? offloadLookupTables;
 
     onApplyInput({
       platformId: pickedPlatform,
@@ -910,6 +932,7 @@ export function HardwareSelector({
       variantId: nextVariantId,
       unlockWiredLimit: effectiveUnlock,
       reserveMode: effectiveReserveMode,
+      offloadLookupTables: effectiveOffloadLookupTables,
       osFamily: inferOsFromPresetId(activePreset.id, osFamily),
     });
 
@@ -1226,11 +1249,14 @@ export function HardwareSelector({
                             {preset.name}
                           </p>
                         </div>
-                        {preset.peakBandwidthGBps !== null && (
-                          <span className="font-tech tabular-nums shrink-0 text-[11px] text-[var(--text-muted)]">
-                            {preset.peakBandwidthGBps} GB/s
-                          </span>
-                        )}
+                        {preset.bandwidthGBpsMin !== null &&
+                          preset.bandwidthGBpsMax !== null && (
+                            <span className="font-tech tabular-nums shrink-0 text-[11px] text-[var(--text-muted)]">
+                              {preset.bandwidthGBpsMin === preset.bandwidthGBpsMax
+                                ? `${preset.bandwidthGBpsMax} GB/s`
+                                : `${preset.bandwidthGBpsMin}–${preset.bandwidthGBpsMax} GB/s`}
+                            </span>
+                          )}
                       </div>
                       <p className="mt-1 pl-6 text-xs text-[var(--text-secondary)]">
                         {preset.detail}
@@ -1754,35 +1780,81 @@ export function HardwareSelector({
               </div>
             </div>
 
-            <div className="flex shrink-0 flex-wrap items-center gap-2">
-              <button
-                type="button"
-                title={buildSyncedRunCommand(meta, compatibility)}
-                onClick={async () => {
-                  try {
-                    await navigator.clipboard.writeText(
-                      buildSyncedRunCommand(meta, compatibility)
-                    );
-                    setCopiedRunCmd(true);
-                    setTimeout(() => setCopiedRunCmd(false), 1800);
-                  } catch {
-                    setCopiedRunCmd(false);
-                  }
-                }}
-                className="font-tech inline-flex min-w-[122px] cursor-pointer items-center justify-center gap-1.5 rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-border)] hover:text-[var(--accent-text)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
-              >
-                {copiedRunCmd ? (
-                  <>
-                    <Check className="h-3.5 w-3.5 text-[var(--accent-text)]" aria-hidden="true" />
-                    <span>Cmd copied</span>
-                  </>
-                ) : (
-                  <>
-                    <Terminal className="h-3.5 w-3.5 text-[var(--accent-text)]" aria-hidden="true" />
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              {compatibility.capabilities.canCopyRunCmd ? (
+                <button
+                  type="button"
+                  title={buildSyncedRunCommand(meta, compatibility)}
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(
+                        buildSyncedRunCommand(meta, compatibility)
+                      );
+                      setCopiedRunCmd(true);
+                      setTimeout(() => setCopiedRunCmd(false), 1800);
+                    } catch {
+                      setCopiedRunCmd(false);
+                    }
+                  }}
+                  className="font-tech inline-flex min-w-[122px] shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-border)] hover:text-[var(--accent-text)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
+                >
+                  {copiedRunCmd ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-[var(--accent-text)]" aria-hidden="true" />
+                      <span>Cmd copied</span>
+                    </>
+                  ) : (
+                    <>
+                      <Terminal className="h-3.5 w-3.5 text-[var(--accent-text)]" aria-hidden="true" />
+                      <span>Copy Run Cmd</span>
+                    </>
+                  )}
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    disabled
+                    aria-disabled="true"
+                    title={
+                      compatibility.selectedVariant?.provenance === "theoretical-estimate"
+                        ? "Disabled: theoretical unverified checkpoint (not published in this repository)"
+                        : "Disabled: configuration exceeds usable memory or backend is unsupported"
+                    }
+                    className="font-tech inline-flex shrink-0 cursor-not-allowed items-center justify-center gap-1.5 whitespace-nowrap rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-muted)] opacity-50"
+                  >
+                    <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>Copy Run Cmd</span>
-                  </>
-                )}
-              </button>
+                  </button>
+                  {compatibility.recommendations.length > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const fix = compatibility.recommendations[0]!;
+                        setBackend(fix.backend);
+                        setSelectedVariantId(fix.variantId);
+                        handleRunCheck(fix.variantId, undefined, {
+                          backend: fix.backend,
+                          skipScroll: true,
+                        });
+                      }}
+                      className="font-tech inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-sm bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)]"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Switch to Fitting Quant</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => navigateStage("pick-system", true)}
+                      className="font-tech inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-sm bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)]"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Find Compatible Hardware</span>
+                    </button>
+                  )}
+                </>
+              )}
               <button
                 type="button"
                 title="Copy Markdown compatibility badge for GitHub READMEs"
@@ -1801,7 +1873,7 @@ export function HardwareSelector({
                     setCopiedBadge(false);
                   }
                 }}
-                className="font-tech inline-flex min-w-[92px] cursor-pointer items-center justify-center gap-1.5 rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-border)] hover:text-[var(--accent-text)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
+                className="font-tech inline-flex min-w-[84px] shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-border)] hover:text-[var(--accent-text)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
               >
                 {copiedBadge ? (
                   <>
@@ -1826,7 +1898,7 @@ export function HardwareSelector({
                     setCopiedShareLink(false);
                   }
                 }}
-                className="font-tech inline-flex min-w-[106px] cursor-pointer items-center justify-center gap-1.5 rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-border)] hover:text-[var(--accent-text)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
+                className="font-tech inline-flex min-w-[98px] shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-border)] hover:text-[var(--accent-text)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
               >
                 {copiedShareLink ? (
                   <>
@@ -1843,16 +1915,16 @@ export function HardwareSelector({
               <button
                 type="button"
                 onClick={() => navigateStage("ask-details", true)}
-                className="font-tech cursor-pointer rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-hover)]"
+                className="font-tech shrink-0 cursor-pointer whitespace-nowrap rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-hover)]"
               >
                 Edit specs
               </button>
               <button
                 type="button"
                 onClick={handleReset}
-                className="font-tech inline-flex cursor-pointer items-center gap-1 rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-hover)] hover:text-[var(--text-primary)]"
+                className="font-tech inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-hover)] hover:text-[var(--text-primary)]"
               >
-                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                <RotateCcw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span>Change device</span>
               </button>
             </div>
@@ -1860,7 +1932,32 @@ export function HardwareSelector({
 
           <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
             {/* Left Column: Verdict, Calibrated X-Ray Memory Ruler, Key Ledger, Disclosures */}
-            <div className="space-y-6 lg:col-span-7">
+            <div className="min-w-0 space-y-6 lg:col-span-7">
+              {/* Hardware Capability Gate Warnings (runs BEFORE memory fit) */}
+              {compatibility.capabilityWarnings.length > 0 && (
+                <div className="space-y-2">
+                  {compatibility.capabilityWarnings.map((warn) => (
+                    <div
+                      key={warn.code}
+                      role="alert"
+                      className={`rounded-sm border p-3.5 text-xs leading-relaxed ${
+                        warn.severity === "critical"
+                          ? "border-[var(--oom-line)]/60 bg-[var(--oom-soft)] text-[var(--oom-text)]"
+                          : "border-[#f5b72a]/50 bg-[#f5b72a]/10 text-[#f5b72a]"
+                      }`}
+                    >
+                      <p className="font-tech flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider">
+                        <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>{warn.title}</span>
+                      </p>
+                      <p className="mt-1 text-[var(--text-primary)]">
+                        {warn.detail}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+
               <div
                 className={
                   compatibility.outcome === "not-recommended"
@@ -1917,6 +2014,15 @@ export function HardwareSelector({
                             {meta.paradigmLabel}
                           </span>
                         )}
+                      {compatibility.cpuPrefillWarning && (
+                        <span
+                          title={compatibility.cpuPrefillWarning.formulaText}
+                          className="font-tech inline-flex items-center gap-1.5 rounded-xs border border-[#f5b72a]/50 bg-[#f5b72a]/12 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wider text-[#f5b72a]"
+                        >
+                          <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                          <span>{compatibility.cpuPrefillWarning.badgeLabel}</span>
+                        </span>
+                      )}
                     </div>
                   );
                 })()}
@@ -1928,6 +2034,50 @@ export function HardwareSelector({
                 <p className="text-sm leading-relaxed text-[var(--text-secondary)] sm:text-[15px]">
                   {compatibility.explanation}
                 </p>
+
+                {compatibility.cpuPrefillWarning && (
+                  <p className="flex items-start gap-2 rounded-xs border border-[#f5b72a]/40 bg-[#f5b72a]/10 px-3 py-2 text-xs leading-relaxed text-[#f5b72a]">
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>{compatibility.cpuPrefillWarning.detail}</span>
+                  </p>
+                )}
+
+                {/* Structural Weight Bucketing: Offload Engram / N-gram Lookup Tables Toggle */}
+                {compatibility.memory.offloadableTableBytes > 0 && (
+                  <div className="rounded-sm border border-[var(--accent-border)]/50 bg-[var(--bg-surface)] p-3 text-xs">
+                    <label className="flex cursor-pointer items-start gap-2.5">
+                      <input
+                        type="checkbox"
+                        checked={compatibility.offloadLookupTablesActive}
+                        onChange={(e) => {
+                          const next = e.target.checked;
+                          setOffloadLookupTables(next);
+                          handleRunCheck(undefined, undefined, {
+                            offloadLookupTables: next,
+                            skipScroll: true,
+                          });
+                        }}
+                        className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--accent)]"
+                      />
+                      <span className="min-w-0">
+                        <span className="font-semibold text-[var(--text-primary)]">
+                          Offload Engram / N-gram tables to Host RAM/SSD
+                        </span>
+                        <span className="mt-0.5 block text-[11px] text-[var(--text-secondary)]">
+                          Moves{" "}
+                          <strong className="font-tech text-[var(--accent-text)]">
+                            {formatMemoryAuto(compatibility.memory.offloadableTableBytes)}
+                          </strong>{" "}
+                          of lookup tables out of primary {compatibility.memoryKindLabel} (resident backbone:{" "}
+                          <span className="font-tech">
+                            {formatMemoryAuto(compatibility.memory.residentBackboneBytes ?? 0)}
+                          </span>
+                          ) with minimal throughput penalty.
+                        </span>
+                      </span>
+                    </label>
+                  </div>
+                )}
 
                 {meta.paradigm &&
                   meta.paradigm !== "transformer" &&
@@ -1976,10 +2126,11 @@ export function HardwareSelector({
                       compatibility.memory.weightMemoryBytes ?? 0,
                       2
                     );
-                    const kvGiBVal = bytesToGiB(
-                      compatibility.memory.kvCacheBytes ?? 0,
-                      2
-                    );
+                    const kvBytesVal =
+                      (compatibility.memory.kvCacheBytes ?? 0) +
+                      compatibility.memory.recurrentStateBytes;
+                    const kvGiBVal = bytesToGiB(kvBytesVal, 2);
+                    const kvExactDisplay = formatMemoryAuto(kvBytesVal);
                     const bufGiBVal = bytesToGiB(
                       compatibility.memory.computeBufferBytes +
                       compatibility.memory.runtimeOverheadBytes,
@@ -2001,20 +2152,22 @@ export function HardwareSelector({
                           osReserved={osGiBVal}
                           weights={weightsGiBVal}
                           kvCache={kvGiBVal}
+                          kvExactDisplay={kvExactDisplay}
                           runtimeBuffers={bufGiBVal}
                           unit="GiB"
+                          memoryKindLabel={compatibility.memoryKindLabel}
                           osLabel={
                             compatibility.memoryBudgetSource === "user-measured"
                               ? "In use by OS/apps"
                               : compatibility.platformId === "apple-silicon"
                                 ? "macOS & apps"
-                                : "OS/driver reserve"
+                                : "OS Reserve"
                           }
                           kvLabel={
                             meta.paradigm === "pure-ssm"
                               ? "SSM state (O(1))"
-                              : meta.paradigm === "hybrid-ssm"
-                                ? `Attn KV + SSM (${ctxShort})`
+                              : compatibility.memory.recurrentStateBytes > 0
+                                ? `KV (${ctxShort}) + State`
                                 : `KV at ${ctxShort}${compatibility.kvPrecisionUsed !== "fp16" ? ` (${compatibility.kvPrecisionUsed.toUpperCase()})` : ""}`
                           }
                           reserveMode={
@@ -2054,7 +2207,11 @@ export function HardwareSelector({
                     </dt>
                     <dd className="font-tech text-right">
                       <span className="font-medium text-[var(--text-primary)]">
-                        {compatibility.deviceBandwidthGBps} GB/s
+                        {compatibility.deviceBandwidthRangeGBps &&
+                        compatibility.deviceBandwidthRangeGBps[0] !==
+                          compatibility.deviceBandwidthRangeGBps[1]
+                          ? `${compatibility.deviceBandwidthRangeGBps[0]}–${compatibility.deviceBandwidthRangeGBps[1]} GB/s`
+                          : `${compatibility.deviceBandwidthGBps} GB/s`}
                       </span>
                       {compatibility.deviceFormFactorTag && (
                         <span className="text-[var(--text-muted)]">
@@ -2069,14 +2226,15 @@ export function HardwareSelector({
                 <div className="flex items-baseline justify-between gap-4 py-2.5">
                   <dt className="inline-flex items-center gap-2 text-[var(--text-secondary)]">
                     <RamModuleIcon className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-                    <span>Usable {compatibility.memoryKindLabel}</span>
+                    <span>Usable {compatibility.memoryKindLabel} Budget</span>
                   </dt>
                   <dd className="font-tech text-right">
                     <span className="font-medium text-[var(--text-primary)]">
                       {formatGiB(compatibility.memoryBudgetBytes)}
                     </span>{" "}
                     <span className="text-[var(--text-muted)]">
-                      of {formatGiB(compatibility.installedMemoryBytes)} (
+                      of {formatGiB(compatibility.installedMemoryBytes)} Total{" "}
+                      {compatibility.memoryKindLabel} (
                       {Math.round(
                         (compatibility.memoryBudgetBytes /
                           Math.max(1, compatibility.installedMemoryBytes)) *
@@ -2090,13 +2248,17 @@ export function HardwareSelector({
                 <div className="flex items-baseline justify-between gap-4 py-2.5">
                   <dt className="inline-flex items-center gap-2 text-[var(--text-secondary)]">
                     <MicrochipCircuitIcon className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-                    <span>Est. inference footprint</span>
+                    <span>Model Footprint</span>
                   </dt>
                   <dd className="font-tech text-right">
                     <span className="font-medium text-[var(--text-primary)]">
                       {compatibility.memory.totalInferenceBytes !== null
-                        ? formatGiB(compatibility.memory.totalInferenceBytes)
+                        ? `${formatGiB(compatibility.memory.totalInferenceBytes)} used`
                         : "Unknown"}
+                    </span>{" "}
+                    <span className="text-[var(--text-muted)]">
+                      of {formatGiB(compatibility.memoryBudgetBytes)} usable (
+                      {formatGiB(compatibility.installedMemoryBytes)} total)
                     </span>{" "}
                     {compatibility.headroomBytes !== null && (
                       <span
@@ -2144,24 +2306,22 @@ export function HardwareSelector({
                     </dt>
                     <dd className="font-tech text-right">
                       <TokPerSecTooltip
-                        tokPerSec={compatibility.bandwidthEstimate.estimatedTokPerSec}
+                        displayText={compatibility.bandwidthEstimate.displayText}
                         formulaText={compatibility.bandwidthEstimate.formulaText}
                       />{" "}
                       <span className="text-[var(--text-muted)]">
-                        · bandwidth-bound
+                        · ESTIMATED_RANGE
                       </span>
                     </dd>
                   </div>
                 )}
 
                 {workloadFamily === "llm" &&
-                  compatibility.memory.kvCacheBytes !== null &&
-                  compatibility.memory.kvCacheBytes > 0 && (() => {
+                  ((compatibility.memory.kvCacheBytes !== null &&
+                    compatibility.memory.kvCacheBytes > 0) ||
+                    compatibility.memory.recurrentStateBytes > 0) && (() => {
                   const modelMaxCtx = meta.maxContextTokens ?? 65_536;
-                  const sliderMax = Math.max(
-                    32_768,
-                    Math.min(modelMaxCtx, 131_072)
-                  );
+                  const sliderMax = Math.max(32_768, modelMaxCtx);
                   const sliderMin = 1024;
                   const currentCtx = Math.min(
                     sliderMax,
@@ -2183,9 +2343,10 @@ export function HardwareSelector({
                         )
                       )
                     : null;
-                  const quickSteps = [4096, 8192, 16384, 32768, 65536].filter(
-                    (s) => s <= sliderMax
-                  );
+                  const quickSteps = [
+                    4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288,
+                    1048576,
+                  ].filter((s) => s <= sliderMax);
 
                   return (
                     <div className="space-y-2.5 py-3">
@@ -2275,7 +2436,13 @@ export function HardwareSelector({
                             active
                           </span>
                           {cliffTokens !== null && cliffTokens > 0 && (
-                            <span className="text-[var(--text-muted)]">
+                            <span
+                              title={
+                                compatibility.memory.maxContextAudit?.explanation ??
+                                "Maximum safe context accounting for KV cache growth + scaling compute buffers."
+                              }
+                              className="cursor-help border-b border-dotted border-[var(--border-hover)] text-[var(--text-muted)]"
+                            >
                               {" "}
                               · max ~
                               {cliffTokens >= 1000
@@ -2385,7 +2552,13 @@ export function HardwareSelector({
                             {formatGBDecimal(
                               compatibility.memory.checkpointStorageBytes
                             )}
-                            )
+                            ) ·{" "}
+                            {compatibility.audit.headerInspectionStatus === "failed" ||
+                            compatibility.audit.headerInspectionStatus === "partial"
+                              ? "ESTIMATED_FALLBACK"
+                              : compatibility.memory.checkpointStorageBasis === "measured"
+                                ? "MEASURED"
+                                : "ESTIMATED_RANGE"}
                           </span>
                         </div>
                         <div className="mt-0.5 text-[10px] text-[var(--text-muted)]">
@@ -2598,19 +2771,19 @@ export function HardwareSelector({
                         key={item.label}
                         className="flex items-start justify-between gap-4 text-xs"
                       >
-                        <div className="space-y-0.5">
-                          <div className="flex items-center gap-2">
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-2">
                             <span className="font-bold text-[var(--text-primary)]">
                               {item.label}
                             </span>
-                            <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-card)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--text-secondary)]">
-                              {formatBasisTag(item.basis)}
+                            <span className="font-tech rounded border border-[var(--border-subtle)] bg-[var(--bg-card)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--text-secondary)]">
+                              {item.confidence}
                             </span>
                           </div>
-                          <p className="text-[var(--text-secondary)]">{item.detail}</p>
+                          <p className="break-words text-[var(--text-secondary)]">{item.detail}</p>
                         </div>
-                        <span className="shrink-0 font-bold tabular-nums text-[var(--text-primary)]">
-                          {item.bytes !== null ? formatGiB(item.bytes) : "Unknown"}
+                        <span className="font-tech shrink-0 font-bold tabular-nums text-[var(--text-primary)]">
+                          {item.bytes !== null ? formatMemoryAuto(item.bytes) : "Unknown"}
                         </span>
                       </div>
                     ))}
@@ -2630,13 +2803,196 @@ export function HardwareSelector({
                   </div>
                 </details>
               )}
+
+              {/* Collapsible "Audit Math & Provenance" Trust Shield Drawer */}
+              <details className="group rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+                <summary className="font-tech flex cursor-pointer list-none items-center justify-between text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--accent-text)]">
+                  <span className="inline-flex items-center gap-1.5">
+                    <FileCheck2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>Audit Math &amp; Provenance</span>
+                  </span>
+                  <ChevronDown
+                    aria-hidden="true"
+                    className="h-4 w-4 text-[var(--text-secondary)] transition-transform group-open:rotate-180"
+                  />
+                </summary>
+
+                <div className="mt-4 space-y-4 border-t border-[var(--border-subtle)] pt-3.5 text-xs">
+                  <dl className="grid grid-cols-1 gap-2 rounded-xs border border-[var(--border-subtle)] bg-[var(--bg-card)] p-3 font-tech text-[11px] sm:grid-cols-3">
+                    <div className="min-w-0">
+                      <dt className="text-[10px] uppercase text-[var(--text-muted)]">HF Repo ID</dt>
+                      <dd className="mt-0.5 break-all font-semibold text-[var(--text-primary)]">
+                        {compatibility.audit.repoId}
+                      </dd>
+                    </div>
+                    <div className="min-w-0">
+                      <dt className="text-[10px] uppercase text-[var(--text-muted)]">Pinned Commit SHA</dt>
+                      <dd className="mt-0.5 break-all font-semibold text-[var(--text-primary)]">
+                        {compatibility.audit.commitSha
+                          ? compatibility.audit.commitSha.slice(0, 16)
+                          : "Unpinned (main)"}
+                      </dd>
+                    </div>
+                    <div className="min-w-0">
+                      <dt className="text-[10px] uppercase text-[var(--text-muted)]">Files Inspected</dt>
+                      <dd className="mt-0.5 font-semibold text-[var(--text-primary)]">
+                        {compatibility.audit.inspectedFileCount} verified
+                      </dd>
+                    </div>
+                  </dl>
+
+                  {(compatibility.audit.headerInspectionStatus === "failed" ||
+                    compatibility.audit.headerInspectionStatus === "partial") &&
+                    compatibility.audit.headerInspectionReason && (
+                      <div
+                        role="alert"
+                        className="rounded-xs border border-[var(--warn-border)] bg-[var(--warn-soft)] px-3 py-2 text-[11px] leading-relaxed text-[var(--warn-text)]"
+                      >
+                        <span className="font-tech font-bold uppercase tracking-wider">
+                          ESTIMATED_FALLBACK ·{" "}
+                        </span>
+                        <span>{compatibility.audit.headerInspectionReason}</span>
+                      </div>
+                    )}
+
+                  <div className="space-y-1.5">
+                    <p className="font-tech text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                      Extracted config.json &amp; Tensor Parameters
+                    </p>
+                    <dl className="grid grid-cols-2 gap-x-4 gap-y-1.5 rounded-xs border border-[var(--border-subtle)] bg-[var(--bg-card)] p-3 font-tech text-[11px] sm:grid-cols-3">
+                      <div>
+                        <dt className="text-[10px] text-[var(--text-muted)]">architecture</dt>
+                        <dd className="break-words font-medium text-[var(--text-primary)]">
+                          {compatibility.audit.extractedConfig.architecture ?? "—"}
+                        </dd>
+                      </div>
+                      <div className="col-span-2 sm:col-span-2">
+                        <dt className="text-[10px] text-[var(--text-muted)]">layer_types breakdown</dt>
+                        <dd className="break-words font-medium text-[var(--text-primary)]">
+                          {compatibility.audit.extractedConfig.layerBreakdown}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-[10px] text-[var(--text-muted)]">num_kv_heads</dt>
+                        <dd className="font-medium text-[var(--text-primary)]">
+                          {compatibility.audit.extractedConfig.numKvHeads ?? "—"}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-[10px] text-[var(--text-muted)]">head_dim</dt>
+                        <dd className="font-medium text-[var(--text-primary)]">
+                          {compatibility.audit.extractedConfig.headDim ?? "—"}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-[10px] text-[var(--text-muted)]">active_params</dt>
+                        <dd className="font-medium text-[var(--text-primary)]">
+                          {compatibility.audit.extractedConfig.activeParameters !== null
+                            ? `${(compatibility.audit.extractedConfig.activeParameters / 1e9).toFixed(2)}B`
+                            : "—"}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-[10px] text-[var(--text-muted)]">resident_backbone_bytes</dt>
+                        <dd className="font-medium text-[var(--text-primary)]">
+                          {compatibility.audit.extractedConfig.residentBackboneBytes !== null
+                            ? formatMemoryAuto(compatibility.audit.extractedConfig.residentBackboneBytes)
+                            : "—"}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-[10px] text-[var(--text-muted)]">offloadable_bytes</dt>
+                        <dd className="font-medium text-[var(--text-primary)]">
+                          {formatMemoryAuto(compatibility.audit.extractedConfig.offloadableTableBytes)}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-[10px] text-[var(--text-muted)]">max_position_embeddings</dt>
+                        <dd className="font-medium text-[var(--text-primary)]">
+                          {compatibility.audit.extractedConfig.maxContextTokens !== null
+                            ? compatibility.audit.extractedConfig.maxContextTokens.toLocaleString("en-US")
+                            : "—"}
+                        </dd>
+                      </div>
+                    </dl>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <p className="font-tech text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                      Substituted Formulas &amp; Confidence Tags
+                    </p>
+                    <div className="divide-y divide-[var(--border-subtle)] rounded-xs border border-[var(--border-subtle)] bg-[var(--bg-card)]">
+                      {compatibility.audit.formulas.map((row) => (
+                        <div key={row.label} className="space-y-1 p-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-semibold text-[var(--text-primary)]">
+                              {row.label}
+                            </span>
+                            <div className="flex items-center gap-1.5 font-tech text-[10px]">
+                              <span
+                                className={`rounded-xs px-1.5 py-0.5 font-semibold ${
+                                  row.confidence === "MEASURED"
+                                    ? "bg-[var(--accent-soft)] text-[var(--accent-text)]"
+                                    : row.confidence === "CALCULATED"
+                                      ? "bg-[var(--bg-surface)] text-[var(--text-primary)]"
+                                      : "bg-[#f5b72a]/12 text-[#f5b72a]"
+                                }`}
+                              >
+                                {row.confidence}
+                              </span>
+                              <span className="font-bold text-[var(--text-primary)]">
+                                {row.valueDisplay}
+                              </span>
+                            </div>
+                          </div>
+                          <p className="font-tech break-words text-[11px] text-[var(--text-secondary)]">
+                            {row.formula}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <p className="font-tech text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                      Verify Independently on Your Machine
+                    </p>
+                    <div className="flex items-center justify-between gap-2 rounded-xs border border-[var(--code-border)] bg-[var(--code-bg)] px-3 py-2 text-[#f2f5f0]">
+                      <code className="font-tech overflow-x-auto text-[11px]">
+                        {compatibility.audit.verificationCommands.hfMem}
+                        {compatibility.audit.verificationCommands.llamaBench
+                          ? ` && ${compatibility.audit.verificationCommands.llamaBench}`
+                          : ""}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(
+                              compatibility.audit.verificationCommands.hfMem
+                            );
+                            setCopiedVerifyCmd(true);
+                            setTimeout(() => setCopiedVerifyCmd(false), 1800);
+                          } catch {
+                            setCopiedVerifyCmd(false);
+                          }
+                        }}
+                        className="font-tech inline-flex shrink-0 cursor-pointer items-center gap-1 border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--accent-text)] hover:border-[var(--accent-border)]"
+                      >
+                        <Copy className="h-3 w-3" aria-hidden="true" />
+                        <span>{copiedVerifyCmd ? "Copied" : "Copy"}</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </details>
             </div>
 
             {/* Right Column: Official vs Theoretical Quantization Variants */}
-            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 sm:p-6 lg:col-span-5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5">
-                  <h4 className="text-[11px] font-bold uppercase tracking-[0.08em] text-[var(--text-primary)]">
+            <div className="min-w-0 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 sm:p-6 lg:col-span-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <h4 className="break-words text-[11px] font-bold uppercase tracking-[0.08em] text-[var(--text-primary)]">
                     Checkpoints &amp; Formats
                   </h4>
                   <InfoTooltip label="Checkpoints and formats" align="right">
@@ -2644,14 +3000,12 @@ export function HardwareSelector({
                       <span className="font-bold text-[var(--text-primary)]">
                         Same AI model, different compression sizes.
                       </span>{" "}
-                      Picking 8-bit or 4-bit does not change the model&apos;s
-                      knowledge; it compresses the weights (like RAW vs. JPEG)
-                      so it fits in less memory.
+                      Picking 8-bit or 4-bit compresses the weights so the model fits in less memory. Theoretical formats are explicitly tagged until verified on Hugging Face.
                     </p>
                   </InfoTooltip>
                 </div>
                 <span className="shrink-0 whitespace-nowrap rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 py-0.5 text-xs font-semibold tabular-nums text-[var(--text-secondary)]">
-                  {formatGiB(compatibility.memoryBudgetBytes)} budget
+                  {formatGiB(compatibility.memoryBudgetBytes)} Usable Budget
                 </span>
               </div>
               <p className="mt-1.5 text-xs leading-relaxed text-[var(--text-muted)]">
@@ -2752,14 +3106,15 @@ export function HardwareSelector({
                           : "border-[var(--border-subtle)] bg-[var(--bg-card)]/65 hover:border-[var(--border-hover)] hover:bg-[var(--bg-card)]"
                           }`}
                       >
-                        <div className="flex items-start justify-between gap-3">
+                        <div className="flex min-w-0 items-start justify-between gap-3">
                           <div className="min-w-0 flex-1">
-                            <p className="flex items-center gap-2 break-words [overflow-wrap:anywhere] text-sm font-bold leading-snug text-[var(--text-primary)]">
-                              <span>
+                            <p className="flex flex-wrap items-center gap-1.5 break-words [overflow-wrap:anywhere] text-sm font-bold leading-snug text-[var(--text-primary)]">
+                              <span className="min-w-0 break-words [overflow-wrap:anywhere]">
                                 {getVariantDisplayLabel(
                                   variant,
                                   compatibility.deviceClass,
-                                  compatibility.backend
+                                  compatibility.backend,
+                                  meta.supportsAwqGptq ?? true
                                 )}
                               </span>
                               {isBestFit && (
@@ -2770,7 +3125,7 @@ export function HardwareSelector({
                                 />
                               )}
                             </p>
-                            <p className="mt-1 text-[11px] font-medium text-[var(--text-muted)]">
+                            <p className="mt-1 break-words [overflow-wrap:anywhere] text-[11px] font-medium text-[var(--text-muted)]">
                               {fitsViaOffload
                                 ? `${variant.provenanceLabel} · GPU + RAM offload`
                                 : variant.provenanceLabel}
@@ -2800,7 +3155,7 @@ export function HardwareSelector({
                           />
                         </div>
 
-                        <p className="mt-2 text-xs leading-snug text-[var(--text-secondary)]">
+                        <p className="mt-2 break-words [overflow-wrap:anywhere] text-xs leading-snug text-[var(--text-secondary)]">
                           {variant.note}
                         </p>
                       </button>
@@ -2824,7 +3179,8 @@ export function HardwareSelector({
                     const selLabel = getVariantDisplayLabel(
                       sel,
                       compatibility.deviceClass,
-                      compatibility.backend
+                      compatibility.backend,
+                      meta.supportsAwqGptq ?? true
                     );
                     const isOfficial = sel.provenance === "official-checkpoint";
 
@@ -2839,7 +3195,12 @@ export function HardwareSelector({
                       (compatibility.backend === "vllm" ||
                         compatibility.backend === "sglang")
                     ) {
-                      formatTag = sel.id === "theoretical-q8" ? "FP8" : "AWQ";
+                      formatTag =
+                        sel.id === "theoretical-q8"
+                          ? "FP8"
+                          : meta.supportsAwqGptq !== false
+                            ? "AWQ"
+                            : "GGUF";
                     }
 
                     const encodedRepo = meta.repoId
@@ -2899,7 +3260,7 @@ export function HardwareSelector({
                     </span>
                     <h4 className="text-base font-extrabold tracking-tight tabular-nums text-[var(--text-primary)] sm:text-lg">
                       Verified alternatives for {compatibility.backend} (
-                      {formatGiB(compatibility.memoryBudgetBytes)} budget)
+                      {formatGiB(compatibility.memoryBudgetBytes)} Usable Budget)
                     </h4>
                   </div>
                 </div>

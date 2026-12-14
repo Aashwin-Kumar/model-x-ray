@@ -63,7 +63,12 @@ import type {
   RecommendedAlternative,
   VerifiedModelMetadata,
 } from "@/lib/analyzer/types";
-import { bytesToGiB } from "@/lib/analyzer/units";
+import {
+  bytesToGiB,
+  estimateCanonicalDownloadTimes,
+  formatMemoryAuto,
+  gibToBytes,
+} from "@/lib/analyzer/units";
 import { resolveModelOrigin } from "@/lib/origin-engine";
 import {
   getShortlist,
@@ -132,11 +137,41 @@ function getLicenseBadgeClasses(status: LicenseStatus): {
 function formatHeroFootprintParts(
   hardware: ModelXRayReport["hardware"]
 ): { primary: string; secondary: string | null } | null {
+  // Prefer canonical measured variants when available (zero flat-multiplier drift)
+  const variants = hardware.verifiedMetadata?.variants ?? [];
+  const measuredGgufQ4 = variants.find(
+    (v) => !v.isTheoretical && /Q4_K_M/i.test(v.precisionFormat)
+  );
+  const officialPrimary = variants.find((v) => v.id === "official-primary");
+  const theoreticalQ4 = variants.find((v) => v.id === "theoretical-q4");
+
+  if (officialPrimary && officialPrimary.weightMemoryBytes !== null && officialPrimary.weightMemoryBytes > 0) {
+    const primaryLabel = officialPrimary.precisionFormat.split(" ")[0] ?? "Native";
+    if (measuredGgufQ4 && measuredGgufQ4.weightMemoryBytes !== null && measuredGgufQ4.weightMemoryBytes > 0) {
+      return {
+        primary: `${formatMemoryAuto(measuredGgufQ4.weightMemoryBytes, 1)} Q4`,
+        secondary: `${formatMemoryAuto(officialPrimary.weightMemoryBytes, 1)} ${primaryLabel}`,
+      };
+    }
+    if (
+      hardware.workloadFamily === "llm" &&
+      theoreticalQ4 &&
+      theoreticalQ4.weightMemoryBytes !== null &&
+      theoreticalQ4.weightMemoryBytes > 0
+    ) {
+      return {
+        primary: `~${formatMemoryAuto(theoreticalQ4.weightMemoryBytes, 1)} Q4`,
+        secondary: `${formatMemoryAuto(officialPrimary.weightMemoryBytes, 1)} ${primaryLabel}`,
+      };
+    }
+    return {
+      primary: `${formatMemoryAuto(officialPrimary.weightMemoryBytes, 1)} ${primaryLabel}`,
+      secondary: null,
+    };
+  }
+
   const mem = hardware.memory;
   if (!mem) return null;
-
-  const fmtGb = (gb: number): string =>
-    gb < 1 ? gb.toFixed(2) : gb.toFixed(1).replace(/\.0$/, "");
 
   const fullPrecisionLabel = hardware.nativePrecision?.includes("BF16")
     ? "BF16"
@@ -147,13 +182,13 @@ function formatHeroFootprintParts(
 
   if (hasInt4Option && mem.int4Gb > 0) {
     return {
-      primary: `~${fmtGb(mem.int4Gb)} GB Q4`,
-      secondary: `~${fmtGb(mem.fp16Gb)} GB ${fullPrecisionLabel}`,
+      primary: `~${formatMemoryAuto(gibToBytes(mem.int4Gb), 1)} Q4`,
+      secondary: `~${formatMemoryAuto(gibToBytes(mem.fp16Gb), 1)} ${fullPrecisionLabel}`,
     };
   }
 
   return {
-    primary: `~${fmtGb(mem.fp16Gb)} GB ${fullPrecisionLabel}`,
+    primary: `~${formatMemoryAuto(gibToBytes(mem.fp16Gb), 1)} ${fullPrecisionLabel}`,
     secondary: null,
   };
 }
@@ -223,14 +258,6 @@ function parseBoundedScorePercent(
   return null;
 }
 
-function formatEtaSeconds(seconds: number): string {
-  if (seconds < 60) return `~${Math.max(1, Math.round(seconds))} sec`;
-  const mins = seconds / 60;
-  if (mins < 60) return `~${Math.max(1, Math.round(mins))} min`;
-  const hrs = mins / 60;
-  return `~${hrs.toFixed(1)} hr`;
-}
-
 function getTaskFitIcon(task: string, detail: string) {
   const text = `${task} ${detail}`.toLowerCase();
   if (/\b(image|vision|photo|picture|screenshot|ocr|visual|video|diagram)\b/.test(text)) {
@@ -293,12 +320,7 @@ interface DownloadEtaRow {
 
 function buildDownloadEtaRows(bytes: number | null): readonly DownloadEtaRow[] {
   if (!bytes || bytes <= 0) return [];
-  const bits = bytes * 8;
-  const rows: DownloadEtaRow[] = [
-    { label: "100 Mbps", eta: formatEtaSeconds(bits / 100_000_000) },
-    { label: "1 Gbps", eta: formatEtaSeconds(bits / 1_000_000_000) },
-  ];
-
+  let customDownlink: number | null = null;
   if (typeof navigator !== "undefined") {
     const conn = (
       navigator as Navigator & { connection?: { downlink?: number } }
@@ -308,11 +330,21 @@ function buildDownloadEtaRows(bytes: number | null): readonly DownloadEtaRow[] {
       Number.isFinite(conn.downlink) &&
       conn.downlink > 0
     ) {
-      rows.push({
-        label: `Your link (~${conn.downlink} Mbps)`,
-        eta: formatEtaSeconds(bits / (conn.downlink * 1_000_000)),
-      });
+      customDownlink = conn.downlink;
     }
+  }
+
+  const eta = estimateCanonicalDownloadTimes(bytes, customDownlink);
+  const rows: DownloadEtaRow[] = [
+    { label: "100 Mbps", eta: eta.at100Mbps },
+    { label: "1 Gbps", eta: eta.at1Gbps },
+  ];
+
+  if (customDownlink !== null && eta.atCustomLink) {
+    rows.push({
+      label: `Your link (~${customDownlink} Mbps)`,
+      eta: eta.atCustomLink,
+    });
   }
 
   return rows;
@@ -405,10 +437,10 @@ export function ReportDashboard({
     () =>
       hardwareInput
         ? normalizeHardwareInputForModel(
-            verifiedMeta,
-            report.hardware.workloadFamily,
-            hardwareInput
-          )
+          verifiedMeta,
+          report.hardware.workloadFamily,
+          hardwareInput
+        )
         : null,
     [verifiedMeta, report.hardware.workloadFamily, hardwareInput]
   );
@@ -417,11 +449,11 @@ export function ReportDashboard({
     () =>
       effectiveHardwareInput
         ? evaluateHardwareCompatibility(
-            verifiedMeta,
-            report.hardware.workloadFamily,
-            effectiveHardwareInput,
-            report.gated
-          )
+          verifiedMeta,
+          report.hardware.workloadFamily,
+          effectiveHardwareInput,
+          report.gated
+        )
         : null,
     [verifiedMeta, report.hardware.workloadFamily, effectiveHardwareInput, report.gated]
   );
@@ -496,7 +528,7 @@ export function ReportDashboard({
   const effectiveInstallId =
     userPickedInstallId ??
     (compatibility?.outcome === "not-recommended" &&
-    report.hostedInference.available
+      report.hostedInference.available
       ? "hosted-api"
       : undefined) ??
     report.installation[0]?.id ??
@@ -650,7 +682,7 @@ export function ReportDashboard({
                 )}
                 {report.taxonomy.baseModel &&
                   report.taxonomy.baseModel.toLowerCase() !==
-                    report.repoId.toLowerCase() && (
+                  report.repoId.toLowerCase() && (
                     <span className="group relative inline-flex items-center pl-1 text-xs font-medium text-[var(--text-muted)]">
                       <button
                         type="button"
@@ -752,11 +784,10 @@ export function ReportDashboard({
                   setInShortlist(res.active);
                   setShortlistCount(res.entries.length);
                 }}
-                className={`inline-flex min-w-[122px] cursor-pointer items-center justify-center gap-1.5 rounded-lg border px-3.5 py-2 text-sm font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-[var(--accent)] focus:ring-offset-2 focus:ring-offset-[var(--bg-card)] disabled:cursor-not-allowed disabled:opacity-45 ${
-                  inShortlist
+                className={`inline-flex min-w-[122px] cursor-pointer items-center justify-center gap-1.5 rounded-lg border px-3.5 py-2 text-sm font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-[var(--accent)] focus:ring-offset-2 focus:ring-offset-[var(--bg-card)] disabled:cursor-not-allowed disabled:opacity-45 ${inShortlist
                     ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
                     : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--border-hover)] hover:bg-[var(--bg-elevated)]"
-                }`}
+                  }`}
               >
                 {inShortlist ? (
                   <>
@@ -806,83 +837,83 @@ export function ReportDashboard({
             heroFootprint !== null ||
             (isLlmOrEmbeddingContextRelevant && report.taxonomy.contextWindow !== null) ||
             report.taxonomy.languages.length > 0) && (
-            <dl className="flex flex-wrap items-start gap-x-7 gap-y-3 border-t border-[var(--border-subtle)]/70 pt-3.5">
-              {report.hardware.parameterDisplay !== "Unknown" && (
-                <div className="min-w-0">
-                  <dt className="font-tech text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]">
-                    Size &amp; Precision
-                  </dt>
-                  <dd className="font-tech tabular-nums mt-0.5 flex flex-wrap items-baseline gap-x-1.5 text-sm">
-                    <span className="font-semibold text-[var(--text-primary)]">
-                      {report.hardware.parameterDisplay}
-                    </span>
-                    {report.hardware.isMoE &&
-                      report.hardware.activeParameterBillions && (
-                        <span className="text-xs text-[var(--accent-text)]">
-                          ({report.hardware.activeParameterBillions}B active)
-                        </span>
-                      )}
-                    {report.hardware.nativePrecision && (
-                      <span className="text-xs text-[var(--text-muted)]">
-                        {report.hardware.nativePrecision}
-                      </span>
-                    )}
-                  </dd>
-                </div>
-              )}
-
-              {heroFootprint && (
-                <div
-                  className="min-w-0"
-                  title="Rough memory footprint before hardware-specific KV cache and OS headroom"
-                >
-                  <dt className="font-tech text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]">
-                    Est. Memory
-                  </dt>
-                  <dd className="font-tech tabular-nums mt-0.5 flex flex-wrap items-baseline gap-x-1.5 text-sm">
-                    <span className="font-semibold text-[var(--text-primary)]">
-                      {heroFootprint.primary}
-                    </span>
-                    {heroFootprint.secondary && (
-                      <span className="text-xs text-[var(--text-muted)]">
-                        / {heroFootprint.secondary}
-                      </span>
-                    )}
-                  </dd>
-                </div>
-              )}
-
-              {isLlmOrEmbeddingContextRelevant &&
-                report.taxonomy.contextWindow && (
+              <dl className="flex flex-wrap items-start gap-x-7 gap-y-3 border-t border-[var(--border-subtle)]/70 pt-3.5">
+                {report.hardware.parameterDisplay !== "Unknown" && (
                   <div className="min-w-0">
                     <dt className="font-tech text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]">
-                      Max Context
+                      Size &amp; Precision
                     </dt>
                     <dd className="font-tech tabular-nums mt-0.5 flex flex-wrap items-baseline gap-x-1.5 text-sm">
                       <span className="font-semibold text-[var(--text-primary)]">
-                        {report.taxonomy.contextWindow.tokens.toLocaleString()} tokens
+                        {report.hardware.parameterDisplay}
                       </span>
-                      {report.hardware.workloadFamily === "llm" && (
+                      {report.hardware.isMoE &&
+                        report.hardware.activeParameterBillions && (
+                          <span className="text-xs text-[var(--accent-text)]">
+                            ({report.hardware.activeParameterBillions}B active)
+                          </span>
+                        )}
+                      {report.hardware.nativePrecision && (
                         <span className="text-xs text-[var(--text-muted)]">
-                          ({formatReadableWords(report.taxonomy.contextWindow.approxWords)})
+                          {report.hardware.nativePrecision}
                         </span>
                       )}
                     </dd>
                   </div>
                 )}
 
-              {report.taxonomy.languages.length > 0 && (
-                <div className="min-w-0">
-                  <dt className="font-tech text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]">
-                    Languages
-                  </dt>
-                  <dd className="mt-0.5 text-sm font-medium text-[var(--text-secondary)]">
-                    {report.taxonomy.languages.slice(0, 3).join(", ")}
-                  </dd>
-                </div>
-              )}
-            </dl>
-          )}
+                {heroFootprint && (
+                  <div
+                    className="min-w-0"
+                    title="Rough memory footprint before hardware-specific KV cache and OS headroom"
+                  >
+                    <dt className="font-tech text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]">
+                      Est. Memory
+                    </dt>
+                    <dd className="font-tech tabular-nums mt-0.5 flex flex-wrap items-baseline gap-x-1.5 text-sm">
+                      <span className="font-semibold text-[var(--text-primary)]">
+                        {heroFootprint.primary}
+                      </span>
+                      {heroFootprint.secondary && (
+                        <span className="text-xs text-[var(--text-muted)]">
+                          / {heroFootprint.secondary}
+                        </span>
+                      )}
+                    </dd>
+                  </div>
+                )}
+
+                {isLlmOrEmbeddingContextRelevant &&
+                  report.taxonomy.contextWindow && (
+                    <div className="min-w-0">
+                      <dt className="font-tech text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]">
+                        Max Context
+                      </dt>
+                      <dd className="font-tech tabular-nums mt-0.5 flex flex-wrap items-baseline gap-x-1.5 text-sm">
+                        <span className="font-semibold text-[var(--text-primary)]">
+                          {report.taxonomy.contextWindow.tokens.toLocaleString()} tokens
+                        </span>
+                        {report.hardware.workloadFamily === "llm" && (
+                          <span className="text-xs text-[var(--text-muted)]">
+                            ({formatReadableWords(report.taxonomy.contextWindow.approxWords)})
+                          </span>
+                        )}
+                      </dd>
+                    </div>
+                  )}
+
+                {report.taxonomy.languages.length > 0 && (
+                  <div className="min-w-0">
+                    <dt className="font-tech text-[10px] font-medium uppercase tracking-[0.1em] text-[var(--text-muted)]">
+                      Languages
+                    </dt>
+                    <dd className="mt-0.5 text-sm font-medium text-[var(--text-secondary)]">
+                      {report.taxonomy.languages.slice(0, 3).join(", ")}
+                    </dd>
+                  </div>
+                )}
+              </dl>
+            )}
         </div>
 
         {/* Top Measured Strip + Compact License Mini-Card (Collapsed 1px Grid) */}
@@ -1012,9 +1043,8 @@ export function ReportDashboard({
           <span className="font-tech inline-flex shrink-0 items-center gap-2 rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors group-hover:border-[var(--accent-border)] group-hover:text-[var(--accent-text)]">
             <span>{isAiExpanded ? "Hide" : "Explore"}</span>
             <ChevronDown
-              className={`h-4 w-4 transition-transform duration-200 ${
-                isAiExpanded ? "rotate-180" : ""
-              }`}
+              className={`h-4 w-4 transition-transform duration-200 ${isAiExpanded ? "rotate-180" : ""
+                }`}
               aria-hidden="true"
             />
           </span>
@@ -1178,25 +1208,25 @@ export function ReportDashboard({
                 {activeUnderstanding.unverifiedOrMissing.filter(
                   (item) => !/\b(config\.json|readme\.md|attention geometry)\b/i.test(item)
                 ).length > 0 && (
-                  <div className="mt-5 rounded-sm border border-[var(--border-subtle)] border-l-2 border-l-[var(--warn-text)] bg-[var(--bg-surface)]/70 p-3.5 text-xs leading-relaxed text-[var(--text-secondary)]">
-                    <p className="font-tech inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.1em] text-[var(--warn-text)]">
-                      <Info className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                      <span>Good to keep in mind</span>
-                    </p>
-                    <ul className="mt-2 space-y-1.5">
-                      {activeUnderstanding.unverifiedOrMissing
-                        .filter(
-                          (item) =>
-                            !/\b(config\.json|readme\.md|attention geometry)\b/i.test(item)
-                        )
-                        .map((item) => (
-                          <li key={item} className="leading-relaxed">
-                            {item}
-                          </li>
-                        ))}
-                    </ul>
-                  </div>
-                )}
+                    <div className="mt-5 rounded-sm border border-[var(--border-subtle)] border-l-2 border-l-[var(--warn-text)] bg-[var(--bg-surface)]/70 p-3.5 text-xs leading-relaxed text-[var(--text-secondary)]">
+                      <p className="font-tech inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.1em] text-[var(--warn-text)]">
+                        <Info className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>Good to keep in mind</span>
+                      </p>
+                      <ul className="mt-2 space-y-1.5">
+                        {activeUnderstanding.unverifiedOrMissing
+                          .filter(
+                            (item) =>
+                              !/\b(config\.json|readme\.md|attention geometry)\b/i.test(item)
+                          )
+                          .map((item) => (
+                            <li key={item} className="leading-relaxed">
+                              {item}
+                            </li>
+                          ))}
+                      </ul>
+                    </div>
+                  )}
               </article>
             </div>
 
@@ -1248,9 +1278,8 @@ export function ReportDashboard({
                     return (
                       <div
                         key={group.rawBenchmark}
-                        className={`${
-                          spanFullOnDesktop ? "md:col-span-2" : ""
-                        } flex flex-col justify-between bg-[var(--bg-card)] p-5`}
+                        className={`${spanFullOnDesktop ? "md:col-span-2" : ""
+                          } flex flex-col justify-between bg-[var(--bg-card)] p-5`}
                       >
                         <div>
                           {group.suite && (
@@ -1370,13 +1399,12 @@ export function ReportDashboard({
           </div>
 
           <div
-            className={`grid grid-cols-1 gap-5 ${
-              report.alternatives.length === 1
+            className={`grid grid-cols-1 gap-5 ${report.alternatives.length === 1
                 ? "md:grid-cols-1"
                 : report.alternatives.length === 2
                   ? "md:grid-cols-2"
                   : "md:grid-cols-3"
-            }`}
+              }`}
           >
             {report.alternatives.map((alt) => {
               const budgetGb = compatibility
@@ -1539,7 +1567,7 @@ export function ReportDashboard({
                 </dt>
                 <dd className="font-tech tabular-nums mt-1 text-sm font-semibold text-[var(--text-primary)]">
                   {report.hardware.memory
-                    ? `${report.hardware.memory.kvCache4kGb} GB`
+                    ? formatMemoryAuto(gibToBytes(report.hardware.memory.kvCache4kGb), 2)
                     : "N/A"}
                 </dd>
               </div>
@@ -1575,12 +1603,12 @@ export function ReportDashboard({
               <dd className="font-tech mt-1 text-sm font-semibold text-[var(--text-primary)]">
                 {report.hostedInference.providers.length > 0
                   ? report.hostedInference.providers
-                      .map((p) =>
-                        p.latencyMs
-                          ? `${p.provider} (${p.latencyMs}ms)`
-                          : p.provider
-                      )
-                      .join(", ")
+                    .map((p) =>
+                      p.latencyMs
+                        ? `${p.provider} (${p.latencyMs}ms)`
+                        : p.provider
+                    )
+                    .join(", ")
                   : "None active"}
               </dd>
             </div>

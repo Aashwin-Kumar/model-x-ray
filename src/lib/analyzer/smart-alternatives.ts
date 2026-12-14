@@ -54,6 +54,8 @@ export interface SmartAlternativeMatch {
   readonly verdictBadge: string;
   readonly performanceLabel: string | null;
   readonly estimatedTokPerSec: number | null;
+  readonly estimatedTokPerSecRange?: readonly [number, number] | null;
+  readonly speedDisplayText?: string | null;
   readonly downloads30d: number;
   readonly likes: number;
   readonly licenseBadge: string;
@@ -680,8 +682,8 @@ export function rankCandidatesForHardware(
       `uses ${evalResult.requiredMemoryGb} GB of your ${evalResult.usableMemoryGb} GB available ${evalResult.memoryKindLabel.toLowerCase()}`
     );
 
-    if (evalResult.estimatedTokPerSec !== null) {
-      whyParts.push(`est. ${evalResult.estimatedTokPerSec} tok/s`);
+    if (evalResult.speedDisplayText) {
+      whyParts.push(evalResult.speedDisplayText);
     }
 
     scored.push({
@@ -696,6 +698,8 @@ export function rankCandidatesForHardware(
       verdictBadge: evalResult.verdictBadge,
       performanceLabel: evalResult.performanceLabel,
       estimatedTokPerSec: evalResult.estimatedTokPerSec,
+      estimatedTokPerSecRange: evalResult.estimatedTokPerSecRange ?? null,
+      speedDisplayText: evalResult.speedDisplayText ?? null,
       downloads30d: downloads,
       likes,
       licenseBadge: candidateReport.license.badgeText,

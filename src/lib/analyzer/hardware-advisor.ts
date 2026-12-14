@@ -1,3 +1,10 @@
+import {
+  calculateCpuPrefillWarning,
+  calculateDecodeSpeedRange,
+  computeCanonicalOsReserveGiB,
+  findCanonicalDevicePreset,
+  type CpuPrefillWarning,
+} from "@/core/sizing-engine";
 import type {
   CompatibilityLevel,
   HardwareTierId,
@@ -124,8 +131,15 @@ export interface CustomHardwareEvaluation {
   readonly requiredMemoryGb: number | null;
   readonly headroomGb: number | null;
   readonly utilizationPercent: number | null;
-  /** Estimated generation speed for LLMs ONLY; null for embeddings/ASR/diffusion. */
+  /** Estimated generation speed midpoint for LLMs ONLY; null for embeddings/ASR/diffusion. */
   readonly estimatedTokPerSec: number | null;
+  /** Explicit `[min, max]` decode speed range backed by `@/core/sizing-engine`. */
+  readonly estimatedTokPerSecRange?: readonly [number, number] | null;
+  /** Honest range display e.g. `est. 9–16 tok/s (DDR4–DDR5 range)`. */
+  readonly speedDisplayText?: string | null;
+  readonly speedFormulaText?: string | null;
+  /** CPU Prefill (TTFT) warning when CPU-only + ctx >= 2048 + activeParams >= 3B. */
+  readonly cpuPrefillWarning?: CpuPrefillWarning | null;
   readonly performanceLabel: string | null;
   /** Estimated max context tokens that safely fit in remaining memory (LLMs only). */
   readonly safeContextTokens: number | null;
@@ -138,8 +152,8 @@ function roundOne(val: number): number {
 }
 
 /**
- * Computes realistic usable memory after OS / display / driver overhead: without
- * artificially taxing high-RAM systems (e.g. a 64 GB PC reserves ~4.5 GB for the OS, not 18 GB!).
+ * Computes realistic usable memory via `@/core/sizing-engine` (Single Source of Truth
+ * shared with X-Ray Diagnostic).
  */
 function computeUsableMemoryGb(spec: UserHardwareSpec): {
   totalPrimaryGb: number;
@@ -151,51 +165,54 @@ function computeUsableMemoryGb(spec: UserHardwareSpec): {
     return computeMobileUsableMemoryGb(raw, spec.mobileOs);
   }
 
-  switch (spec.platformId) {
-    case "standard-pc": {
-      // Headless Linux server reserves ~1.0 GB; desktop OS + GUI reserves ~3.5 GB on 8 GB systems
-      const osReserve = spec.headlessLinux
-        ? 1.0
-        : raw <= 8
-          ? 3.5
-          : raw <= 16
-            ? 4.0
-            : 5.0;
-      return {
-        totalPrimaryGb: raw,
-        usableGb: roundOne(Math.max(2.0, raw - osReserve)),
-      };
-    }
-    case "apple-silicon": {
-      // macOS Metal wired memory ceiling is ~75% on 8–16 GB Macs, ~82–86% on 36–192 GB Macs
-      const macOSReserve = raw <= 8 ? 2.6 : raw <= 16 ? 3.6 : Math.min(8.0, raw * 0.14);
-      return {
-        totalPrimaryGb: raw,
-        usableGb: roundOne(Math.max(2.5, raw - macOSReserve)),
-      };
-    }
-    case "gaming-gpu": {
-      // Desktop compositor + CUDA context reserves ~0.9–1.5 GB VRAM
-      const vramReserve = raw <= 8 ? 0.9 : raw <= 16 ? 1.2 : 1.5;
-      return {
-        totalPrimaryGb: raw,
-        usableGb: roundOne(Math.max(1.5, raw - vramReserve)),
-      };
-    }
-    case "workstation-cloud": {
-      const count = Math.max(1, spec.gpuCount ?? 1);
-      const totalVram = raw * count;
-      // Headless server CUDA/NCCL context overhead ~1.2 GB per GPU
-      const serverReserve = 1.2 * count;
-      return {
-        totalPrimaryGb: totalVram,
-        usableGb: roundOne(Math.max(4.0, totalVram - serverReserve)),
-      };
-    }
-  }
+  const count =
+    spec.platformId === "workstation-cloud"
+      ? Math.max(1, spec.gpuCount ?? 1)
+      : 1;
+  const totalPrimaryGb = raw * count;
+  const reserveMode =
+    spec.platformId === "workstation-cloud" || spec.headlessLinux
+      ? "headless"
+      : "desktop";
+  const memoryKind =
+    spec.platformId === "standard-pc"
+      ? "System RAM"
+      : spec.platformId === "apple-silicon"
+        ? "Unified Memory"
+        : "GPU VRAM";
+
+  const reserveGiB = computeCanonicalOsReserveGiB({
+    presetId:
+      spec.platformId === "workstation-cloud" && raw === 15
+        ? "cloud-colab-t4-15"
+        : spec.platformId === "standard-pc"
+          ? "cpu-intel-core"
+          : spec.platformId === "apple-silicon"
+            ? `apple-m-${spec.appleChipTier ?? "base"}`
+            : "gpu-custom",
+    platformId: spec.platformId,
+    memoryKind,
+    totalInstalledGiB: totalPrimaryGb,
+    gpuCount: count,
+    reserveMode,
+  });
+
+  const minFloor =
+    spec.platformId === "workstation-cloud"
+      ? 4.0
+      : spec.platformId === "apple-silicon"
+        ? 2.5
+        : spec.platformId === "gaming-gpu"
+          ? 1.5
+          : 2.0;
+
+  return {
+    totalPrimaryGb,
+    usableGb: roundOne(Math.max(minFloor, totalPrimaryGb - reserveGiB)),
+  };
 }
 
-export const CPU_SUSTAINED_EFFICIENCY = 0.75;
+export const CPU_SUSTAINED_EFFICIENCY = 0.55;
 
 export function getBytesPerParamForFormat(format: WeightQuantFormatId): number {
   switch (format) {
@@ -204,94 +221,148 @@ export function getBytesPerParamForFormat(format: WeightQuantFormatId): number {
     case "fp16":
       return 2.0;
     case "int8":
-      return 1.06;
+      return 1.0625;
     case "int4":
     case "mxfp4":
-      return 0.58;
+      return 0.60625;
     case "bitnet_1_58":
       return 0.22;
   }
 }
 
-/**
- * Pure SSOT MoE-aware autoregressive decode speed estimator.
- * - Memory capacity uses total_params (all experts resident in RAM/VRAM).
- * - Decode throughput uses active_params ?? total_params (bandwidth-bound on active weights + per-token KV read).
- */
-export function estimateDecodeTokPerSec(params: {
-  readonly totalParameterBillions: number;
-  readonly activeParameterBillions?: number | null;
-  readonly format: WeightQuantFormatId;
-  readonly sustainedBandwidthGbPerSec: number;
-  readonly kvCache4kGb?: number;
-}): number {
-  const effectiveParamsB = Math.max(
-    0.1,
-    params.activeParameterBillions ?? params.totalParameterBillions
-  );
-  const bytesPerParam = getBytesPerParamForFormat(params.format);
-  const activeWeightGb = Math.max(0.25, effectiveParamsB * bytesPerParam);
-  // Conservative per-token KV cache read overhead (~2K active context = 0.5x 4K KV footprint)
-  const kvReadGbPerToken = Math.max(0, (params.kvCache4kGb ?? 0) * 0.5);
-  const totalBytesReadPerTokenGb = activeWeightGb + kvReadGbPerToken;
-  return Math.min(
-    280,
-    Math.max(1, Math.round(params.sustainedBandwidthGbPerSec / totalBytesReadPerTokenGb))
-  );
-}
-
-function computeSustainedBandwidthGbPerSec(spec: UserHardwareSpec): number {
+function resolveCanonicalBandwidthSpec(spec: UserHardwareSpec): {
+  readonly bwMin: number;
+  readonly bwMax: number;
+  readonly effRange: readonly [number, number];
+  readonly isGenericRange: boolean;
+  readonly memoryType: string;
+  readonly gpuCount: number;
+} {
   if (spec.mobileMode) {
-    return resolveMobileProfileForRam(spec.primaryMemoryGb, spec.mobileOs)
-      .sustainedBandwidthGbPerSec;
+    const mobile = resolveMobileProfileForRam(spec.primaryMemoryGb, spec.mobileOs);
+    return {
+      bwMin: mobile.bandwidthGBpsMin,
+      bwMax: mobile.bandwidthGBpsMax,
+      effRange: mobile.efficiencyFactorRange,
+      isGenericRange: true,
+      memoryType: "LPDDR5 / LPDDR5X Mobile",
+      gpuCount: 1,
+    };
   }
+
   if (
     typeof spec.bandwidthGbPerSec === "number" &&
     Number.isFinite(spec.bandwidthGbPerSec) &&
     spec.bandwidthGbPerSec > 0
   ) {
-    return spec.platformId === "standard-pc"
-      ? spec.bandwidthGbPerSec * CPU_SUSTAINED_EFFICIENCY
-      : spec.bandwidthGbPerSec;
+    const isCpu = spec.platformId === "standard-pc";
+    return {
+      bwMin: spec.bandwidthGbPerSec,
+      bwMax: spec.bandwidthGbPerSec,
+      effRange: isCpu ? [0.55, 0.72] : [0.68, 0.82],
+      isGenericRange: false,
+      memoryType: isCpu ? "Specified System RAM" : "Specified Memory Bus",
+      gpuCount: Math.max(1, spec.gpuCount ?? 1),
+    };
   }
+
   switch (spec.platformId) {
     case "standard-pc": {
-      // Theoretical dual-channel DDR4 (~40 GB/s) vs DDR5 (~76 GB/s) × realistic 75% sustained CPU efficiency
-      const theoreticalCpuGbPerSec = spec.cpuMemoryGen === "ddr4" ? 40 : 76;
-      return theoreticalCpuGbPerSec * CPU_SUSTAINED_EFFICIENCY;
+      if (spec.cpuMemoryGen === "ddr4") {
+        return {
+          bwMin: 25,
+          bwMax: 42,
+          effRange: [0.45, 0.65],
+          isGenericRange: true,
+          memoryType: "DDR4-3200",
+          gpuCount: 1,
+        };
+      }
+      if (spec.cpuMemoryGen === "ddr5") {
+        return {
+          bwMin: 40,
+          bwMax: 65,
+          effRange: [0.45, 0.65],
+          isGenericRange: true,
+          memoryType: "DDR5-4800",
+          gpuCount: 1,
+        };
+      }
+      // Generic unknown CPU RAM tier -> realistic DDR4–DDR5 bounds (25–55 GB/s)
+      const preset = findCanonicalDevicePreset("cpu-intel-core")!;
+      return {
+        bwMin: preset.bandwidthGBpsMin ?? 25,
+        bwMax: preset.bandwidthGBpsMax ?? 55,
+        effRange: preset.efficiencyFactorRange,
+        isGenericRange: true,
+        memoryType: preset.memoryType,
+        gpuCount: 1,
+      };
     }
     case "apple-silicon": {
-      switch (spec.appleChipTier) {
-        case "ultra":
-          return 620;
-        case "max":
-          return 340;
-        case "pro":
-          return 185;
-        default:
-          return 100;
-      }
+      const presetId =
+        spec.appleChipTier === "ultra"
+          ? "apple-m-ultra"
+          : spec.appleChipTier === "max"
+            ? "apple-m-max"
+            : spec.appleChipTier === "pro"
+              ? "apple-m-pro"
+              : "apple-m-base";
+      const preset = findCanonicalDevicePreset(presetId)!;
+      return {
+        bwMin: preset.bandwidthGBpsMin ?? 100,
+        bwMax: preset.bandwidthGBpsMax ?? 120,
+        effRange: preset.efficiencyFactorRange,
+        isGenericRange: false,
+        memoryType: preset.memoryType,
+        gpuCount: 1,
+      };
     }
     case "gaming-gpu": {
       const vram = spec.primaryMemoryGb;
-      if (vram >= 32) return 1100; // RTX 5090 / Pro class
-      if (vram >= 24) return 760; // RTX 3090 / 4090 / 7900 XTX
-      if (vram >= 16) return 460; // RTX 4070 Ti S / 4080 / 7800 XT
-      if (vram >= 12) return 340; // RTX 3060 12G / 4070
-      return 240; // 6–8 GB consumer GPU
+      const presetId =
+        vram >= 32
+          ? "gpu-rtx-5090-32"
+          : vram >= 24
+            ? "gpu-rtx-4090-24"
+            : vram >= 16
+              ? "gpu-rtx-4080-16"
+              : vram >= 12
+                ? "gpu-rtx-4070-12"
+                : "gpu-rtx-4060-8";
+      const preset = findCanonicalDevicePreset(presetId)!;
+      return {
+        bwMin: preset.bandwidthGBpsMin ?? 256,
+        bwMax: preset.bandwidthGBpsMax ?? 272,
+        effRange: preset.efficiencyFactorRange,
+        isGenericRange: false,
+        memoryType: preset.memoryType,
+        gpuCount: 1,
+      };
     }
     case "workstation-cloud": {
       const count = Math.max(1, spec.gpuCount ?? 1);
-      const perCard =
-        spec.primaryMemoryGb >= 140
-          ? 3200 // H200
-          : spec.primaryMemoryGb >= 80
-            ? 1550 // A100 / H100
-            : spec.primaryMemoryGb >= 48
-              ? 680 // L40S / A6000
-              : 550; // L4 / A10G
-      // Multi-GPU tensor parallel scales at ~82% per-card efficiency
-      return Math.round(perCard * (count === 1 ? 1 : count * 0.82));
+      const presetId =
+        spec.primaryMemoryGb >= 180
+          ? "cloud-b200-192"
+          : spec.primaryMemoryGb >= 140
+            ? "cloud-h200-141"
+            : spec.primaryMemoryGb >= 80
+              ? "cloud-h100-80"
+              : spec.primaryMemoryGb >= 48
+                ? "cloud-l40s-48"
+                : spec.primaryMemoryGb <= 15
+                  ? "cloud-colab-t4-15"
+                  : "cloud-l4-24";
+      const preset = findCanonicalDevicePreset(presetId)!;
+      return {
+        bwMin: preset.bandwidthGBpsMin ?? 280,
+        bwMax: preset.bandwidthGBpsMax ?? 320,
+        effRange: preset.efficiencyFactorRange,
+        isGenericRange: false,
+        memoryType: preset.memoryType,
+        gpuCount: count,
+      };
     }
   }
 }
@@ -405,13 +476,6 @@ function formatHumanPrecisionOption(
     title: "16-bit Full Precision",
     description: "Original uncompressed model weights",
   };
-}
-
-function formatPerformanceLabel(tokPerSec: number): string {
-  if (tokPerSec >= 45) return `${tokPerSec} tok/s (Instant)`;
-  if (tokPerSec >= 18) return `${tokPerSec} tok/s (Smooth)`;
-  if (tokPerSec >= 8) return `${tokPerSec} tok/s (Readable, steady)`;
-  return `${tokPerSec} tok/s (Slow)`;
 }
 
 /**
@@ -552,21 +616,54 @@ export function evaluateCustomHardware(
     };
   }
 
-  // Case B: Model fits! Pick the optimal precision considering BOTH memory headroom & speed
-  const bandwidth = computeSustainedBandwidthGbPerSec(spec);
+  // Case B: Model fits! Pick the optimal precision considering BOTH memory headroom & speed.
+  // Smart Quantization Default: on CPU-only systems with <= 16 GiB RAM (or mobile), ALWAYS prefer
+  // Q4_K_M (best speed-per-quality & swap safety) over Q8_0 for models > 0.8B. Never bump a 1.7B
+  // model up to Q8_0 where it rivals a 4B Q4_K_M model's footprint!
+  const bwSpec = resolveCanonicalBandwidthSpec(spec);
+  const totalParamsB = report.hardware.parameterBillions ?? 1;
   const activeBillions =
     report.hardware.activeParameterBillions ??
     report.hardware.parameterBillions ??
     1;
+  const kv4kBytesForEval = Math.round((memory.kvCache4kGb ?? 0) * 1024 ** 3);
 
-  const comfortableOption = optionsDesc.find((opt) => {
-    if (opt.totalGb > usableGb * 0.84) return false;
-    if (family !== "llm" || opt.id === smallestOption.id) return true;
-    const bpp =
-      opt.id === "fp32" ? 4.0 : opt.id === "fp16" ? 2.0 : opt.id === "int8" ? 1.05 : 0.58;
-    const estSpeed = bandwidth / Math.max(0.25, activeBillions * bpp);
-    return estSpeed >= 18;
-  });
+  const preferQ4OnConstrainedCpu =
+    family === "llm" &&
+    (spec.mobileMode ||
+      (spec.platformId === "standard-pc" && totalPrimaryGb <= 16)) &&
+    totalParamsB > 0.8;
+
+  const comfortableOption = preferQ4OnConstrainedCpu
+    ? smallestOption
+    : optionsDesc.find((opt) => {
+        if (opt.totalGb > usableGb * 0.84) return false;
+        if (family !== "llm" || opt.id === smallestOption.id) return true;
+        const bpp =
+          opt.id === "fp32"
+            ? 4.0
+            : opt.id === "fp16"
+              ? 2.0
+              : opt.id === "int8"
+                ? 1.0625
+                : 0.60625;
+        const candRange = calculateDecodeSpeedRange({
+          bandwidthGBpsMin: bwSpec.bwMin,
+          bandwidthGBpsMax: bwSpec.bwMax,
+          efficiencyFactorRange: bwSpec.effRange,
+          memoryType: bwSpec.memoryType,
+          isGenericBandwidthRange: bwSpec.isGenericRange,
+          residentWeightBytes: Math.round(totalParamsB * 1e9 * bpp),
+          totalParameters: Math.round(totalParamsB * 1e9),
+          activeParameters: Math.round(activeBillions * 1e9),
+          kvCacheBytes: kv4kBytesForEval,
+          gpuCount: bwSpec.gpuCount,
+        });
+        const estMid = candRange
+          ? (candRange.tokPerSecMin + candRange.tokPerSecMax) / 2
+          : 0;
+        return estMid >= 18;
+      });
 
   const chosen =
     comfortableOption ??
@@ -685,13 +782,37 @@ export function evaluateCustomHardware(
               ? "int8"
               : "int4";
 
-  const estimatedTokPerSec = estimateDecodeTokPerSec({
-    totalParameterBillions: report.hardware.parameterBillions ?? activeBillions,
-    activeParameterBillions: report.hardware.activeParameterBillions,
-    format: chosenFormatId,
-    sustainedBandwidthGbPerSec: bandwidth,
-    kvCache4kGb: memory.kvCache4kGb,
+  const bytesPerParam = getBytesPerParamForFormat(chosenFormatId);
+  const residentWeightBytes = Math.round(totalParamsB * 1e9 * bytesPerParam);
+  const kv4kBytes = Math.round((memory.kvCache4kGb ?? 0) * 1024 ** 3);
+  const speedRange = calculateDecodeSpeedRange({
+    bandwidthGBpsMin: bwSpec.bwMin,
+    bandwidthGBpsMax: bwSpec.bwMax,
+    efficiencyFactorRange: bwSpec.effRange,
+    memoryType: bwSpec.memoryType,
+    isGenericBandwidthRange: bwSpec.isGenericRange,
+    residentWeightBytes,
+    totalParameters: Math.round(totalParamsB * 1e9),
+    activeParameters: Math.round(activeBillions * 1e9),
+    kvCacheBytes: kv4kBytes,
+    gpuCount: bwSpec.gpuCount,
   });
+
+  const estimatedTokPerSec = speedRange
+    ? Math.round((speedRange.tokPerSecMin + speedRange.tokPerSecMax) / 2)
+    : null;
+
+  const cpuPrefillWarning = calculateCpuPrefillWarning({
+    isCpuOnly: spec.platformId === "standard-pc",
+    contextTokens: 4096,
+    activeParameterBillions: activeBillions,
+  });
+
+  const estimatedTokPerSecRange: readonly [number, number] | null = speedRange
+    ? [speedRange.tokPerSecMin, speedRange.tokPerSecMax]
+    : null;
+  const speedDisplayText = speedRange?.displayText ?? null;
+  const speedFormulaText = speedRange?.formulaText ?? null;
 
   let safeContextTokens: number | null = null;
   if (memory.kvCache4kGb > 0) {
@@ -705,11 +826,11 @@ export function evaluateCustomHardware(
   let verdictBadge: string;
   let headline: string;
 
-  if (estimatedTokPerSec >= 35 && utilizationPercent <= 84) {
+  if ((estimatedTokPerSec ?? 0) >= 35 && utilizationPercent <= 84) {
     level = "instant";
     verdictBadge = "Compatible · Fast";
     headline = "Runs effortlessly on your system";
-  } else if (estimatedTokPerSec >= 14) {
+  } else if ((estimatedTokPerSec ?? 0) >= 14) {
     level = "smooth";
     verdictBadge = "Compatible · Smooth";
     headline = "Runs smoothly on your system";
@@ -739,7 +860,11 @@ export function evaluateCustomHardware(
     headroomGb,
     utilizationPercent,
     estimatedTokPerSec,
-    performanceLabel: formatPerformanceLabel(estimatedTokPerSec),
+    estimatedTokPerSecRange,
+    speedDisplayText,
+    speedFormulaText,
+    cpuPrefillWarning,
+    performanceLabel: speedDisplayText,
     safeContextTokens,
     recommendedInstallId: pickLocalInstallId(),
     formatOptions,

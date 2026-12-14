@@ -226,11 +226,16 @@ export function extractContextWindow(
     return null;
   }
 
+  // Prefer nested text_config / language_config (VLMs like Qwen3.5, Qwen4, Gemma 3) before top-level keys
   const candidates: ReadonlyArray<readonly [string, number | undefined]> = [
-    ["max_position_embeddings", config.max_position_embeddings],
     ["text_config.max_position_embeddings", config.text_config?.max_position_embeddings],
-    ["seq_length", config.seq_length],
+    ["language_config.max_position_embeddings", config.language_config?.max_position_embeddings],
     ["text_config.seq_length", config.text_config?.seq_length],
+    ["language_config.seq_length", config.language_config?.seq_length],
+    ["text_config.model_max_length", config.text_config?.model_max_length],
+    ["language_config.model_max_length", config.language_config?.model_max_length],
+    ["max_position_embeddings", config.max_position_embeddings],
+    ["seq_length", config.seq_length],
     ["max_seq_len", config.max_seq_len],
     ["n_positions", config.n_positions],
     ["model_max_length", config.model_max_length],
@@ -369,7 +374,12 @@ function inferPipelineFromArchitecture(
     if (type.includes("whisper") || arch.includes("whisper")) {
       return "automatic-speech-recognition";
     }
-    if (config?.text_config || arch.includes("vl") || arch.includes("vision")) {
+    if (
+      config?.text_config ||
+      config?.language_config ||
+      arch.includes("vl") ||
+      arch.includes("vision")
+    ) {
       return "image-text-to-text";
     }
     return "text2text-generation";

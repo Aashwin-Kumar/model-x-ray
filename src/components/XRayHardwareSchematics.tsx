@@ -1,5 +1,6 @@
 "use client";
 
+import { findCanonicalDevicePreset } from "@/core/sizing-engine";
 import type { HardwareTierId } from "@/lib/analyzer/types";
 import {
   detectClientOsFromNavigator,
@@ -106,9 +107,9 @@ function classifyRendererString(
     };
   }
 
-  // 3. Datacenter / Workstation NVIDIA
-  if (/\b(b200|h200|h100|a100|l40s|rtx 6000|a10g|nvidia l4)\b/i.test(lower)) {
-    const presetId = lower.includes("b200")
+  // 3. Datacenter / Workstation NVIDIA (including Turing T4 -> canonical cloud-colab-t4-15)
+  if (/\b(b200|h200|h100|a100|l40s|rtx 6000|a10g|nvidia l4|tesla t4|nvidia t4)\b/i.test(lower)) {
+    const rawPresetId = lower.includes("b200")
       ? "cloud-b200-192"
       : lower.includes("h200")
         ? "cloud-h200-141"
@@ -116,7 +117,10 @@ function classifyRendererString(
           ? "cloud-h100-80"
           : lower.includes("l40s") || lower.includes("6000")
             ? "cloud-l40s-48"
-            : "cloud-l4-24";
+            : /\b(tesla t4|nvidia t4)\b/i.test(lower)
+              ? "cloud-colab-t4-15"
+              : "cloud-l4-24";
+    const presetId = findCanonicalDevicePreset(rawPresetId)?.id ?? "cloud-l4-24";
     return {
       architectureLabel: "NVIDIA Datacenter GPU",
       rendererSummary: cleanLabel || "NVIDIA Datacenter GPU",

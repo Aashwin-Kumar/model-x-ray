@@ -125,7 +125,11 @@ export function AdvisorResultsPanel({
         parameterDisplay: rec.parameterDisplay,
         requiredMemoryGb: rec.requiredMemoryGb,
         usableMemoryGb: rec.usableMemoryGb,
+        totalMemoryGb: rec.totalSystemMemoryGb ?? null,
         estTokPerSec: rec.estTokPerSec,
+        estTokPerSecRange: rec.estTokPerSecRange ?? null,
+        speedDisplayText: rec.speedDisplayText ?? null,
+        cpuPrefillWarning: rec.cpuPrefillWarning?.detail ?? null,
         precisionLabel: rec.evaluatedFormat.precisionLabel,
         licenseDisplayName: rec.licenseDisplayName,
         originLabel: rec.origin.label,
@@ -357,9 +361,10 @@ export function AdvisorResultsPanel({
               const isSelected = rec.repoId === activePick.repoId;
               const isWinner = idx === 0;
               const speed =
-                rec.estTokPerSec !== null
+                rec.speedDisplayText ??
+                (rec.estTokPerSec !== null
                   ? `est. ${rec.estTokPerSec} tok/s`
-                  : extractSpeedNote(rec.hardwareSummary);
+                  : extractSpeedNote(rec.hardwareSummary));
 
               return (
                 <a
@@ -389,6 +394,11 @@ export function AdvisorResultsPanel({
                         >
                           {getRankTag(idx)}
                         </span>
+                        {rec.slotRole && (
+                          <span className="font-tech hidden truncate rounded-xs bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] sm:inline-block">
+                            {rec.slotRole}
+                          </span>
+                        )}
                         {rec.origin.code !== "UNKNOWN" && (
                           <span className="font-tech rounded-xs bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)]">
                             {rec.origin.code}
@@ -465,18 +475,21 @@ export function AdvisorResultsPanel({
                             unit="GB"
                             compact
                           />
-                          <div className="flex items-baseline justify-between gap-2 text-[11px]">
+                          <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 text-[11px]">
                             <span
                               className={`truncate ${
-                                rec.concurrencyWarning
+                                rec.concurrencyWarning || rec.cpuPrefillWarning
                                   ? "text-[#f5b72a]"
                                   : "text-[var(--text-secondary)]"
                               }`}
                             >
-                              {rec.plainEnglish.headroomLabel ?? "Fits hardware"}
+                              {rec.cpuPrefillWarning
+                                ? rec.cpuPrefillWarning.badgeLabel
+                                : rec.plainEnglish.headroomLabel ?? "Fits hardware"}
                             </span>
                             <span className="font-tech shrink-0 tabular-nums text-[var(--text-muted)]">
-                              ~{rec.evaluatedFormat.memoryGb}/{rec.usableMemoryGb} GB
+                              {rec.evaluatedFormat.memoryGb} GB used of {rec.usableMemoryGb} GB usable (
+                              {rec.totalSystemMemoryGb ?? rec.usableMemoryGb} GB total)
                             </span>
                           </div>
                         </>
@@ -585,7 +598,8 @@ export function AdvisorResultsPanel({
                   <span className="text-[var(--accent-text)]">
                     Inspecting {getRankTag(activeIndex)}
                   </span>
-                  {activePick.zeroInternetReady && (
+                  {activePick.zeroInternetReady &&
+                  !/offline/i.test(activePick.deploymentMethod) ? (
                     <span
                       title="Works completely offline after download (no internet connection required)"
                       className="inline-flex items-center gap-1 rounded-xs bg-[var(--accent-soft)] px-1.5 py-0.5 font-medium text-[var(--accent-text)]"
@@ -593,14 +607,29 @@ export function AdvisorResultsPanel({
                       <ShieldCheck className="h-3 w-3" aria-hidden="true" />
                       Runs Offline
                     </span>
-                  )}
-                  <span className="rounded-xs bg-[var(--bg-surface)] px-1.5 py-0.5 text-[var(--text-secondary)]">
+                  ) : null}
+                  <span className="inline-flex items-center gap-1 rounded-xs bg-[var(--accent-soft)] px-1.5 py-0.5 font-medium text-[var(--accent-text)]">
+                    {activePick.zeroInternetReady && (
+                      <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+                    )}
                     {activePick.deploymentMethod}
                   </span>
+                  {activePick.cpuPrefillWarning && (
+                    <span className="inline-flex items-center gap-1 rounded-xs border border-[#f5b72a]/45 bg-[#f5b72a]/12 px-1.5 py-0.5 font-semibold text-[#f5b72a]">
+                      <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+                      {activePick.cpuPrefillWarning.badgeLabel}
+                    </span>
+                  )}
                 </div>
                 <h2 className="break-words [overflow-wrap:anywhere] text-xl font-semibold tracking-tight text-[var(--text-primary)] sm:text-2xl">
                   {activePick.modelName}
                 </h2>
+                {activePick.cpuPrefillWarning && (
+                  <p className="flex items-start gap-2 rounded-xs border border-[#f5b72a]/35 bg-[#f5b72a]/10 px-3 py-1.5 text-xs text-[#f5b72a]">
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>{activePick.cpuPrefillWarning.detail}</span>
+                  </p>
+                )}
                 {activePick.concurrencyWarning && (
                   <p className="flex items-start gap-2 rounded-xs border border-[#f5b72a]/35 bg-[#f5b72a]/10 px-3 py-1.5 text-xs text-[#f5b72a]">
                     <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -749,17 +778,23 @@ export function AdvisorResultsPanel({
                       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-tech text-xs tabular-nums text-[var(--text-secondary)]">
                         <span>
                           <strong className="font-semibold text-[var(--text-primary)]">
-                            ~{activePick.evaluatedFormat.memoryGb} GB
+                            {activePick.evaluatedFormat.memoryGb} GB used
                           </strong>{" "}
                           of {activePick.usableMemoryGb} GB usable (
+                          {activePick.totalSystemMemoryGb} GB total ·{" "}
                           {activePick.evaluatedFormat.precisionLabel})
                         </span>
-                        {activePick.estTokPerSec !== null && (
+                        {(activePick.speedDisplayText ||
+                          activePick.estTokPerSec !== null) && (
                           <span
-                            title={`Bandwidth-bound decode estimate: memory bus bandwidth ÷ ~${activePick.weightsMemoryGb ?? activePick.requiredMemoryGb} GB active weights ≈ ${activePick.estTokPerSec} tok/s`}
+                            title={
+                              activePick.speedFormulaText ??
+                              `Bandwidth-bound decode estimate: memory bus bandwidth ÷ active weights`
+                            }
                             className="cursor-help border-b border-dotted border-[var(--accent-border)] text-[var(--accent-text)]"
                           >
-                            est. {activePick.estTokPerSec} tok/s
+                            {activePick.speedDisplayText ??
+                              `est. ${activePick.estTokPerSec} tok/s`}
                           </span>
                         )}
                         {activePick.safeContextTokens !== null && (
@@ -1233,9 +1268,10 @@ export function AdvisorResultsPanel({
                 const isWinner = idx === 0;
                 const isExpanded = expandedTableRepo === rec.repoId;
                 const speed =
-                  rec.estTokPerSec !== null
+                  rec.speedDisplayText ??
+                  (rec.estTokPerSec !== null
                     ? `est. ${rec.estTokPerSec} tok/s`
-                    : extractSpeedNote(rec.hardwareSummary);
+                    : extractSpeedNote(rec.hardwareSummary));
 
                 return (
                   <Fragment key={rec.repoId}>
@@ -1343,7 +1379,8 @@ export function AdvisorResultsPanel({
                               compact
                             />
                             <p className="font-tech text-[10px] tabular-nums text-[var(--text-muted)]">
-                              ~{rec.requiredMemoryGb}/{rec.usableMemoryGb} GB
+                              {rec.requiredMemoryGb} GB used of {rec.usableMemoryGb} GB usable (
+                              {rec.totalSystemMemoryGb ?? rec.usableMemoryGb} GB total)
                               {speed ? ` · ${speed}` : ""}
                             </p>
                           </div>

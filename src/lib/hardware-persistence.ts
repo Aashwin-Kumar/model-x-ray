@@ -168,7 +168,9 @@ function normalizeHardwareInput(raw: {
   const reserveMode: "desktop" | "headless" =
     raw.reserveMode === "headless" || raw.reserveMode === "1" || raw.reserveMode === true
       ? "headless"
-      : "desktop";
+      : raw.reserveMode === "desktop" || raw.reserveMode === "0" || raw.reserveMode === false
+        ? "desktop"
+        : preset.defaultEnvironment;
 
   const osFamily: ClientOsFamily | undefined =
     typeof raw.osFamily === "string" &&
@@ -264,7 +266,12 @@ export function parseHardwareFromSearchParams(
     pcSystemRamGiB: params.get("sysram"),
     gpuCount: params.get("gpus"),
     unlockWiredLimit: params.get("wired"),
-    reserveMode: params.get("headless") === "1" ? "headless" : "desktop",
+    reserveMode:
+      params.get("headless") === "1"
+        ? "headless"
+        : params.get("headless") === "0"
+          ? "desktop"
+          : undefined,
     osFamily: params.get("os"),
   });
 }

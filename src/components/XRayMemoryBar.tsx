@@ -18,10 +18,14 @@ interface XRayMemoryBarProps {
   readonly runtimeBuffers?: number;
   /** Unit label ("GiB" for byte-exact Analyzer, "GB" for Advisor). */
   readonly unit: "GiB" | "GB";
+  /** Label for the physical memory pool (e.g. "RAM", "VRAM", "Unified Memory") so total is never mislabeled "budget". */
+  readonly memoryKindLabel?: string;
   /** Label for the hatched OS/wired zone. */
   readonly osLabel?: string;
   /** Label for the KV cache zone (e.g. "KV at 8K"). */
   readonly kvLabel?: string;
+  /** Optional pre-formatted exact MiB/GiB label for small KV values (e.g. `224 MiB`). */
+  readonly kvExactDisplay?: string;
   /** Compact mode for dense comparison rows. */
   readonly compact?: boolean;
   /** Optional Desktop vs Headless OS reserve toggle rendered next to OS reserve. */
@@ -33,6 +37,14 @@ function fmt(val: number): string {
   if (val >= 100) return String(Math.round(val));
   const rounded = Math.round(val * 10) / 10;
   return Number.isInteger(rounded) ? `${rounded}.0` : String(rounded);
+}
+
+function fmtUnit(val: number, unit: "GiB" | "GB"): string {
+  if (unit === "GiB" && val > 0 && val < 1) {
+    const mib = Math.round(val * 1024);
+    if (mib > 0) return `${mib.toLocaleString("en-US")} MiB`;
+  }
+  return `${fmt(val)} ${unit}`;
 }
 
 function buildScaleTicks(maxScale: number): readonly number[] {
@@ -59,8 +71,10 @@ export function XRayMemoryBar({
   kvCache,
   runtimeBuffers = 0,
   unit,
-  osLabel = "OS & system reserve",
+  memoryKindLabel = "RAM/VRAM",
+  osLabel = "OS Reserve",
   kvLabel = "KV cache",
+  kvExactDisplay,
   compact = false,
   reserveMode,
   onToggleReserveMode,
@@ -220,7 +234,7 @@ export function XRayMemoryBar({
           {overflowPct > 0 && (
             <div
               onMouseEnter={() => setHoveredSegment("overflow")}
-              title={`Exceeds ${fmt(safeInstalled)} ${unit} usable budget by +${fmt(overflowAmount)} ${unit}`}
+              title={`Exceeds ${fmt(safeInstalled)} ${unit} Total ${memoryKindLabel} by +${fmt(overflowAmount)} ${unit}`}
               className={`mxr-overflow-stripes h-full cursor-default transition-[width,opacity,filter] duration-150 ease-out ${segStateClass("overflow")}`}
               style={{ width: `${overflowPct}%` }}
             />
@@ -228,7 +242,7 @@ export function XRayMemoryBar({
           {isOverflow && (
             <div
               aria-hidden="true"
-              title={`100% budget limit (${fmt(safeInstalled)} ${unit})`}
+              title={`Total ${memoryKindLabel} (${fmt(safeInstalled)} ${unit})`}
               className="pointer-events-none absolute inset-y-0 z-10 border-r-2 border-dashed border-[var(--oom-line)] transition-[left] duration-150 ease-out"
               style={{ left: `${installedCeilingPct}%` }}
             />
@@ -239,7 +253,7 @@ export function XRayMemoryBar({
         {isOverflow && (
           <div className="mt-1 flex items-center justify-between gap-2 text-[10px] font-tech tabular-nums">
             <span className="text-[var(--text-muted)]">
-              Dashed line = 100% budget ({fmt(safeInstalled)} {unit})
+              Dashed line = Total {memoryKindLabel} ({fmt(safeInstalled)} {unit})
             </span>
             <span className="rounded-xs bg-[var(--oom-soft)] px-1.5 py-0.5 font-semibold text-[var(--oom-text)]">
               +{fmt(overflowAmount)} {unit} over
@@ -343,7 +357,7 @@ export function XRayMemoryBar({
             <span>
               {kvLabel}{" "}
               <span className="whitespace-nowrap text-[var(--text-primary)]">
-                {fmt(safeKv)} {unit}
+                {kvExactDisplay ?? fmtUnit(safeKv, unit)}
               </span>
             </span>
           </span>
@@ -358,7 +372,7 @@ export function XRayMemoryBar({
             <span>
               Buffers{" "}
               <span className="whitespace-nowrap text-[var(--text-primary)]">
-                {fmt(safeBuf)} {unit}
+                {fmtUnit(safeBuf, unit)}
               </span>
             </span>
           </span>
@@ -371,7 +385,7 @@ export function XRayMemoryBar({
           >
             <span className="mxr-overflow-stripes inline-block h-2.5 w-2.5 shrink-0 border border-[var(--oom-line)]" />
             <span className="whitespace-nowrap font-semibold">
-              +{fmt(overflowAmount)} {unit} over {fmt(safeInstalled)} {unit} cap
+              +{fmt(overflowAmount)} {unit} over {fmt(safeInstalled)} {unit} Total {memoryKindLabel}
             </span>
           </span>
         ) : (
@@ -381,7 +395,7 @@ export function XRayMemoryBar({
           >
             <span className="inline-block h-2.5 w-2.5 shrink-0 border border-[var(--border-subtle)] bg-[var(--bg-canvas)]" />
             <span className="whitespace-nowrap">
-              {fmt(freeHeadroom)} {unit} free
+              Free Headroom ({fmt(freeHeadroom)} {unit})
             </span>
           </span>
         )}

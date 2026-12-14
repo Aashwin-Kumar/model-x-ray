@@ -210,9 +210,9 @@ export async function analyzeModel(
           fetchHfModelBundle(repoId),
           fetchHfAuthorAvatar(repoId.split("/")[0] ?? ""),
         ]);
-        const { metadata, config, readme } = bundle;
+        const { metadata, config, readme, binaryInspection } = bundle;
 
-        const hardware = analyzeHardware(repoId, metadata, config);
+        const hardware = analyzeHardware(repoId, metadata, config, binaryInspection);
         const license = analyzeLicense(metadata);
         const readmeAnalysis = parseReadme(readme);
         const taxonomy = analyzeTaxonomy(
@@ -442,9 +442,9 @@ export async function analyzeModelUnderstandingOnly(
 
   try {
     const bundle = await fetchHfModelBundle(repoId);
-    const { metadata, config, readme } = bundle;
+    const { metadata, config, readme, binaryInspection } = bundle;
 
-    const hardware = analyzeHardware(repoId, metadata, config);
+    const hardware = analyzeHardware(repoId, metadata, config, binaryInspection);
     const license = analyzeLicense(metadata);
     const readmeAnalysis = parseReadme(readme);
     const taxonomy = analyzeTaxonomy(

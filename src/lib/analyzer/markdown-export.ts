@@ -12,8 +12,16 @@ export function formatReportAsMarkdown(
   lines.push(`# Model X-Ray: ${report.repoId}`);
   lines.push("");
   lines.push(`- **Hub URL:** ${report.hubUrl}`);
+  if (report.hardware.verifiedMetadata?.revision) {
+    lines.push(`- **Pinned Commit SHA:** \`${report.hardware.verifiedMetadata.revision}\``);
+  }
   lines.push(`- **Task:** ${report.taxonomy.taskLabel} (\`${report.taxonomy.pipelineTag}\`)`);
   lines.push(`- **Parameters:** ${report.hardware.parameterDisplay} (source: ${report.hardware.parameterSource})`);
+  if (report.hardware.verifiedMetadata?.layerDispatch?.rawLayerTypesSummary) {
+    lines.push(
+      `- **Layer Architecture:** ${report.hardware.verifiedMetadata.layerDispatch.rawLayerTypesSummary}`
+    );
+  }
   if (report.taxonomy.contextWindow) {
     lines.push(
       `- **Context Window:** ${report.taxonomy.contextWindow.tokens.toLocaleString()} tokens (~${report.taxonomy.contextWindow.approxWords.toLocaleString()} words)`
@@ -86,7 +94,13 @@ export function formatReportAsMarkdown(
     lines.push("");
   }
 
-  lines.push(`_Generated deterministically by Model X-Ray on ${report.analyzedAt}_`);
+  lines.push("## Audit Provenance & Verification");
+  lines.push(`- **Verify Locally:** \`uvx hf-mem ${report.repoId}\``);
+  if (report.hardware.verifiedMetadata?.sources.length) {
+    lines.push(`- **Sources:** ${report.hardware.verifiedMetadata.sources.join(", ")}`);
+  }
+  lines.push("");
+  lines.push(`_Generated deterministically by Model X-Ray \`core/sizing-engine\` on ${report.analyzedAt}_`);
   if (shareUrl) {
     lines.push("");
     lines.push(`**Interactive Verdict:** ${shareUrl}`);

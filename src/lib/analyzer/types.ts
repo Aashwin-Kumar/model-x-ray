@@ -1,4 +1,10 @@
 import { z } from "zod";
+import type {
+  BinaryInspectionStatus,
+  GgufQuantDistributionEntry,
+  LayerArchitectureDispatch,
+  StructuralWeightBuckets,
+} from "@/core/sizing-engine/types";
 import type { OriginProfile } from "../origin-engine";
 import type { ModelDownloadSummary } from "./download-catalog";
 
@@ -182,6 +188,74 @@ export const hfModelApiResponseSchema = z
 
 export type HfModelApiResponse = z.infer<typeof hfModelApiResponseSchema>;
 
+const hfNestedTextConfigSchema = z
+  .object({
+    architectures: z.array(z.string()).optional(),
+    model_type: z.string().optional(),
+    max_position_embeddings: z.number().positive().optional(),
+    model_max_length: z.number().positive().optional(),
+    seq_length: z.number().positive().optional(),
+    max_seq_len: z.number().positive().optional(),
+    n_positions: z.number().positive().optional(),
+    num_hidden_layers: z.number().positive().optional(),
+    n_layer: z.number().positive().optional(),
+    hidden_size: z.number().positive().optional(),
+    d_model: z.number().positive().optional(),
+    num_attention_heads: z.number().positive().optional(),
+    num_key_value_heads: z.number().positive().optional(),
+    head_dim: z.number().positive().optional(),
+    num_local_experts: z.number().positive().optional(),
+    num_experts: z.number().positive().optional(),
+    n_routed_experts: z.number().positive().optional(),
+    n_shared_experts: z.number().nonnegative().optional(),
+    num_experts_per_tok: z.number().positive().optional(),
+    sliding_window: z.number().positive().nullable().optional(),
+    sliding_window_size: z.number().positive().nullable().optional(),
+    local_layer_ids: z.array(z.number().int().nonnegative()).optional(),
+    layer_types: z.array(z.string()).optional(),
+    full_attention_interval: z.number().int().positive().optional(),
+    hybrid_override_pattern: z.string().optional(),
+    attn_layer_period: z.number().int().positive().optional(),
+    attn_layer_offset: z.number().int().nonnegative().optional(),
+    linear_num_key_heads: z.number().positive().optional(),
+    linear_num_value_heads: z.number().positive().optional(),
+    linear_key_head_dim: z.number().positive().optional(),
+    linear_value_head_dim: z.number().positive().optional(),
+    linear_conv_kernel_dim: z.number().positive().optional(),
+    conv_kernel: z.number().positive().optional(),
+    d_conv: z.number().positive().optional(),
+    mamba_d_conv: z.number().positive().optional(),
+    expand: z.number().positive().optional(),
+    mamba_expand: z.number().positive().optional(),
+    d_state: z.number().positive().optional(),
+    state_size: z.number().positive().optional(),
+    mamba_d_state: z.number().positive().optional(),
+    kv_lora_rank: z.number().positive().optional(),
+    qk_rope_head_dim: z.number().positive().optional(),
+    engram_config: z
+      .object({
+        table_bytes: z.number().nonnegative().optional(),
+        num_parameters: z.number().nonnegative().optional(),
+        vocab_size: z.number().positive().optional(),
+        embedding_dim: z.number().positive().optional(),
+        num_tables: z.number().positive().optional(),
+      })
+      .passthrough()
+      .optional(),
+    ngram_vocab_size: z.number().positive().optional(),
+    ngram_embed_dim: z.number().positive().optional(),
+    loop_config: z
+      .object({
+        core_start: z.number().int().nonnegative().optional(),
+        core_end: z.number().int().nonnegative().optional(),
+        num_passes: z.number().int().positive().optional(),
+      })
+      .passthrough()
+      .optional(),
+  })
+  .passthrough()
+  .optional();
+
 export const hfConfigJsonSchema = z
   .object({
     architectures: z.array(z.string()).optional(),
@@ -212,8 +286,29 @@ export const hfConfigJsonSchema = z
     mamba_expand: z.number().positive().optional(),
     attn_layer_period: z.number().int().positive().optional(),
     attn_layer_offset: z.number().int().nonnegative().optional(),
+    full_attention_interval: z.number().int().positive().optional(),
     hybrid_override_pattern: z.string().optional(),
     layer_types: z.array(z.string()).optional(),
+    // Gated DeltaNet / Linear Attention & MLA (Qwen3.5, Qwen4, DeepSeek V2/V3/R1)
+    linear_num_key_heads: z.number().positive().optional(),
+    linear_num_value_heads: z.number().positive().optional(),
+    linear_key_head_dim: z.number().positive().optional(),
+    linear_value_head_dim: z.number().positive().optional(),
+    linear_conv_kernel_dim: z.number().positive().optional(),
+    kv_lora_rank: z.number().positive().optional(),
+    qk_rope_head_dim: z.number().positive().optional(),
+    engram_config: z
+      .object({
+        table_bytes: z.number().nonnegative().optional(),
+        num_parameters: z.number().nonnegative().optional(),
+        vocab_size: z.number().positive().optional(),
+        embedding_dim: z.number().positive().optional(),
+        num_tables: z.number().positive().optional(),
+      })
+      .passthrough()
+      .optional(),
+    ngram_vocab_size: z.number().positive().optional(),
+    ngram_embed_dim: z.number().positive().optional(),
     num_local_experts: z.number().positive().optional(),
     num_experts: z.number().positive().optional(),
     n_routed_experts: z.number().positive().optional(),
@@ -250,35 +345,8 @@ export const hfConfigJsonSchema = z
       })
       .passthrough()
       .optional(),
-    text_config: z
-      .object({
-        max_position_embeddings: z.number().positive().optional(),
-        model_max_length: z.number().positive().optional(),
-        seq_length: z.number().positive().optional(),
-        num_hidden_layers: z.number().positive().optional(),
-        hidden_size: z.number().positive().optional(),
-        num_attention_heads: z.number().positive().optional(),
-        num_key_value_heads: z.number().positive().optional(),
-        head_dim: z.number().positive().optional(),
-        num_local_experts: z.number().positive().optional(),
-        num_experts: z.number().positive().optional(),
-        n_routed_experts: z.number().positive().optional(),
-        n_shared_experts: z.number().nonnegative().optional(),
-        num_experts_per_tok: z.number().positive().optional(),
-        sliding_window: z.number().positive().nullable().optional(),
-        sliding_window_size: z.number().positive().nullable().optional(),
-        local_layer_ids: z.array(z.number().int().nonnegative()).optional(),
-        loop_config: z
-          .object({
-            core_start: z.number().int().nonnegative().optional(),
-            core_end: z.number().int().nonnegative().optional(),
-            num_passes: z.number().int().positive().optional(),
-          })
-          .passthrough()
-          .optional(),
-      })
-      .passthrough()
-      .optional(),
+    text_config: hfNestedTextConfigSchema,
+    language_config: hfNestedTextConfigSchema,
   })
   .passthrough();
 
@@ -474,12 +542,22 @@ export interface QuantizationVariant {
   readonly precisionFormat: string;
   readonly provenance: QuantizationProvenance;
   readonly provenanceLabel: string;
+  /** True when this format is an unverified theoretical estimate (never published in repo). */
+  readonly isTheoretical?: boolean;
   /** Exact measured checkpoint bytes on disk (null for theoretical estimates). */
   readonly checkpointBytes: number | null;
-  /** Estimated runtime weight memory in bytes (including quantization scales/metadata). */
+  /** Runtime weight memory in bytes. For MEASURED checkpoints, equals exact disk tensor bytes. */
   readonly weightMemoryBytes: number | null;
-  /** Quantization metadata & scale overhead included in weightMemoryBytes. */
+  /** Quantization scale/block metadata bytes (0 for measured checkpoints; explicit for theoretical). */
   readonly quantizationOverheadBytes: number;
+  /** Measured or estimated offloadable lookup table bytes (Engram / N-gram) inside this variant. */
+  readonly offloadableTableBytes?: number;
+  /** Verified GGUF mixed-quant tensor distribution parsed from real GGUF header. */
+  readonly ggufQuantDistribution?: readonly GgufQuantDistributionEntry[];
+  /** Effective bits per weight measured from GGUF header or theoretical formula. */
+  readonly bitsPerWeight?: number | null;
+  /** Source HF repo ID when resolved from a verified community quant repo (e.g. unsloth, bartowski). */
+  readonly sourceRepoId?: string;
   readonly supportedBackends: readonly string[];
   readonly requiresNvfp4OrDequant: boolean;
   readonly note: string;
@@ -503,6 +581,19 @@ export interface VerifiedModelMetadata {
   readonly activeParameters: number | null;
   readonly architectureClass: "MoE" | "Dense" | "Encoder-Decoder" | "Encoder" | "Unknown";
   readonly architectureName: string | null;
+  readonly modelType?: string | null;
+  /** Explicit per-layer architecture dispatch (full attn, SWA, linear/DeltaNet/SSM, MLA). */
+  readonly layerDispatch?: LayerArchitectureDispatch;
+  /** Structural weight bucketing (resident backbone vs offloadable Engram/N-gram tables vs optional modules). */
+  readonly weightBuckets?: StructuralWeightBuckets;
+  /** Number of repository weight/config files inspected during verification. */
+  readonly inspectedFileCount?: number;
+  /** Outcome of live HTTP Range binary header inspection (prevents fake MEASURED badges on failures/timeouts). */
+  readonly headerInspectionStatus?: BinaryInspectionStatus;
+  /** Exact failure or partial-inspection diagnostic surfaced inside Audit Math & Provenance. */
+  readonly headerInspectionReason?: string | null;
+  /** True only when this architecture has verified AWQ / GPTQ kernel support. */
+  readonly supportsAwqGptq?: boolean;
   /** First-class architecture paradigm (additive: defaults to "transformer"). */
   readonly paradigm?: ArchitectureParadigm;
   readonly paradigmLabel?: string;

@@ -30,7 +30,11 @@ export const advisorExplainCandidateSchema = z.object({
   parameterDisplay: z.string().min(1).max(40),
   requiredMemoryGb: z.number().nullable(),
   usableMemoryGb: z.number().nullable(),
-  estTokPerSec: z.number().nullable(),
+  totalMemoryGb: z.number().nullable().optional(),
+  estTokPerSec: z.number().nullable().optional(),
+  estTokPerSecRange: z.tuple([z.number(), z.number()]).nullable().optional(),
+  speedDisplayText: z.string().max(80).nullable().optional(),
+  cpuPrefillWarning: z.string().max(240).nullable().optional(),
   precisionLabel: z.string().min(1).max(80),
   licenseDisplayName: z.string().min(1).max(100),
   originLabel: z.string().min(1).max(80),
@@ -146,6 +150,7 @@ STRICT RULES:
 - For Rank #1: explain clearly why it is the top pick for that priority using ONLY the verified numbers provided.
 - For Rank #2 and #3: explain clearly how it differs from Rank #1 (e.g., faster speed, larger size for deeper reasoning, lighter RAM usage, or tighter memory margin).
 - NEVER invent benchmarks, context limits, or specs not listed in the JSON input.
+- NEVER collapse a speed range (like "est. 9-16 tok/s") into a single exact tok/s number. Quote the exact speedRange string verbatim when mentioning speed.
 - For Private Cloud, NEVER mention "IDE", "browser", or "heavy apps". Talk in terms of API headroom or concurrency.
 - Use standard US English only (e.g., "license", "optimize") and never use em dashes ("—").
 - Keep each overview under 38 words.`;
@@ -169,10 +174,18 @@ STRICT RULES:
       format: c.precisionLabel,
       ramUsedGb: c.requiredMemoryGb,
       usableRamGb: c.usableMemoryGb,
-      estTokPerSec: c.estTokPerSec,
+      ...(c.totalMemoryGb != null ? { totalRamGb: c.totalMemoryGb } : {}),
+      speedRange:
+        c.speedDisplayText ??
+        (c.estTokPerSecRange
+          ? `est. ${c.estTokPerSecRange[0]}-${c.estTokPerSecRange[1]} tok/s`
+          : c.estTokPerSec != null
+            ? `est. ~${c.estTokPerSec} tok/s`
+            : null),
       license: c.licenseDisplayName,
       origin: c.originLabel,
       backends: c.compatibleBackends.slice(0, 3),
+      ...(c.cpuPrefillWarning ? { cpuPrefillWarning: c.cpuPrefillWarning } : {}),
       ...(c.concurrencyWarning ? { warning: c.concurrencyWarning } : {}),
     })),
   };
@@ -327,7 +340,7 @@ export function buildAdvisorExplainCacheKey(req: AdvisorExplainRequest): string 
       c.rank,
       c.repoId.toLowerCase(),
       c.requiredMemoryGb,
-      c.estTokPerSec,
+      c.speedDisplayText ?? c.estTokPerSecRange ?? c.estTokPerSec ?? null,
       c.precisionLabel,
     ]),
   ]);

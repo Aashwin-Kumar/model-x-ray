@@ -1,3 +1,4 @@
+import type { CpuPrefillWarning } from "@/core/sizing-engine";
 import { evaluateCustomHardware, type UserHardwareSpec } from "@/lib/analyzer/hardware-advisor";
 import type { InferenceBackendId } from "@/lib/analyzer/hardware-catalog";
 import { analyzeHardware } from "@/lib/analyzer/hardware-engine";
@@ -125,6 +126,15 @@ export interface AdvisorRecommendation {
   /** Single source of truth for precision, quantization requirement, and memory math. */
   readonly evaluatedFormat: EvaluatedFormat;
   readonly estTokPerSec: number | null;
+  /** Explicit `[min, max]` decode throughput range backed by `@/core/sizing-engine`. */
+  readonly estTokPerSecRange?: readonly [number, number] | null;
+  /** Honest display range (e.g. `est. 9–16 tok/s (DDR4–DDR5 range)`). */
+  readonly speedDisplayText?: string | null;
+  readonly speedFormulaText?: string | null;
+  /** CPU Prefill (TTFT) latency warning when CPU-only + ctx >= 2048 + activeParams >= 3B. */
+  readonly cpuPrefillWarning?: CpuPrefillWarning | null;
+  /** Distinct trade-off slot role in Balanced mode (e.g. Best Overall Balance / Higher-Intelligence Tier / Ultra-Light). */
+  readonly slotRole?: string | null;
   readonly safeContextTokens: number | null;
   readonly deploymentMethod: string;
   readonly modelFormat: string;
@@ -276,7 +286,7 @@ function mapComputeToHardwareSpec(
       return {
         platformId: "standard-pc",
         primaryMemoryGb: Math.max(4, req.ramGb),
-        cpuMemoryGen: "ddr5",
+        // Leave cpuMemoryGen unspecified for generic CPU tiers so the canonical engine uses realistic 25–55 GB/s DDR4–DDR5 bounds
         headlessLinux: effectiveDeployment === "private-cloud",
       };
     case "apple-silicon":
@@ -904,11 +914,9 @@ function buildComparativeWhySelected(
       : "";
 
   const speedCompare =
-    tok !== null && winTok !== null && Math.abs(tok - winTok) >= 2
-      ? `~${tok} vs. ${winTok} tok/s`
-      : tok !== null
-        ? `~${tok} tok/s`
-        : "";
+    item.speedDisplayText && winner.speedDisplayText
+      ? `${item.speedDisplayText} vs. ${winner.speedDisplayText}`
+      : item.speedDisplayText ?? "";
 
   // 1. Larger capacity alternative (e.g. 7B vs 4B, or 14B vs 8B)
   if (item.paramBillions > winner.paramBillions * 1.15) {
@@ -1173,8 +1181,10 @@ function computeOptimizationScore(input: OptimizationScoreInput): number {
     else delta += 6;
   }
   if (estTokPerSec !== null) {
-    if (estTokPerSec >= 20) delta += 10;
-    else if (estTokPerSec < 10) delta -= 8;
+    if (estTokPerSec >= 18) delta += 10;
+    else if (estTokPerSec >= 10) delta += 6;
+    else if (estTokPerSec < 6) delta -= 12;
+    else delta -= 6;
   }
   if (ageYears !== null) {
     if (ageYears <= 1.5) delta += 8;
@@ -1240,6 +1250,15 @@ export function evaluateAdvisorCandidates(
     (req.task === "chat" && (req.secondaryTasks ?? []).includes("coding")) ||
     (req.task === "coding" && (req.secondaryTasks ?? []).includes("chat"));
 
+  const sensitivityConstraint =
+    req.dataSensitivity === "internal"
+      ? effectiveDeployment === "hosted-api"
+        ? "Data sensitivity: internal — Permissive commercial licenses only (Apache 2.0 / MIT) · Official publishers"
+        : "Data sensitivity: internal — Permissive commercial licenses only (Apache 2.0 / MIT) · Zero external API calls"
+      : req.dataSensitivity === "confidential"
+        ? "Data sensitivity: confidential — Air-gapped local/VPC only · Permissive commercial licenses (Apache 2.0 / MIT)"
+        : "Data sensitivity: public";
+
   const appliedConstraints: string[] = [
     isChatAndCodingHybrid
       ? "Task: Chat + Coding Hybrid (text-generation)"
@@ -1251,7 +1270,7 @@ export function evaluateAdvisorCandidates(
         : "Hosted API"
     }`,
     `Compute: ${computeConstraintLabel}`,
-    `Data sensitivity: ${req.dataSensitivity}`,
+    sensitivityConstraint,
     `Optimization: ${req.priority === "speed"
       ? "Low Latency"
       : req.priority === "quality"
@@ -1493,6 +1512,10 @@ export function evaluateAdvisorCandidates(
     let hardwareSummary = "Runs remotely via Hosted Inference API";
     let evalLevel = "smooth";
     let estTokPerSec: number | null = null;
+    let estTokPerSecRange: readonly [number, number] | null = null;
+    let speedDisplayText: string | null = null;
+    let speedFormulaText: string | null = null;
+    let cpuPrefillWarning: CpuPrefillWarning | null = null;
     let evaluatedFormat: EvaluatedFormat = {
       precisionLabel: repoNativeFormat,
       weightFormat: repoNativeFormat,
@@ -1521,6 +1544,10 @@ export function evaluateAdvisorCandidates(
       safeContextTokens = hwEval.safeContextTokens;
       evalLevel = hwEval.level;
       estTokPerSec = hwEval.estimatedTokPerSec;
+      estTokPerSecRange = hwEval.estimatedTokPerSecRange ?? null;
+      speedDisplayText = hwEval.speedDisplayText ?? null;
+      speedFormulaText = hwEval.speedFormulaText ?? null;
+      cpuPrefillWarning = hwEval.cpuPrefillWarning ?? null;
 
       const chosenTitleLower = (hwEval.chosenFormatTitle ?? "").toLowerCase();
       const overheadEst = report.hardware.memory
@@ -1565,8 +1592,8 @@ export function evaluateAdvisorCandidates(
         weightsGb: weightsMemoryGb,
       };
 
-      hardwareSummary = `Needs ~${evaluatedFormat.memoryGb} GB (${evaluatedFormat.precisionLabel}) of your ${usableMemoryGb} GB usable ${hwEval.memoryKindLabel.toLowerCase()}${estTokPerSec ? ` (est. ${estTokPerSec} tok/s)` : ""
-        }`;
+      const speedTag = speedDisplayText ? ` (${speedDisplayText})` : "";
+      hardwareSummary = `${evaluatedFormat.memoryGb} GB used of ${usableMemoryGb} GB usable (${totalSystemMemoryGb} GB total ${hwEval.memoryKindLabel.toLowerCase()} · ${evaluatedFormat.precisionLabel})${speedTag}`;
     }
 
     const format = evaluatedFormat.requiresQuantization
@@ -1628,6 +1655,7 @@ export function evaluateAdvisorCandidates(
       const idLower = report.repoId.toLowerCase();
       if (evaluatedFormat.nativeQuant === "1.58-bit") score += 10;
       if (
+        (req.priority !== "quality" || mobileTier.ramGb < 16) &&
         /gemma-3n|smollm2|llama-3\.2|qwen3-1\.7|qwen2\.5-(?:0\.5|1\.5|3)b/.test(
           idLower
         )
@@ -1635,7 +1663,7 @@ export function evaluateAdvisorCandidates(
         score += 9;
       }
       if (evaluatedFormat.nativeQuant === "GGUF") score += 6;
-      if (paramsB > 4.5) score -= 10; // Prefer cooler sustained mobile thermals over pushing 7B thermal limits
+      if (paramsB > 4.5 && mobileTier.ramGb < 16) score -= 10;
     }
 
     score += Math.min(12, Math.log10(likes + 1) * 3.2);
@@ -1696,6 +1724,10 @@ export function evaluateAdvisorCandidates(
       );
     }
 
+    if (cpuPrefillWarning) {
+      limitations.push(cpuPrefillWarning.detail);
+    }
+
     if (mobileTier !== null && effectiveDeployment !== "hosted-api" && paramsB > 4.5) {
       limitations.push(
         "4.5B+ models on phones/tablets can cause thermal throttling and high battery drain; keep context <= 2K tokens."
@@ -1728,14 +1760,14 @@ export function evaluateAdvisorCandidates(
           break;
       }
     } else if (mobileRec) {
-      whySelected = `Mobile-safe ${report.hardware.parameterDisplay} fit (~${requiredMemoryGb} GB of ${usableMemoryGb} GB usable phone ceiling${estTokPerSec ? `, ~${estTokPerSec} tok/s` : ""}). ${mobileRec.summary}`;
+      whySelected = `Mobile-safe ${report.hardware.parameterDisplay} fit (~${requiredMemoryGb} GB of ${usableMemoryGb} GB usable phone ceiling${speedDisplayText ? `, ${speedDisplayText}` : ""}). ${mobileRec.summary}`;
     } else {
       switch (req.priority) {
         case "quality":
           whySelected = `Best answer quality that fits your ${usableMemoryGb} GB memory budget (~${requiredMemoryGb} GB used), running via ${backendList}${multiGpuSuffix}.`;
           break;
         case "speed":
-          whySelected = `Fastest replies on your hardware (${estTokPerSec ? `~${estTokPerSec} tok/s, ` : ""}~${requiredMemoryGb} GB used), running via ${backendList}${multiGpuSuffix}.`;
+          whySelected = `Fastest replies on your hardware (${speedDisplayText ? `${speedDisplayText}, ` : ""}~${requiredMemoryGb} GB used), running via ${backendList}${multiGpuSuffix}.`;
           break;
         case "low-cost":
           whySelected = `Lightweight, low-cost pick (~${requiredMemoryGb} GB used, ${report.license.displayName}), running via ${backendList}${multiGpuSuffix}.`;
@@ -1833,6 +1865,11 @@ export function evaluateAdvisorCandidates(
           ),
       evaluatedFormat,
       estTokPerSec,
+      estTokPerSecRange,
+      speedDisplayText,
+      speedFormulaText,
+      cpuPrefillWarning,
+      slotRole: null,
       safeContextTokens,
       deploymentMethod:
         effectiveDeployment === "hosted-api"
@@ -1865,35 +1902,167 @@ export function evaluateAdvisorCandidates(
 
   scored.sort((a, b) => b.rawScore - a.rawScore);
 
-  const pickedWithMeta: Array<
-    AdvisorRecommendation & {
-      readonly rawScore: number;
-      readonly paramBillions: number;
-    }
-  > = [];
-  const authorCounts = new Map<string, number>();
-  const seenCanonicalModels = new Set<string>();
+  const getModelFamilyKey = (repoId: string, author: string): string => {
+    const parsed = parseModelFamilyAndGeneration(repoId);
+    if (parsed) return parsed.family;
+    const modelPart = (repoId.includes("/") ? repoId.split("/")[1]! : repoId)
+      .toLowerCase()
+      .trim();
+    if (/^qwen/.test(modelPart)) return "qwen";
+    if (/^llama/.test(modelPart)) return "llama";
+    if (/^gemma/.test(modelPart)) return "gemma";
+    if (/^codestral/.test(modelPart)) return "codestral";
+    if (/^mistral|^ministral/.test(modelPart)) return "mistral";
+    if (/^phi/.test(modelPart)) return "phi";
+    if (/^granite/.test(modelPart)) return "granite";
+    if (/^smollm/.test(modelPart)) return "smollm";
+    if (/^bitnet/.test(modelPart)) return "bitnet";
+    if (/^deepseek/.test(modelPart)) return "deepseek";
+    if (/^gpt-oss/.test(modelPart)) return "gpt-oss";
+    return author.toLowerCase();
+  };
 
+  type ScoredRec = AdvisorRecommendation & {
+    readonly rawScore: number;
+    readonly paramBillions: number;
+  };
+
+  // Deduplicate sibling packaging variants first (keep highest-scoring variant per canonical model)
+  const dedupedScored: ScoredRec[] = [];
+  const seenCanonicalFirst = new Set<string>();
   for (const item of scored) {
-    // Deduplicate sibling packaging variants (e.g. Qwen3-4B vs Qwen3-4B-GGUF)
-    const canonicalKey = getCanonicalModelKey(item.repoId);
-    if (seenCanonicalModels.has(canonicalKey)) continue;
+    const ck = getCanonicalModelKey(item.repoId);
+    if (seenCanonicalFirst.has(ck)) continue;
+    seenCanonicalFirst.add(ck);
+    dedupedScored.push(item);
+  }
 
-    const count = authorCounts.get(item.author.toLowerCase()) ?? 0;
-    if (count >= 2 && scored.length > 3) continue;
+  const pickedWithMeta: Array<ScoredRec & { readonly assignedSlotRole?: string }> = [];
+  const usedFamilies = new Set<string>();
+  const usedCanonical = new Set<string>();
+  const usedOrigins = new Set<string>();
 
-    seenCanonicalModels.add(canonicalKey);
-    authorCounts.set(item.author.toLowerCase(), count + 1);
-    pickedWithMeta.push(item);
+  const pushPick = (item: ScoredRec, slotRole?: string) => {
+    usedFamilies.add(getModelFamilyKey(item.repoId, item.author));
+    usedCanonical.add(getCanonicalModelKey(item.repoId));
+    if (item.origin.code !== "UNKNOWN") usedOrigins.add(item.origin.code);
+    pickedWithMeta.push({ ...item, assignedSlotRole: slotRole });
+  };
+
+  const isBalancedLocalLlm =
+    req.priority === "balanced" &&
+    effectiveDeployment !== "hosted-api" &&
+    (req.task === "chat" || req.task === "coding") &&
+    dedupedScored.length >= 2;
+
+  if (isBalancedLocalLlm) {
+    // Slot #1: Best Overall Balance (strongest quality-to-speed ratio with safe multitasking headroom)
+    const slot1 = dedupedScored[0];
+    if (slot1) {
+      pushPick(slot1, "Best Overall Balance");
+    }
+
+    // Slot #2: Higher-Intelligence Tier (largest safe model from a DISTINCT family with >= 2.0 GiB free headroom)
+    if (slot1 && pickedWithMeta.length < 3) {
+      const higherTierCandidates = dedupedScored
+        .filter((c) => {
+          const fam = getModelFamilyKey(c.repoId, c.author);
+          if (usedFamilies.has(fam)) return false;
+          if (usedCanonical.has(getCanonicalModelKey(c.repoId))) return false;
+          const freeGb =
+            c.usableMemoryGb !== null && c.requiredMemoryGb !== null
+              ? c.usableMemoryGb - c.requiredMemoryGb
+              : 0;
+          return (
+            c.licenseStatus === "allowed" &&
+            c.paramBillions > slot1.paramBillions * 1.15 &&
+            freeGb >= 2.0
+          );
+        })
+        .sort(
+          (a, b) =>
+            b.paramBillions - a.paramBillions || b.rawScore - a.rawScore
+        );
+
+      const slot2 = higherTierCandidates[0];
+      if (slot2) {
+        pushPick(slot2, "Higher-Intelligence Tier");
+      }
+    }
+
+    // Slot #3: Ultra-Light / Diverse Origin (fast Q4_K_M / native 1-bit <= 2.2 GB footprint, distinct family & origin where available)
+    if (pickedWithMeta.length < 3) {
+      const ultraLightCandidates = dedupedScored
+        .filter((c) => {
+          const fam = getModelFamilyKey(c.repoId, c.author);
+          if (usedFamilies.has(fam)) return false;
+          if (usedCanonical.has(getCanonicalModelKey(c.repoId))) return false;
+          return (
+            (c.requiredMemoryGb !== null && c.requiredMemoryGb <= 2.2) ||
+            c.paramBillions <= 2.5
+          );
+        })
+        .sort((a, b) => {
+          const aNewOrigin =
+            a.origin.code !== "UNKNOWN" && !usedOrigins.has(a.origin.code) ? 1 : 0;
+          const bNewOrigin =
+            b.origin.code !== "UNKNOWN" && !usedOrigins.has(b.origin.code) ? 1 : 0;
+          if (aNewOrigin !== bNewOrigin) return bNewOrigin - aNewOrigin;
+          return b.rawScore - a.rawScore;
+        });
+
+      const slot3 = ultraLightCandidates[0];
+      if (slot3) {
+        pushPick(slot3, "Ultra-Light / Diverse Origin");
+      }
+    }
+  }
+
+  // Fill any remaining slots (up to 3) strictly prioritizing distinct model families first
+  for (const item of dedupedScored) {
     if (pickedWithMeta.length >= 3) break;
+    const ck = getCanonicalModelKey(item.repoId);
+    if (usedCanonical.has(ck)) continue;
+    const fam = getModelFamilyKey(item.repoId, item.author);
+    if (usedFamilies.has(fam)) continue;
+    pushPick(item);
+  }
+
+  // Only allow a second model from the same family if < 3 distinct families exist in the entire eligible pool
+  if (pickedWithMeta.length < 3) {
+    const authorCounts = new Map<string, number>();
+    for (const p of pickedWithMeta) {
+      const a = p.author.toLowerCase();
+      authorCounts.set(a, (authorCounts.get(a) ?? 0) + 1);
+    }
+    for (const item of dedupedScored) {
+      if (pickedWithMeta.length >= 3) break;
+      const ck = getCanonicalModelKey(item.repoId);
+      if (usedCanonical.has(ck)) continue;
+      const count = authorCounts.get(item.author.toLowerCase()) ?? 0;
+      if (count >= 2 && dedupedScored.length > 3) continue;
+      authorCounts.set(item.author.toLowerCase(), count + 1);
+      pushPick(item);
+    }
   }
 
   const winner = pickedWithMeta[0];
   const picked: AdvisorRecommendation[] = pickedWithMeta.map((item, idx) => {
-    const { rawScore: _raw, paramBillions: _pb, ...clean } = item;
-    if (idx === 0 || !winner) return clean;
+    const {
+      rawScore: _raw,
+      paramBillions: _pb,
+      assignedSlotRole,
+      ...clean
+    } = item;
+    if (idx === 0 || !winner) {
+      return {
+        ...clean,
+        slotRole: assignedSlotRole ?? null,
+      };
+    }
     return {
       ...clean,
+      slotRole: assignedSlotRole ?? null,
       whySelected: buildComparativeWhySelected(item, winner, effectiveDeployment),
     };
   });

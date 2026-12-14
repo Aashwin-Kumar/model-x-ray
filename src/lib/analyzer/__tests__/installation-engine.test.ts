@@ -217,8 +217,9 @@ describe("Sprint 5: KV precision, chat capabilities, gated HF_TOKEN & Colab T4",
       kvPrecision: "q4",
     });
 
-    expect(q8.memory.kvCacheBytes).toBe(Math.round(fp16.memory.kvCacheBytes! / 2));
-    expect(q4.memory.kvCacheBytes).toBe(Math.round(fp16.memory.kvCacheBytes! / 4));
+    // Exact GGML block-quant multipliers: Q8_0 = 34/32 B/elem (53.125% of FP16), Q4_0 = 18/32 B/elem (28.125% of FP16)
+    expect(q8.memory.kvCacheBytes).toBe(Math.round(fp16.memory.kvCacheBytes! * (34 / 64)));
+    expect(q4.memory.kvCacheBytes).toBe(Math.round(fp16.memory.kvCacheBytes! * (18 / 64)));
     expect(q8.maxSafeContextTokens!).toBeGreaterThanOrEqual(fp16.maxSafeContextTokens!);
     expect(q4.maxSafeContextTokens!).toBeGreaterThanOrEqual(q8.maxSafeContextTokens!);
   });

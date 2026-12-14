@@ -1,4 +1,13 @@
+import {
+  calculateDecodeSpeedRange,
+  calculateDispatchedKvAndState,
+  extractLayerArchitectureDispatch,
+  findCanonicalDevicePreset,
+  gibToBytes,
+  resolveTextConfigLayer,
+} from "@/core/sizing-engine";
 import { extractVerifiedModelMetadata } from "./compatibility-engine";
+import type { HfBinaryInspection } from "./hf-client";
 import type {
   CompatibilityLevel,
   HardwareAnalysis,
@@ -17,49 +26,49 @@ const DEFAULT_CONTEXT_TOKENS = 4096;
 
 interface HardwareTierProfile {
   readonly tierId: HardwareTierId;
+  readonly canonicalPresetId: string;
   readonly name: string;
   readonly specSummary: string;
   readonly comfortableGb: number;
   readonly maxUsableGb: number;
-  readonly effectiveBandwidthGbPerSec: number;
   readonly heavyLabel: string;
 }
 
 const HARDWARE_TIER_PROFILES: readonly HardwareTierProfile[] = [
   {
     tierId: "standard-pc",
+    canonicalPresetId: "cpu-intel-core",
     name: "Standard PC / Laptop",
     specSummary: "8–16 GB System RAM, CPU Only",
     comfortableGb: 4.5,
     maxUsableGb: 10.5,
-    effectiveBandwidthGbPerSec: 35,
     heavyLabel: "Too Heavy",
   },
   {
     tierId: "apple-silicon",
+    canonicalPresetId: "apple-m-pro",
     name: "Apple Silicon Mac",
     specSummary: "16–32 GB Unified Memory",
     comfortableGb: 12.0,
     maxUsableGb: 24.0,
-    effectiveBandwidthGbPerSec: 150,
     heavyLabel: "Needs 64GB+ Studio",
   },
   {
     tierId: "gaming-gpu",
+    canonicalPresetId: "gpu-rtx-4070-12",
     name: "Gaming / Creator PC",
     specSummary: "8–16 GB Dedicated GPU VRAM",
     comfortableGb: 7.0,
     maxUsableGb: 14.5,
-    effectiveBandwidthGbPerSec: 320,
     heavyLabel: "Exceeds Consumer VRAM",
   },
   {
     tierId: "workstation-cloud",
+    canonicalPresetId: "cloud-l40s-48",
     name: "Workstation / Cloud GPU",
     specSummary: "24–80 GB VRAM (RTX 4090 / A100)",
     comfortableGb: 22.0,
     maxUsableGb: 72.0,
-    effectiveBandwidthGbPerSec: 900,
     heavyLabel: "Multi-GPU Required",
   },
 ];
@@ -203,22 +212,38 @@ export function calculateKvCache4kGb(
     return 0;
   }
 
-  const layers =
-    config?.num_hidden_layers ?? config?.text_config?.num_hidden_layers;
-  const hiddenSize = config?.hidden_size ?? config?.text_config?.hidden_size;
-  const attnHeads =
-    config?.num_attention_heads ?? config?.text_config?.num_attention_heads;
+  const dispatch = extractLayerArchitectureDispatch(config);
+  const { primary: txtCfg, fallback: rootCfg } = resolveTextConfigLayer(config);
+  const pickPos = (...vals: unknown[]): number | null => {
+    for (const v of vals) {
+      if (typeof v === "number" && Number.isFinite(v) && v > 0) return v;
+    }
+    return null;
+  };
+  const hiddenSize = pickPos(txtCfg.hidden_size, txtCfg.d_model, rootCfg.hidden_size, rootCfg.d_model);
+  const attnHeads = pickPos(txtCfg.num_attention_heads, rootCfg.num_attention_heads);
   const kvHeads =
-    config?.num_key_value_heads ??
-    config?.text_config?.num_key_value_heads ??
+    pickPos(txtCfg.num_key_value_heads, rootCfg.num_key_value_heads) ??
     attnHeads;
-  const explicitHeadDim = config?.head_dim ?? config?.text_config?.head_dim;
+  const explicitHeadDim = pickPos(txtCfg.head_dim, rootCfg.head_dim);
+  const headDim =
+    explicitHeadDim ??
+    (hiddenSize && attnHeads ? Math.floor(hiddenSize / attnHeads) : null);
 
-  if (layers && kvHeads && (explicitHeadDim || (hiddenSize && attnHeads))) {
-    const headDim =
-      explicitHeadDim ?? Math.floor((hiddenSize as number) / (attnHeads as number));
-    const bytes = 2 * layers * kvHeads * headDim * 2 * DEFAULT_CONTEXT_TOKENS;
-    return roundToTwo(Math.max(0.05, bytes / BYTES_PER_GB));
+  if (dispatch.totalLayers > 0) {
+    const kvRes = calculateDispatchedKvAndState({
+      dispatch,
+      workloadFamily,
+      numKeyValueHeads: kvHeads,
+      headDim,
+      hiddenSize,
+      contextTokens: DEFAULT_CONTEXT_TOKENS,
+      batchSize: 1,
+      kvPrecision: "fp16",
+    });
+    if (kvRes.totalStateBytes !== null) {
+      return roundToTwo(Math.max(0.05, kvRes.totalStateBytes / BYTES_PER_GB));
+    }
   }
 
   return roundToTwo(Math.max(0.15, paramsInBillions * 0.06));
@@ -321,15 +346,25 @@ function detectActiveParameterBillions(
     }
   }
 
-  const totalExperts =
-    config?.n_routed_experts ??
-    config?.num_local_experts ??
-    config?.num_experts ??
-    config?.text_config?.n_routed_experts ??
-    config?.text_config?.num_local_experts ??
-    config?.text_config?.num_experts;
-  const activeExperts =
-    config?.num_experts_per_tok ?? config?.text_config?.num_experts_per_tok;
+  const { primary: txtCfg, fallback: rootCfg } = resolveTextConfigLayer(config);
+  const pickPos = (...vals: unknown[]): number | null => {
+    for (const v of vals) {
+      if (typeof v === "number" && Number.isFinite(v) && v > 0) return v;
+    }
+    return null;
+  };
+  const totalExperts = pickPos(
+    txtCfg.n_routed_experts,
+    txtCfg.num_local_experts,
+    txtCfg.num_experts,
+    rootCfg.n_routed_experts,
+    rootCfg.num_local_experts,
+    rootCfg.num_experts
+  );
+  const activeExperts = pickPos(
+    txtCfg.num_experts_per_tok,
+    rootCfg.num_experts_per_tok
+  );
 
   if (
     totalExperts &&
@@ -629,8 +664,30 @@ export function evaluateHardwareTiers(
       };
     }
 
-    const rawTokPerSec = profile.effectiveBandwidthGbPerSec / activeWeightGb;
-    const estimatedTokPerSec = Math.min(250, Math.max(1, Math.round(rawTokPerSec)));
+    const preset = findCanonicalDevicePreset(profile.canonicalPresetId);
+    const speedRange =
+      preset &&
+      preset.bandwidthGBpsMin !== null &&
+      preset.bandwidthGBpsMax !== null
+        ? calculateDecodeSpeedRange({
+            bandwidthGBpsMin: preset.bandwidthGBpsMin,
+            bandwidthGBpsMax: preset.bandwidthGBpsMax,
+            efficiencyFactorRange: preset.efficiencyFactorRange,
+            residentWeightBytes: gibToBytes(activeWeightGb),
+            totalParameters: null,
+            activeParameters: null,
+            kvCacheBytes: gibToBytes(memory.kvCache4kGb),
+            isGenericBandwidthRange: Boolean(preset.isGenericBandwidthRange),
+            memoryType: preset.memoryType,
+          })
+        : null;
+
+    const estimatedTokPerSec = speedRange
+      ? Math.round((speedRange.tokPerSecMin + speedRange.tokPerSecMax) / 2)
+      : 1;
+    const speedDisplay = speedRange
+      ? speedRange.displayText
+      : `est. ${estimatedTokPerSec} tok/s`;
 
     let level: CompatibilityLevel;
     let label: string;
@@ -655,7 +712,7 @@ export function evaluateHardwareTiers(
       specSummary: profile.specSummary,
       level,
       label,
-      explanation: `Uses ~${requiredGb} GB at 4-bit (~${estimatedTokPerSec} tok/s est.).`,
+      explanation: `Uses ~${requiredGb} GB at 4-bit (${speedDisplay}).`,
       estimatedTokPerSec,
       recommendedPrecision,
     };
@@ -665,7 +722,8 @@ export function evaluateHardwareTiers(
 export function analyzeHardware(
   repoId: string,
   metadata: HfModelApiResponse,
-  config: HfConfigJson | null = null
+  config: HfConfigJson | null = null,
+  binaryInspection?: HfBinaryInspection
 ): HardwareAnalysis {
   let parameterCount: number | null = null;
   let parameterSource: ParameterSource = "unknown";
@@ -715,7 +773,12 @@ export function analyzeHardware(
         )
       : null;
 
-  const verifiedMetadata = extractVerifiedModelMetadata(repoId, metadata, config);
+  const verifiedMetadata = extractVerifiedModelMetadata(
+    repoId,
+    metadata,
+    config,
+    binaryInspection
+  );
 
   return {
     workloadFamily,

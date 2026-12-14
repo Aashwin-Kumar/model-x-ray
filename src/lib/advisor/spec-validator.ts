@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { computeCanonicalOsReserveGiB } from "@/core/sizing-engine";
 import type {
   AdvisorComputeMode,
   AdvisorDataSensitivity,
@@ -293,13 +294,24 @@ export function validateAdvisorSpec(
       req.computeMode === "cpu-only" &&
       req.ramGb <= 8
     ) {
-      if (req.deploymentMode === "private-cloud") {
+      const reserveMode =
+        req.deploymentMode === "private-cloud" ? "headless" : "desktop";
+      const osReserve = computeCanonicalOsReserveGiB({
+        presetId: "cpu-intel-core",
+        platformId: "standard-pc",
+        memoryKind: "System RAM",
+        totalInstalledGiB: req.ramGb,
+        gpuCount: 1,
+        reserveMode,
+      });
+      const usableEst = Math.max(1.5, Math.round((req.ramGb - osReserve) * 10) / 10);
+      if (reserveMode === "headless") {
         warnings.push(
-          "8 GB System RAM leaves ~7.0 GB usable after headless Linux overhead (~1.0 GB). Best for compact quantized models."
+          `${req.ramGb} GB System RAM leaves ~${usableEst.toFixed(1)} GB usable after headless Linux overhead (~${osReserve.toFixed(1)} GB). Best for compact quantized models.`
         );
       } else {
         warnings.push(
-          "8 GB System RAM leaves ~4.5 GB usable after desktop OS overhead (~3.5 GB). Limited to compact <=3B quantized models."
+          `${req.ramGb} GB System RAM leaves ~${usableEst.toFixed(1)} GB usable after desktop OS overhead (~${osReserve.toFixed(1)} GB). Limited to compact <=3B quantized models.`
         );
       }
     }

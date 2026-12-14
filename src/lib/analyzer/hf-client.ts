@@ -1,4 +1,12 @@
 import { z } from "zod";
+import {
+  fetchGgufHeaderDetailed,
+  fetchSafetensorsHeaderDetailed,
+  mapWithBoundedConcurrency,
+  type BinaryInspectionStatus,
+  type ParsedGgufHeader,
+  type ParsedTensorEntry,
+} from "@/core/sizing-engine";
 import { SharedTtlCache } from "./server-cache";
 import {
   AnalyzerError,
@@ -28,6 +36,9 @@ const LIST_MEMORY_TTL_MS = 15 * 60 * 1000;
 const hfBundleCache = new SharedTtlCache<HfRawBundle>("hf-bundles", 120);
 const hfListCache = new SharedTtlCache<readonly HfModelApiResponse[]>("hf-lists", 60);
 const hfAvatarCache = new SharedTtlCache<string | null>("hf-avatars", 200);
+const hfGgufCounterpartCache = new SharedTtlCache<
+  readonly VerifiedCommunityGgufRepo[]
+>("hf-gguf-counterparts", 150);
 const invalidHfTokenCache = new SharedTtlCache<boolean>("hf-invalid-tokens", 10);
 const AVATAR_MEMORY_TTL_MS = 60 * 60 * 1000;
 const INVALID_TOKEN_TTL_MS = 15 * 60 * 1000;
@@ -95,6 +106,28 @@ const LIST_EXPAND_QUERY = EXPAND_FIELDS.filter((field) => field !== "sha")
   .map((field) => `expand[]=${field}`)
   .join("&");
 
+export interface VerifiedCommunityGgufRepo {
+  readonly repoId: string;
+  readonly isOfficialPublisher: boolean;
+  readonly revision: string | null;
+  readonly files: readonly {
+    readonly filename: string;
+    readonly bytes: number;
+    readonly quantTag: string;
+  }[];
+  readonly ggufHeaders?: Readonly<Record<string, ParsedGgufHeader>>;
+}
+
+export interface HfBinaryInspection {
+  readonly safetensorsTensors: readonly ParsedTensorEntry[];
+  readonly ggufHeaders: Readonly<Record<string, ParsedGgufHeader>>;
+  readonly inspectedBinaryFiles: number;
+  readonly attemptedBinaryFiles?: number;
+  readonly headerInspectionStatus?: BinaryInspectionStatus;
+  readonly headerInspectionReason?: string | null;
+  readonly verifiedCommunityGgufRepos?: readonly VerifiedCommunityGgufRepo[];
+}
+
 export interface HfRawBundle {
   readonly metadata: HfModelApiResponse;
   readonly config: HfConfigJson | null;
@@ -104,6 +137,7 @@ export interface HfRawBundle {
   readonly hasNormalizeModule: boolean;
   readonly readme: string | null;
   readonly paper: HfPaperInfo | null;
+  readonly binaryInspection?: HfBinaryInspection;
 }
 
 type NextFetchOptions = RequestInit & {
@@ -355,6 +389,210 @@ function extractArxivIdFromTags(metadata: HfModelApiResponse): string | null {
   return null;
 }
 
+const PREFERRED_GGUF_QUANT_ORDER = [
+  "Q4_K_M",
+  "Q8_0",
+  "Q6_K",
+  "Q5_K_M",
+  "IQ4_XS",
+  "Q4_K_S",
+  "Q4_0",
+] as const;
+
+function shouldProbeGgufCounterparts(
+  repoId: string,
+  metadata: HfModelApiResponse
+): boolean {
+  if (!repoId.includes("/")) return false;
+  const lower = repoId.toLowerCase();
+  if (/(?:^|[-_./])(gguf|mlx|awq|gptq|exl2|fp8|bnb|nf4)(?:$|[-_./])/i.test(lower)) {
+    return false;
+  }
+  const tag = (metadata.pipeline_tag ?? metadata.cardData?.pipeline_tag ?? "").toLowerCase();
+  if (
+    tag === "feature-extraction" ||
+    tag === "sentence-similarity" ||
+    tag === "automatic-speech-recognition" ||
+    tag === "text-to-speech" ||
+    tag === "text-to-image" ||
+    tag === "image-to-image" ||
+    tag === "text-to-video" ||
+    tag === "text-classification" ||
+    tag === "token-classification" ||
+    tag === "fill-mask"
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function extractAggregatedGgufQuants(
+  siblings: readonly { readonly rfilename: string; readonly size?: number }[]
+): Array<{ readonly filename: string; readonly bytes: number; readonly quantTag: string }> {
+  const byQuant = new Map<
+    string,
+    { filename: string; bytes: number; quantTag: string }
+  >();
+
+  for (const s of siblings) {
+    if (typeof s.size !== "number" || s.size <= 0) continue;
+    const lower = s.rfilename.toLowerCase();
+    if (!lower.endsWith(".gguf")) continue;
+    if (/mmproj|imatrix|vocab|draft/i.test(lower)) continue;
+
+    const match = s.rfilename.match(
+      /(Q[2-8]_[A-Z0-9_]+|IQ[1-4]_[A-Z0-9_]+|F16|BF16)/i
+    );
+    if (!match?.[1]) continue;
+    const quantTag = match[1].toUpperCase();
+
+    // Strip split-shard suffixes (-00001-of-00003) when summing multi-part GGUF quants
+    const existing = byQuant.get(quantTag);
+    if (existing) {
+      existing.bytes += s.size;
+    } else {
+      byQuant.set(quantTag, {
+        filename: s.rfilename,
+        bytes: s.size,
+        quantTag,
+      });
+    }
+  }
+
+  const all = Array.from(byQuant.values());
+  all.sort((a, b) => {
+    const idxA = PREFERRED_GGUF_QUANT_ORDER.indexOf(
+      a.quantTag as (typeof PREFERRED_GGUF_QUANT_ORDER)[number]
+    );
+    const idxB = PREFERRED_GGUF_QUANT_ORDER.indexOf(
+      b.quantTag as (typeof PREFERRED_GGUF_QUANT_ORDER)[number]
+    );
+    const rankA = idxA === -1 ? 99 : idxA;
+    const rankB = idxB === -1 ? 99 : idxB;
+    if (rankA !== rankB) return rankA - rankB;
+    return a.bytes - b.bytes;
+  });
+
+  return all.slice(0, 4);
+}
+
+/**
+ * Resolves verified published GGUF counterpart repositories (official publisher first,
+ * then trusted quantizers `unsloth` and `bartowski`) when inspecting a BF16/FP16 LLM repo.
+ * Returns exact measured GGUF file sizes & commit SHA so Q4_K_M / Q8_0 are grounded, not theoretical.
+ */
+export async function resolveVerifiedGgufCounterparts(
+  repoId: string,
+  metadata: HfModelApiResponse,
+  rangeHeaders?: Record<string, string>
+): Promise<readonly VerifiedCommunityGgufRepo[]> {
+  if (!shouldProbeGgufCounterparts(repoId, metadata)) {
+    return [];
+  }
+
+  return hfGgufCounterpartCache.getOrLoad(
+    repoId.toLowerCase(),
+    BUNDLE_MEMORY_TTL_MS,
+    async () => {
+      const [org, modelName] = repoId.split("/");
+      if (!org || !modelName) return [];
+
+      const candidates: Array<{
+        readonly repoId: string;
+        readonly isOfficialPublisher: boolean;
+      }> = [
+        { repoId: `${org}/${modelName}-GGUF`, isOfficialPublisher: true },
+        { repoId: `unsloth/${modelName}-GGUF`, isOfficialPublisher: false },
+        { repoId: `bartowski/${org}_${modelName}-GGUF`, isOfficialPublisher: false },
+        { repoId: `bartowski/${modelName}-GGUF`, isOfficialPublisher: false },
+      ];
+
+      const deduped: Array<{
+        readonly repoId: string;
+        readonly isOfficialPublisher: boolean;
+      }> = [];
+      const seen = new Set<string>([repoId.toLowerCase()]);
+      for (const c of candidates) {
+        const k = c.repoId.toLowerCase();
+        if (!seen.has(k)) {
+          seen.add(k);
+          deduped.push(c);
+        }
+      }
+
+      const probed = await mapWithBoundedConcurrency(
+        deduped,
+        4,
+        async (cand): Promise<VerifiedCommunityGgufRepo | null> => {
+          try {
+            const encoded = cand.repoId
+              .split("/")
+              .map((seg) => encodeURIComponent(seg))
+              .join("/");
+            const res = await fetchWithTimeout(
+              `${HF_BASE_URL}/api/models/${encoded}?blobs=true`,
+              3_000,
+              MODEL_CACHE_REVALIDATE_SECONDS
+            );
+            if (!res.ok) return null;
+            const rawJson: unknown = await res.json();
+            const parsed = hfModelApiResponseSchema.safeParse(rawJson);
+            if (!parsed.success) return null;
+            if (parsed.data.private || parsed.data.disabled) return null;
+
+            const files = extractAggregatedGgufQuants(parsed.data.siblings ?? []);
+            if (files.length === 0) return null;
+
+            return {
+              repoId: parsed.data.id,
+              isOfficialPublisher: cand.isOfficialPublisher,
+              revision: parsed.data.sha ?? null,
+              files,
+            };
+          } catch {
+            return null;
+          }
+        },
+        { deadlineMs: 4_000 }
+      );
+
+      // Keep highest-priority verified counterpart (official > unsloth > bartowski)
+      const winner = probed.find(
+        (item): item is VerifiedCommunityGgufRepo => item !== null
+      );
+      if (!winner) return [];
+
+      // Optionally Range-inspect the primary Q4_K_M header for exact mixed-quant tensor distribution
+      const ggufHeaders: Record<string, ParsedGgufHeader> = {};
+      const primaryQ4 =
+        winner.files.find((f) => f.quantTag === "Q4_K_M") ?? winner.files[0];
+      if (primaryQ4 && winner.revision) {
+        const encodedPath = primaryQ4.filename
+          .split("/")
+          .map((seg) => encodeURIComponent(seg))
+          .join("/");
+        const ggufUrl = `${HF_BASE_URL}/${winner.repoId}/resolve/${winner.revision}/${encodedPath}`;
+        const parsedRes = await fetchGgufHeaderDetailed(ggufUrl, {
+          fileBytes: primaryQ4.bytes,
+          headers: rangeHeaders ?? { "User-Agent": "Model-X-Ray/1.0" },
+          timeoutMs: 3_500,
+        });
+        if (parsedRes.ok) {
+          ggufHeaders[primaryQ4.filename] = parsedRes.header;
+        }
+      }
+
+      return [
+        {
+          ...winner,
+          ...(Object.keys(ggufHeaders).length > 0 ? { ggufHeaders } : {}),
+        },
+      ];
+    },
+    (res) => res.length > 0
+  );
+}
+
 /**
  * Fetches model metadata, README.md, existing configuration files (checked against `siblings`
  * so we never issue blind 404 requests), and the linked arXiv paper abstract from Hugging Face.
@@ -488,6 +726,155 @@ export async function fetchHfModelBundle(repoId: string): Promise<HfRawBundle> {
         /normalize/i.test(f)
       );
 
+      // Binary header inspection via HTTP Range requests (only when real blob sizes & pinned commit SHA exist)
+      let binaryInspection: HfBinaryInspection | undefined;
+      const pinnedRev = metadata.sha;
+      const sizedSiblings = (metadata.siblings ?? []).filter(
+        (s) => typeof s.size === "number" && s.size > 0
+      );
+
+      if (pinnedRev && sizedSiblings.length > 0) {
+        const authToken = getHfAuthToken();
+        const rangeHeaders: Record<string, string> = {
+          "User-Agent": "Model-X-Ray/1.0",
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        };
+
+        const safetensorsShards = sizedSiblings.filter((s) => {
+          const lower = s.rfilename.toLowerCase();
+          return lower.endsWith(".safetensors") && !lower.includes("consolidated");
+        });
+        const ggufFiles = sizedSiblings
+          .filter((s) => s.rfilename.toLowerCase().endsWith(".gguf"))
+          .sort((a, b) => (a.size ?? 0) - (b.size ?? 0))
+          .slice(0, 4);
+
+        const safetensorsTensors: ParsedTensorEntry[] = [];
+        const ggufHeaders: Record<string, ParsedGgufHeader> = {};
+        let inspectedBinaryFiles = 0;
+        let attemptedBinaryFiles = 0;
+        const inspectionFailures: string[] = [];
+
+        // Inspect safetensors shards via bounded-concurrency Range requests (handles 30+ shard repos safely)
+        if (safetensorsShards.length > 0) {
+          attemptedBinaryFiles += safetensorsShards.length;
+          const shardResults = await mapWithBoundedConcurrency(
+            safetensorsShards,
+            6,
+            async (shard) => {
+              const encodedPath = shard.rfilename
+                .split("/")
+                .map((seg) => encodeURIComponent(seg))
+                .join("/");
+              const shardUrl = `${HF_BASE_URL}/${repoId}/resolve/${pinnedRev}/${encodedPath}`;
+              const res = await fetchSafetensorsHeaderDetailed(shardUrl, {
+                headers: rangeHeaders,
+                shardFilename: shard.rfilename,
+                timeoutMs: 4_000,
+              });
+              return { filename: shard.rfilename, res };
+            },
+            {
+              deadlineMs: 9_000,
+              onTimeoutItem: (shard) => ({
+                filename: shard.rfilename,
+                res: {
+                  ok: false as const,
+                  reason: `Inspection time budget (9s) exceeded before reading ${shard.rfilename}`,
+                },
+              }),
+            }
+          );
+
+          for (const item of shardResults) {
+            if (!item) continue;
+            if (item.res.ok) {
+              inspectedBinaryFiles += 1;
+              safetensorsTensors.push(...item.res.header.tensors);
+            } else {
+              inspectionFailures.push(`${item.filename}: ${item.res.reason}`);
+            }
+          }
+        }
+
+        // Inspect GGUF headers via bounded-concurrency Range requests (progressive 64 KiB -> 4 MiB)
+        if (ggufFiles.length > 0) {
+          attemptedBinaryFiles += ggufFiles.length;
+          const ggufResults = await mapWithBoundedConcurrency(
+            ggufFiles,
+            4,
+            async (gf) => {
+              const encodedPath = gf.rfilename
+                .split("/")
+                .map((seg) => encodeURIComponent(seg))
+                .join("/");
+              const ggufUrl = `${HF_BASE_URL}/${repoId}/resolve/${pinnedRev}/${encodedPath}`;
+              const res = await fetchGgufHeaderDetailed(ggufUrl, {
+                fileBytes: gf.size ?? null,
+                headers: rangeHeaders,
+                timeoutMs: 4_500,
+              });
+              return { filename: gf.rfilename, res };
+            },
+            {
+              deadlineMs: 8_000,
+              onTimeoutItem: (gf) => ({
+                filename: gf.rfilename,
+                res: {
+                  ok: false as const,
+                  reason: `Inspection time budget exceeded before reading ${gf.rfilename}`,
+                },
+              }),
+            }
+          );
+
+          for (const item of ggufResults) {
+            if (!item) continue;
+            if (item.res.ok) {
+              inspectedBinaryFiles += 1;
+              ggufHeaders[item.filename] = item.res.header;
+            } else {
+              inspectionFailures.push(`${item.filename}: ${item.res.reason}`);
+            }
+          }
+        }
+
+        // Resolve verified published GGUF counterpart repos (official, unsloth, bartowski)
+        // when inspecting a non-GGUF LLM repo so Q4_K_M / Q8_0 get real measured sizes & working Run Cmd.
+        const verifiedCommunityGgufRepos =
+          ggufFiles.length === 0
+            ? await resolveVerifiedGgufCounterparts(repoId, metadata, rangeHeaders)
+            : [];
+
+        const headerInspectionStatus: BinaryInspectionStatus =
+          attemptedBinaryFiles === 0
+            ? "not-attempted"
+            : inspectionFailures.length === 0
+              ? "verified"
+              : inspectedBinaryFiles > 0
+                ? "partial"
+                : "failed";
+
+        const headerInspectionReason =
+          inspectionFailures.length > 0
+            ? `${inspectionFailures.length}/${attemptedBinaryFiles} binary header Range parse${inspectionFailures.length === 1 ? "" : "s"} failed (${inspectionFailures[0]}). Downgraded from MEASURED to ESTIMATED_FALLBACK.`
+            : null;
+
+        if (attemptedBinaryFiles > 0 || verifiedCommunityGgufRepos.length > 0) {
+          binaryInspection = {
+            safetensorsTensors,
+            ggufHeaders,
+            inspectedBinaryFiles,
+            attemptedBinaryFiles,
+            headerInspectionStatus,
+            headerInspectionReason,
+            ...(verifiedCommunityGgufRepos.length > 0
+              ? { verifiedCommunityGgufRepos }
+              : {}),
+          };
+        }
+      }
+
       return {
         metadata,
         config,
@@ -497,6 +884,7 @@ export async function fetchHfModelBundle(repoId: string): Promise<HfRawBundle> {
         hasNormalizeModule,
         readme,
         paper,
+        ...(binaryInspection ? { binaryInspection } : {}),
       };
     }
   );
