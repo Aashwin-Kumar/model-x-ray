@@ -4,13 +4,17 @@ import {
   compareFiveStageEvaluations,
   computeCanonicalMobileUsableMemoryGb,
   computeCanonicalOsReserveGiB,
+  evaluateLifecycleStatus,
+  isValidRuntimeFormatPair,
   PERFORMANCE_UNAVAILABLE_TEXT,
+  resolveValidRuntimeFormatTuples,
   runFiveStageCompatibilityPipeline,
   type CpuPrefillWarning,
   type FullCompatibilityEvaluation,
   type MeasuredBenchmarkRecord,
   type MemorySafetyMargins,
   type PresetOsTarget,
+  type ValidatedRuntimeFormatTuple,
 } from "@/core/sizing-engine";
 import { evaluateCustomHardware, type UserHardwareSpec } from "@/lib/analyzer/hardware-advisor";
 import type { InferenceBackendId } from "@/lib/analyzer/hardware-catalog";
@@ -66,6 +70,8 @@ export interface AdvisorRequest {
   readonly useCase?: string;
   readonly notes?: string;
   readonly deploymentMode: AdvisorDeploymentMode;
+  /** Optional explicit deployment intent (e.g., "production" vs "research" prototyping). */
+  readonly deploymentIntent?: "production" | "local" | "research";
   readonly computeMode: AdvisorComputeMode;
   readonly ramGb: number;
   /** Optional explicitly observed/available RAM ceiling in GiB (e.g. 1.8 GB on a 4 GB phone). */
@@ -1265,6 +1271,7 @@ interface HardwarePipelineEnvelope {
   readonly efficiencyFactorRange: readonly [number, number];
   readonly memoryType: string | null;
   readonly gpuCount: number;
+  readonly supportsFp8: boolean;
 }
 
 function resolveHardwarePipelineEnvelope(
@@ -1299,6 +1306,7 @@ function resolveHardwarePipelineEnvelope(
       efficiencyFactorRange: [0.42, 0.58],
       memoryType: "Mobile LPDDR Unified RAM (bus unverified)",
       gpuCount: 1,
+      supportsFp8: false,
     };
   }
 
@@ -1337,6 +1345,7 @@ function resolveHardwarePipelineEnvelope(
       efficiencyFactorRange: [0.45, 0.65],
       memoryType: "Generic CPU System RAM (bus unverified)",
       gpuCount: 1,
+      supportsFp8: false,
     };
   }
 
@@ -1381,6 +1390,7 @@ function resolveHardwarePipelineEnvelope(
       efficiencyFactorRange: preset?.efficiencyFactorRange ?? [0.68, 0.8],
       memoryType: preset?.memoryType ?? "LPDDR5X Unified",
       gpuCount: 1,
+      supportsFp8: false,
     };
   }
 
@@ -1430,6 +1440,7 @@ function resolveHardwarePipelineEnvelope(
     efficiencyFactorRange: closestPreset?.efficiencyFactorRange ?? [0.65, 0.82],
     memoryType: closestPreset?.memoryType ?? "GDDR6/HBM",
     gpuCount: 1,
+    supportsFp8: closestPreset?.capabilities.fp8 ?? false,
   };
 }
 
@@ -1467,6 +1478,147 @@ function mapTaskFitToUiBadge(
   if (fit === "capable") return "capable";
   if (fit === "limited") return "limited";
   return "unverified";
+}
+
+function computeIntentWeightedScore(params: {
+  readonly priority: AdvisorPriority;
+  readonly preferSmallFast: boolean;
+  readonly paramBillions: number | null;
+  readonly activeParamBillions: number | null;
+  readonly precisionRetentionScore: number;
+  readonly safeContextTokens: number | null;
+  readonly targetContextTokens: number;
+  readonly estTokPerSec: number | null;
+  readonly requiredMemoryGb: number | null;
+  readonly usableMemoryGb: number | null;
+  readonly createdAt: string | null | undefined;
+  readonly isSuperseded: boolean;
+  readonly generationNumber: number | null;
+  readonly isOfficialPublisher: boolean;
+  readonly isDedicatedCoder: boolean;
+  readonly isChatAndCodingHybrid: boolean;
+  readonly task: AdvisorTaskId;
+  readonly downloads30d: number;
+  readonly likes: number;
+}): number {
+  const {
+    priority,
+    preferSmallFast,
+    paramBillions,
+    activeParamBillions,
+    precisionRetentionScore,
+    safeContextTokens,
+    targetContextTokens,
+    estTokPerSec,
+    requiredMemoryGb,
+    usableMemoryGb,
+    createdAt,
+    isSuperseded,
+    generationNumber,
+    isOfficialPublisher,
+    isDedicatedCoder,
+    isChatAndCodingHybrid,
+    task,
+    downloads30d,
+    likes,
+  } = params;
+
+  const effectiveMode: AdvisorPriority =
+    preferSmallFast && priority === "balanced" ? "speed" : priority;
+
+  // 1. Task Quality [0..100]
+  const pB = Math.max(0.25, paramBillions ?? 1);
+  let taskQuality = Math.min(82, Math.max(15, Math.log2(pB) * 18 + 20));
+  const ageYears = getModelAgeYears(createdAt);
+  if (ageYears !== null) {
+    if (ageYears <= 1.2) taskQuality += 10;
+    else if (ageYears <= 2.2) taskQuality += 4;
+    else if (ageYears > 3.0) taskQuality -= 14;
+  }
+  if (generationNumber !== null && generationNumber >= 3.0) {
+    taskQuality += 8;
+  }
+  if (isSuperseded) {
+    taskQuality -= 22;
+  }
+  if ((task === "coding" || isChatAndCodingHybrid) && isDedicatedCoder) {
+    taskQuality += 10;
+  } else if (task === "chat" && !isChatAndCodingHybrid && isDedicatedCoder) {
+    taskQuality -= 14;
+  }
+  taskQuality = Math.max(0, Math.min(100, taskQuality));
+
+  // 2. Precision Retention [0..100]
+  const precisionRetention = Math.max(0, Math.min(100, precisionRetentionScore));
+
+  // 3. Context Fit [0..100]
+  const ctx = safeContextTokens ?? targetContextTokens;
+  const contextFit = Math.max(
+    10,
+    Math.min(100, Math.round((Math.min(ctx, 131_072) / Math.max(targetContextTokens, 4096)) * 35 + 45))
+  );
+
+  // 4. Decode Speed [0..100] (uses measured/estimated tok/s, or active-param efficiency when unknown)
+  const effectiveActiveB = Math.max(0.25, activeParamBillions ?? pB);
+  const decodeSpeed =
+    estTokPerSec !== null
+      ? Math.max(5, Math.min(100, Math.round(Math.log2(Math.max(1, estTokPerSec)) * 14)))
+      : Math.max(10, Math.min(95, Math.round(95 - Math.log2(effectiveActiveB) * 14)));
+
+  // 5. Memory Headroom [0..100]
+  const freeGb =
+    requiredMemoryGb !== null && usableMemoryGb !== null
+      ? Math.max(0, usableMemoryGb - requiredMemoryGb)
+      : null;
+  const freeRatio =
+    freeGb !== null && usableMemoryGb !== null && usableMemoryGb > 0
+      ? freeGb / usableMemoryGb
+      : 0.3;
+  const memoryHeadroom = Math.max(
+    5,
+    Math.min(100, Math.round(freeRatio * 180 + (freeGb !== null && freeGb >= 2.0 ? 20 : 0)))
+  );
+
+  // 6. Ecosystem Maturity [0..100] (NEVER dominates Max Quality)
+  const ecosystemMaturity = Math.max(
+    0,
+    Math.min(
+      100,
+      (isOfficialPublisher ? 35 : 10) +
+        Math.min(35, Math.log10(likes + 1) * 9) +
+        Math.min(30, Math.log10(downloads30d + 1) * 4.5)
+    )
+  );
+
+  switch (effectiveMode) {
+    case "quality":
+      return (
+        0.55 * taskQuality +
+        0.2 * precisionRetention +
+        0.15 * contextFit +
+        0.1 * decodeSpeed
+      );
+    case "speed":
+      return (
+        0.55 * decodeSpeed +
+        0.25 * taskQuality +
+        0.2 * memoryHeadroom
+      );
+    case "low-cost":
+      return (
+        0.45 * memoryHeadroom +
+        0.35 * decodeSpeed +
+        0.2 * taskQuality
+      );
+    case "balanced":
+    default:
+      return (
+        0.35 * taskQuality +
+        0.3 * decodeSpeed +
+        0.2 * memoryHeadroom +
+        0.15 * ecosystemMaturity
+      );
+  }
 }
 
 /**
@@ -1636,7 +1788,16 @@ export function evaluateAdvisorCandidates(
     if (seen.has(key)) continue;
     seen.add(key);
 
-    if (meta.private || meta.disabled) continue;
+    const lifecycle = evaluateLifecycleStatus(meta.id, meta);
+    if (!lifecycle.active) {
+      rejectedCandidates.push({
+        repoId: meta.id,
+        modelName: meta.id.split("/")[1] ?? meta.id,
+        stage: "governance",
+        reasons: [lifecycle.reason ?? "Inactive repository."],
+      });
+      continue;
+    }
     if (LEGACY_OR_JUNK_REGEX.test(meta.id)) continue;
 
     const tags = new Set((meta.tags ?? []).map((t) => t.toLowerCase().trim()));
@@ -1744,102 +1905,125 @@ export function evaluateAdvisorCandidates(
       report.hardware.nativePrecision === "Native MXFP4" ||
       /mxfp4|gpt-oss-(?:20|120)b/i.test(key);
 
-    // Choose quantization target cleanly for Stage 4 memory evaluation
-    let chosenQuantId:
-      | "fp32"
-      | "fp16"
-      | "int8"
-      | "int4"
-      | "mxfp4"
-      | "bitnet_1_58" = "int4";
-    let hwEvalForAux: ReturnType<typeof evaluateCustomHardware> | null = null;
+    const hasGgufInRepo =
+      tags.has("gguf") ||
+      /(?:^|[-_./])gguf(?:$|[-_./])/i.test(key) ||
+      (meta.siblings ?? []).some((s) =>
+        s.rfilename.toLowerCase().endsWith(".gguf")
+      );
+    const supportsAwqGptq = !/qwen3_5|qwen4|mamba|rwkv|bitnet/i.test(
+      `${injectedConfig?.model_type ?? ""} ${key}`
+    );
 
-    if (isNative1Bit) {
-      chosenQuantId = "bitnet_1_58";
-    } else if (isNativeMxfp4) {
-      chosenQuantId = "mxfp4";
-    } else if (taskCfg.workloadFamily !== "llm") {
-      chosenQuantId = "fp16";
-    } else if (req.computeMode === "mobile-edge") {
-      const hasGguf =
-        tags.has("gguf") ||
-        /(?:^|[-_./])gguf(?:$|[-_./])/i.test(key) ||
-        (meta.siblings ?? []).some((s) =>
-          s.rfilename.toLowerCase().endsWith(".gguf")
-        );
-      // Only evaluate Q4_K_M on mobile when GGUF weights actually exist in the repo;
-      // Safetensors-only repos must be evaluated at their real native precision (FP16/BF16)!
-      chosenQuantId = hasGguf ? "int4" : "fp16";
-    } else if (requireOffline) {
-      hwEvalForAux = evaluateCustomHardware(report, hardwareSpec);
-      const chosenLower = (hwEvalForAux.chosenFormatTitle ?? "").toLowerCase();
-      if (chosenLower.includes("4-bit") || chosenLower.includes("q4")) {
-        chosenQuantId = "int4";
-      } else if (
-        chosenLower.includes("8-bit") ||
-        chosenLower.includes("q8") ||
-        chosenLower.includes("fp8")
-      ) {
-        // Smart quantization policy: on CPU <= 16 GB RAM, never bump <= 3B models to Q8_0 over Q4_K_M
-        if (
+    // STAGE 2: Deployment-Aware Validated (Runtime, Format) Tuples
+    const validTuples = resolveValidRuntimeFormatTuples({
+      deploymentMode: effectiveDeployment,
+      deploymentIntent: req.deploymentIntent,
+      computeMode: req.computeMode,
+      workloadFamily: taskCfg.workloadFamily,
+      isNative1Bit,
+      isNativeMxfp4,
+      hasVerifiedGguf: hasGgufInRepo,
+      hasMlx: hasMlxFormat,
+      supportsFp8: envelope.supportsFp8,
+      supportsAwqGptq,
+      nativeFormat: repoNativeFormat,
+      selectedBackend: req.selectedBackend ?? null,
+    });
+
+    // STAGE 3: Dynamic Precision Ladder — evaluate surviving (runtime, format) tuples against usable RAM/VRAM
+    type TupleEvaluation = {
+      readonly tuple: ValidatedRuntimeFormatTuple;
+      readonly evalResult: FullCompatibilityEvaluation;
+    };
+
+    const evaluatedTuples: TupleEvaluation[] = validTuples.map((tuple) => ({
+      tuple,
+      evalResult: runFiveStageCompatibilityPipeline({
+        repoId: meta.id,
+        metadata: meta,
+        config: injectedConfig,
+        workloadFamily: taskCfg.workloadFamily,
+        parameterBillions: report.hardware.parameterBillions,
+        activeParameterBillions: report.hardware.activeParameterBillions,
+        tuningStatus: report.taxonomy.tuningStatus,
+        baseModel: report.taxonomy.baseModel,
+        isOfficialPublisher,
+        isDedicatedCoderCatalog: isDedicatedCoder,
+        task: req.task,
+        isChatAndCodingHybrid,
+        computeMode: req.computeMode,
+        targetOs: envelope.targetOs,
+        requireOffline,
+        licenseAllowlist: effectiveLicenseAllowlist,
+        requireCommercialPermissive:
+          isEnterpriseGovernance || parsedNotes.requireCommercialLicense,
+        totalDeviceRamGb: envelope.totalDeviceRamGb,
+        usableDeviceRamGb: envelope.usableDeviceRamGb,
+        usableRamSource: envelope.usableRamSource,
+        contextTokens: targetContextTokens,
+        kvPrecision: "fp16",
+        quantizationId: tuple.quantizationId,
+        selectedBackend: tuple.runtime,
+        requestedQuantization: tuple.formatLabel,
+        hardwarePlatformId: envelope.hardwarePlatformId,
+        hasExactHardwareBandwidth: envelope.hasExactHardwareBandwidth,
+        bandwidthGBpsMin: envelope.bandwidthGBpsMin,
+        bandwidthGBpsMax: envelope.bandwidthGBpsMax,
+        efficiencyFactorRange: envelope.efficiencyFactorRange,
+        memoryType: envelope.memoryType,
+        gpuCount: envelope.gpuCount,
+        customMemoryMargins: req.customMemoryMargins,
+        measuredBenchmarks: req.measuredBenchmarks,
+      }),
+    }));
+
+    const fittingTuples = evaluatedTuples.filter(
+      (item) =>
+        item.evalResult.stage4Memory.classification !== "Incompatible" &&
+        item.evalResult.stage4Memory.classification !== "Unverified"
+    );
+
+    // Choose optimal tuple per user Optimization intent:
+    // - Max Quality: highest-precision format that fits cleanly (never over-compresses to 4-bit when FP8/Q8/BF16 fits!)
+    // - Max Speed: compact/fast format (4-bit / FP8 / MXFP4) maximizing throughput & batching headroom
+    // - Balanced / Low-Cost: healthy headroom (>= 2.0 GiB free if available; Q4_K_M on <= 16 GB CPU)
+    let chosenTupleEval: TupleEvaluation =
+      evaluatedTuples[evaluatedTuples.length - 1] ?? evaluatedTuples[0]!;
+
+    if (fittingTuples.length > 0) {
+      if (req.priority === "quality") {
+        // validTuples is ordered highest precision -> lowest
+        chosenTupleEval = fittingTuples[0]!;
+      } else if (req.priority === "speed" || req.priority === "low-cost") {
+        // Prefer compact 4-bit / MXFP4 / FP8 for maximum decode speed & batch headroom
+        const compactFit = [...fittingTuples]
+          .reverse()
+          .find((t) => t.tuple.quantizationId !== "fp16");
+        chosenTupleEval = compactFit ?? fittingTuples[fittingTuples.length - 1]!;
+      } else {
+        // Balanced: on <= 16 GB CPU prefer Q4_K_M; otherwise pick highest precision with >= 2.0 GiB free headroom
+        const isSmallCpu =
           req.computeMode === "cpu-only" &&
           req.ramGb <= 16 &&
-          (report.hardware.parameterBillions ?? 99) <= 3.0
-        ) {
-          chosenQuantId = "int4";
+          (report.hardware.parameterBillions ?? 99) <= 3.0;
+        if (isSmallCpu) {
+          chosenTupleEval =
+            fittingTuples.find((t) => t.tuple.quantizationId === "int4") ??
+            fittingTuples[fittingTuples.length - 1]!;
         } else {
-          chosenQuantId = "int8";
+          const comfortableFit = fittingTuples.find(
+            (t) => (t.evalResult.stage4Memory.remainingHeadroomGb ?? 0) >= 2.0
+          );
+          chosenTupleEval = comfortableFit ?? fittingTuples[fittingTuples.length - 1]!;
         }
-      } else if (
-        chosenLower.includes("16-bit") ||
-        chosenLower.includes("bf16") ||
-        chosenLower.includes("fp16")
-      ) {
-        chosenQuantId = "fp16";
-      } else {
-        chosenQuantId = "int4";
       }
     }
 
-    // =========================================================================
-    // RUN CANONICAL 5-STAGE COMPATIBILITY PIPELINE (SINGLE SOURCE OF TRUTH)
-    // =========================================================================
-    const pipelineEval = runFiveStageCompatibilityPipeline({
-      repoId: meta.id,
-      metadata: meta,
-      config: injectedConfig,
-      workloadFamily: taskCfg.workloadFamily,
-      parameterBillions: report.hardware.parameterBillions,
-      activeParameterBillions: report.hardware.activeParameterBillions,
-      tuningStatus: report.taxonomy.tuningStatus,
-      baseModel: report.taxonomy.baseModel,
-      isOfficialPublisher,
-      isDedicatedCoderCatalog: isDedicatedCoder,
-      task: req.task,
-      isChatAndCodingHybrid,
-      computeMode: req.computeMode,
-      targetOs: envelope.targetOs,
-      requireOffline,
-      licenseAllowlist: effectiveLicenseAllowlist,
-      requireCommercialPermissive:
-        isEnterpriseGovernance || parsedNotes.requireCommercialLicense,
-      totalDeviceRamGb: envelope.totalDeviceRamGb,
-      usableDeviceRamGb: envelope.usableDeviceRamGb,
-      usableRamSource: envelope.usableRamSource,
-      contextTokens: targetContextTokens,
-      kvPrecision: "fp16",
-      quantizationId: chosenQuantId,
-      selectedBackend: req.selectedBackend ?? null,
-      hardwarePlatformId: envelope.hardwarePlatformId,
-      hasExactHardwareBandwidth: envelope.hasExactHardwareBandwidth,
-      bandwidthGBpsMin: envelope.bandwidthGBpsMin,
-      bandwidthGBpsMax: envelope.bandwidthGBpsMax,
-      efficiencyFactorRange: envelope.efficiencyFactorRange,
-      memoryType: envelope.memoryType,
-      gpuCount: envelope.gpuCount,
-      customMemoryMargins: req.customMemoryMargins,
-      measuredBenchmarks: req.measuredBenchmarks,
-    });
+    const selectedTuple = chosenTupleEval.tuple;
+    const pipelineEval = chosenTupleEval.evalResult;
+    const hwEvalForAux =
+      requireOffline ? evaluateCustomHardware(report, hardwareSpec) : null;
 
     // Enterprise governance publisher gate + strict privacy safety gate
     const governanceReasons: string[] = [];
@@ -1926,36 +2110,22 @@ export function evaluateAdvisorCandidates(
     const diskSpaceGb =
       effectiveDeployment === "hosted-api" ? null : stage4.modelFileSizeGb.value;
 
-    const chosenTitleHint =
-      chosenQuantId === "bitnet_1_58"
-        ? "1.58-bit"
-        : chosenQuantId === "mxfp4"
-          ? "mxfp4"
-          : chosenQuantId === "int4"
-            ? "4-bit q4 gguf"
-            : chosenQuantId === "int8"
-              ? "8-bit q8"
-              : "16-bit";
-
-    const resolvedFormat = resolveStandardizedWeightFormat({
-      repoNativeFormat,
-      nativePrecision: report.hardware.nativePrecision,
-      chosenTitleLower: chosenTitleHint,
-      derivedWeightsGb: weightsMemoryGb ?? Math.round(paramsB * 0.6 * 10) / 10,
-      paramsB: Math.max(0.1, paramsB),
-      computeMode: req.computeMode,
-      isNativeQuantized,
-      hasMlx: hasMlxFormat,
-    });
+    // Strict runtime-format guard: never emit invalid (runtime, format) pairs
+    const validLabel = isValidRuntimeFormatPair(
+      selectedTuple.runtime,
+      selectedTuple.formatLabel
+    )
+      ? selectedTuple.formatLabel
+      : "BF16 (16-bit)";
 
     const evaluatedFormat: EvaluatedFormat = {
-      precisionLabel: resolvedFormat.precisionLabel,
-      weightFormat: resolvedFormat.weightFormat,
-      nativeQuant: resolvedFormat.nativeQuant,
+      precisionLabel: validLabel,
+      weightFormat: validLabel,
+      nativeQuant: isNativeQuantized ? selectedTuple.formatLabel : null,
       repoNativeFormat,
-      requiresQuantization: resolvedFormat.requiresQuantization,
+      requiresQuantization: selectedTuple.requiresQuantization,
       memoryGb: requiredMemoryGb ?? 0,
-      weightsGb: weightsMemoryGb ?? resolvedFormat.weightsGb,
+      weightsGb: weightsMemoryGb ?? Math.round(paramsB * 0.6 * 10) / 10,
     };
 
     const format = evaluatedFormat.requiresQuantization
@@ -1990,10 +2160,16 @@ export function evaluateAdvisorCandidates(
         : (hwEvalForAux ?? evaluateCustomHardware(report, hardwareSpec))
           .safeContextTokens ?? stage4.contextTokensAssumed;
 
-    const verifiedBackends =
-      stage2.verifiedBackends.length > 0
-        ? [...stage2.verifiedBackends]
-        : legacyBackends;
+    const verifiedBackends: InferenceBackendId[] =
+      effectiveDeployment === "private-cloud" && req.computeMode !== "cpu-only"
+        ? [selectedTuple.runtime]
+        : stage2.verifiedBackends.length > 0
+          ? Array.from(new Set([selectedTuple.runtime, ...stage2.verifiedBackends])).filter(
+              (b) => isValidRuntimeFormatPair(b, evaluatedFormat.precisionLabel)
+            )
+          : legacyBackends.filter((b) =>
+              isValidRuntimeFormatPair(b, evaluatedFormat.precisionLabel)
+            );
 
     const hardwareSummary =
       effectiveDeployment === "hosted-api"
@@ -2020,40 +2196,28 @@ export function evaluateAdvisorCandidates(
         ? `Tight memory margin (${freeGbForWarning.toFixed(1)} GiB free): single-request only, OOM risk under concurrent API traffic.`
         : null;
 
-    // --- Tier-7 Optimization Preference Tie-Breaker Score ---
-    // (Never overrides License, Runtime, Offline, Memory Class, Task Fit, or Performance Evidence)
-    let score = 0;
-    if (TRUSTED_ORGS.has(report.author.toLowerCase())) score += 16;
-    if (report.license.status === "allowed") score += 12;
-    else if (report.license.status === "restricted") score -= 12;
-    if (!report.gated) score += 6;
-    else score -= 8;
-
-    score += computeOptimizationScore({
+    // --- Stage 4: Intent-Weighted Ranking Score ---
+    const score = computeIntentWeightedScore({
       priority: req.priority,
       preferSmallFast: parsedNotes.preferSmallFast,
       paramBillions: report.hardware.parameterBillions,
+      activeParamBillions: report.hardware.activeParameterBillions,
+      precisionRetentionScore: selectedTuple.precisionRetentionScore,
+      safeContextTokens,
+      targetContextTokens,
       estTokPerSec,
       requiredMemoryGb,
       usableMemoryGb,
-      modelFormat: format,
       createdAt: meta.createdAt,
-      licenseStatus: report.license.status,
-      effectiveDeployment,
-      task: req.task,
       isSuperseded,
       generationNumber: familyGen?.generation ?? null,
+      isOfficialPublisher,
+      isDedicatedCoder,
+      isChatAndCodingHybrid,
+      task: req.task,
+      downloads30d: downloads,
+      likes,
     });
-
-    if (isChatAndCodingHybrid && isDedicatedCoder) {
-      score += 6;
-    } else if (req.task === "chat" && !isChatAndCodingHybrid && isDedicatedCoder) {
-      // Dedicated coding models are secondary to general chat models on plain non-coding chat assistants
-      score -= 14;
-    }
-
-    score += Math.min(12, Math.log10(likes + 1) * 3.2);
-    score += Math.min(10, Math.log10(downloads + 1) * 1.5);
 
     // Honest, separate Privacy & Unverified Assessment
     const unknownOrUnverified: string[] = [
@@ -2161,16 +2325,16 @@ export function evaluateAdvisorCandidates(
           : "";
       switch (req.priority) {
         case "quality":
-          whySelected = `${stage4.classification} memory fit (~${requiredMemoryGb} GB est. runtime RAM of ${usableMemoryGb} GB usable${speedBit}) for max quality via ${backendList}${multiGpuSuffix}.`;
+          whySelected = `Selected ${evaluatedFormat.precisionLabel} on ${backendList}${multiGpuSuffix} (${requiredMemoryGb} GB of ${usableMemoryGb} GB usable${speedBit}) for Max Quality—maximizes precision retention within your memory budget.`;
           break;
         case "speed":
-          whySelected = `${stage4.classification} memory fit (~${requiredMemoryGb} GB est. runtime RAM${speedBit}), running via ${backendList}${multiGpuSuffix}.`;
+          whySelected = `Selected ${evaluatedFormat.precisionLabel} on ${backendList}${multiGpuSuffix} (${requiredMemoryGb} GB used${speedBit}) for Max Speed and low-latency throughput.`;
           break;
         case "low-cost":
-          whySelected = `Lightweight ${stage4.classification.toLowerCase()} fit (~${requiredMemoryGb} GB est. runtime RAM, ${report.license.displayName}), running via ${backendList}${multiGpuSuffix}.`;
+          whySelected = `Lightweight ${evaluatedFormat.precisionLabel} fit on ${backendList}${multiGpuSuffix} (~${requiredMemoryGb} GB used, ${report.license.displayName}) for lowest hardware footprint.`;
           break;
         default:
-          whySelected = `${stage4.classification} balance (~${requiredMemoryGb} GB est. runtime RAM of ${usableMemoryGb} GB usable${speedBit}), running via ${backendList}${multiGpuSuffix}.`;
+          whySelected = `Balanced ${evaluatedFormat.precisionLabel} deployment on ${backendList}${multiGpuSuffix} (~${requiredMemoryGb} GB of ${usableMemoryGb} GB usable${speedBit}) for production stability.`;
           break;
       }
     }
@@ -2357,11 +2521,13 @@ export function evaluateAdvisorCandidates(
 
   const pickedWithMeta: Array<ScoredRec & { readonly assignedSlotRole?: string }> = [];
   const usedFamilies = new Set<string>();
+  const usedOrgs = new Set<string>();
   const usedCanonical = new Set<string>();
   const usedOrigins = new Set<string>();
 
   const pushPick = (item: ScoredRec, slotRole?: string) => {
     usedFamilies.add(getModelFamilyKey(item.repoId, item.author));
+    usedOrgs.add(item.author.toLowerCase());
     usedCanonical.add(getCanonicalModelKey(item.repoId));
     if (item.origin.code !== "UNKNOWN") usedOrigins.add(item.origin.code);
     pickedWithMeta.push({ ...item, assignedSlotRole: slotRole });
@@ -2437,14 +2603,27 @@ export function evaluateAdvisorCandidates(
     }
   }
 
-  // Fill remaining slots (up to 3) ONLY from already-qualified candidates (never forcing 3!)
+  // Fill remaining slots (up to 3) strictly capping at 1 model per family/org when distinct families exist
   for (const item of dedupedScored) {
     if (pickedWithMeta.length >= 3) break;
     const ck = getCanonicalModelKey(item.repoId);
     if (usedCanonical.has(ck)) continue;
     const fam = getModelFamilyKey(item.repoId, item.author);
-    if (usedFamilies.has(fam)) continue;
+    const org = item.author.toLowerCase();
+    if (usedFamilies.has(fam) || usedOrgs.has(org)) continue;
     pushPick(item);
+  }
+
+  // Relax org cap only if < 3 distinct orgs exist, while still preferring distinct families
+  if (pickedWithMeta.length < 3) {
+    for (const item of dedupedScored) {
+      if (pickedWithMeta.length >= 3) break;
+      const ck = getCanonicalModelKey(item.repoId);
+      if (usedCanonical.has(ck)) continue;
+      const fam = getModelFamilyKey(item.repoId, item.author);
+      if (usedFamilies.has(fam)) continue;
+      pushPick(item);
+    }
   }
 
   if (pickedWithMeta.length < 3) {

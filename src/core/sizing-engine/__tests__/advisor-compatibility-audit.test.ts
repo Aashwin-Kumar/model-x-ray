@@ -11,6 +11,7 @@ import {
   evaluatePerformanceEvidence,
   evaluateRuntimeCompatibility,
   evaluateTaskSuitability,
+  isValidRuntimeFormatPair,
   PERFORMANCE_UNAVAILABLE_TEXT,
   runFiveStageCompatibilityPipeline,
 } from "@/core/sizing-engine";
@@ -745,5 +746,122 @@ describe("CRITICAL AUDIT: 5-Stage Compatibility Pipeline & 12 Mandatory Failure 
     // 4. Must surface why BitNet and SmolLM2 were excluded
     expect(html).toContain("microsoft/bitnet-b1.58-2B-4T");
     expect(html).toContain("HuggingFaceTB/SmolLM2-1.7B-Instruct");
+  });
+
+  it("4-Stage Intent-Driven Ranking: realistic 24 GB usable VRAM (~21.8 GB), Private Cloud -> vLLM + FP8 on Max Quality, zero download-count dominance, and strict runtime-format guard", () => {
+    // Strict (runtime, format) guard invariants
+    expect(isValidRuntimeFormatPair("transformers", "GGUF (Q4_K_M)")).toBe(false);
+    expect(isValidRuntimeFormatPair("transformers", "GGUF (Q8_0)")).toBe(false);
+    expect(isValidRuntimeFormatPair("vllm", "GGUF (Q4_K_M)")).toBe(false);
+    expect(isValidRuntimeFormatPair("llama.cpp", "AWQ (4-bit)")).toBe(false);
+    expect(isValidRuntimeFormatPair("vllm", "FP8 (8-bit)")).toBe(true);
+
+    const cloudPool: HfModelApiResponse[] = [
+      // Deprecated model must be filtered in Stage 1
+      {
+        id: "Qwen/Qwen1.5-14B-Deprecated",
+        author: "Qwen",
+        pipeline_tag: "text-generation",
+        tags: ["conversational", "instruct", "deprecated", "safetensors"],
+        downloads: 9_000_000,
+        likes: 9_000,
+        safetensors: { total: 14_700_000_000, parameters: { BF16: 14_700_000_000 } },
+        cardData: { license: "apache-2.0" },
+        createdAt: "2024-02-01T00:00:00.000Z",
+      },
+      // Older 14B with 10x MORE downloads than Qwen3-14B
+      {
+        id: "Qwen/Qwen2.5-14B-Instruct",
+        author: "Qwen",
+        pipeline_tag: "text-generation",
+        tags: ["conversational", "instruct", "safetensors"],
+        downloads: 12_000_000,
+        likes: 8_500,
+        safetensors: { total: 14_770_000_000, parameters: { BF16: 14_770_000_000 } },
+        cardData: { license: "apache-2.0" },
+        createdAt: "2024-09-18T00:00:00.000Z",
+      },
+      // Newer, stronger 14B with fewer downloads
+      {
+        id: "Qwen/Qwen3-14B",
+        author: "Qwen",
+        pipeline_tag: "text-generation",
+        tags: ["conversational", "instruct", "safetensors"],
+        downloads: 900_000,
+        likes: 1_800,
+        safetensors: { total: 14_770_000_000, parameters: { BF16: 14_770_000_000 } },
+        cardData: { license: "apache-2.0" },
+        createdAt: "2025-05-01T00:00:00.000Z",
+      },
+      // Distinct family & org #2
+      {
+        id: "mistralai/Mistral-Small-24B-Instruct-2501",
+        author: "mistralai",
+        pipeline_tag: "text-generation",
+        tags: ["conversational", "instruct", "safetensors"],
+        downloads: 1_500_000,
+        likes: 2_200,
+        safetensors: { total: 24_000_000_000, parameters: { BF16: 24_000_000_000 } },
+        cardData: { license: "apache-2.0" },
+        createdAt: "2025-01-30T00:00:00.000Z",
+      },
+      // Distinct family & org #3
+      {
+        id: "microsoft/phi-4",
+        author: "microsoft",
+        pipeline_tag: "text-generation",
+        tags: ["conversational", "instruct", "safetensors"],
+        downloads: 2_500_000,
+        likes: 2_600,
+        safetensors: { total: 14_660_000_000, parameters: { BF16: 14_660_000_000 } },
+        cardData: { license: "mit" },
+        createdAt: "2024-12-12T00:00:00.000Z",
+      },
+    ];
+
+    const res = evaluateAdvisorCandidates(cloudPool, {
+      task: "chat",
+      deploymentMode: "private-cloud",
+      computeMode: "cloud-gpu",
+      ramGb: 64,
+      vramGb: 24,
+      dataSensitivity: "internal",
+      priority: "quality",
+    });
+
+    // Deprecated model excluded in Stage 1
+    expect(
+      res.recommendations.some((r) => r.repoId === "Qwen/Qwen1.5-14B-Deprecated")
+    ).toBe(false);
+    expect(
+      res.rejectedCandidates?.some(
+        (r) => r.repoId === "Qwen/Qwen1.5-14B-Deprecated"
+      )
+    ).toBe(true);
+
+    // 24 GB Cloud GPU yields ~21.8 GB usable VRAM (NOT 23.5 GB!)
+    expect(res.recommendations[0]?.usableMemoryGb).toBe(21.8);
+
+    // Private Cloud defaults to vLLM (NEVER transformers or GGUF)
+    for (const rec of res.recommendations) {
+      expect(rec.compatibleBackends).toContain("vllm");
+      expect(rec.compatibleBackends).not.toContain("transformers");
+      expect(rec.evaluatedFormat.precisionLabel).not.toMatch(/gguf/i);
+    }
+
+    // Max Quality picks FP8 (8-bit) on 24 GB L4 (instead of over-compressing 14B to 4-bit at 10.2 GB!)
+    // AND newer Qwen3-14B beats older Qwen2.5-14B-Instruct despite 10x fewer downloads
+    const qwen3 = res.recommendations.find((r) => r.repoId === "Qwen/Qwen3-14B");
+    expect(qwen3).toBeDefined();
+    expect(qwen3!.evaluatedFormat.precisionLabel).toBe("FP8 (8-bit)");
+    expect(qwen3!.requiredMemoryGb!).toBeGreaterThan(14.0);
+    expect(qwen3!.requiredMemoryGb!).toBeLessThanOrEqual(21.8);
+    expect(
+      res.recommendations.some((r) => r.repoId === "Qwen/Qwen2.5-14B-Instruct")
+    ).toBe(false);
+
+    // Family & org diversity cap: max 1 per org/family in Top 3
+    const orgs = res.recommendations.map((r) => r.author.toLowerCase());
+    expect(new Set(orgs).size).toBe(res.recommendations.length);
   });
 });

@@ -38,6 +38,361 @@ export interface AuditedProperty<T> {
 }
 
 // ============================================================================
+// STAGE 1B: LIFECYCLE & HEALTH GATE + DEPLOYMENT RUNTIME-FORMAT MATRIX
+// ============================================================================
+
+export interface LifecycleEvaluation {
+  readonly active: boolean;
+  readonly reason: string | null;
+}
+
+const DEPRECATED_TAGS = new Set([
+  "deprecated",
+  "discontinued",
+  "archived",
+  "obsolete",
+  "broken",
+  "corrupted",
+]);
+
+/**
+ * Excludes deprecated, discontinued, archived, or broken-weight checkpoints before scoring.
+ */
+export function evaluateLifecycleStatus(
+  repoId: string,
+  metadata: HfModelApiResponse
+): LifecycleEvaluation {
+  if (metadata.private || metadata.disabled) {
+    return {
+      active: false,
+      reason: "Repository is private or disabled on Hugging Face.",
+    };
+  }
+
+  const tags = (metadata.tags ?? []).map((t) => t.toLowerCase().trim());
+  for (const t of tags) {
+    if (DEPRECATED_TAGS.has(t)) {
+      return {
+        active: false,
+        reason: `Repository is marked '${t}' and excluded by lifecycle gate.`,
+      };
+    }
+  }
+
+  if (/(?:^|[-_./])(deprecated|discontinued|archived|broken)(?:$|[-_./])/i.test(repoId)) {
+    return {
+      active: false,
+      reason: "Model identifier indicates a deprecated or archived release.",
+    };
+  }
+
+  return { active: true, reason: null };
+}
+
+export type QuantizationTierId =
+  | "fp32"
+  | "fp16"
+  | "int8"
+  | "int4"
+  | "mxfp4"
+  | "bitnet_1_58";
+
+export interface ValidatedRuntimeFormatTuple {
+  readonly runtime: InferenceBackendId;
+  readonly quantizationId: QuantizationTierId;
+  readonly formatLabel: string;
+  readonly precisionRetentionScore: number;
+  readonly requiresQuantization: boolean;
+}
+
+/**
+ * Strict validation guard ensuring invalid `(runtime, format)` pairs can NEVER be emitted.
+ */
+export function isValidRuntimeFormatPair(
+  runtime: InferenceBackendId,
+  formatLabel: string
+): boolean {
+  const fmt = formatLabel.toLowerCase();
+  if (runtime === "vllm" || runtime === "sglang") {
+    // Private Cloud serving engines never emit GGUF or bitsandbytes desktop-only labels
+    return !/\bgguf\b|\bbitsandbytes\b|\bnf4\b/i.test(fmt);
+  }
+  if (runtime === "llama.cpp" || runtime === "ollama") {
+    // Local GGUF runtimes never pair with AWQ, GPTQ, FP8, or bitsandbytes
+    return !/\bawq\b|\bgptq\b|\bfp8\b|\bbitsandbytes\b|\bnf4\b/i.test(fmt);
+  }
+  if (runtime === "mlx") {
+    return !/\bawq\b|\bgptq\b|\bfp8\b|\bgguf\b|\bbitsandbytes\b/i.test(fmt);
+  }
+  if (runtime === "transformers") {
+    // Research/prototyping transformers never pairs with GGUF or Q4_K_M / Q8_0
+    return !/\bgguf\b|\bq4_k_m\b|\bq8_0\b/i.test(fmt);
+  }
+  return true;
+}
+
+/**
+ * Resolves the ordered list of valid `(runtime, format)` tuples for a candidate
+ * given Deployment Environment, Hardware Capabilities, and Model Native Format.
+ * Ordered from highest precision retention to lowest so Stage 3 can pick dynamically.
+ */
+export function resolveValidRuntimeFormatTuples(params: {
+  readonly deploymentMode: "local-offline" | "private-cloud" | "hosted-api";
+  readonly deploymentIntent?: "production" | "local" | "research";
+  readonly computeMode:
+    | "cpu-only"
+    | "apple-silicon"
+    | "dedicated-gpu"
+    | "cloud-gpu"
+    | "mobile-edge";
+  readonly workloadFamily: WorkloadFamily;
+  readonly isNative1Bit: boolean;
+  readonly isNativeMxfp4: boolean;
+  readonly hasVerifiedGguf: boolean;
+  readonly hasMlx: boolean;
+  readonly supportsFp8: boolean;
+  readonly supportsAwqGptq: boolean;
+  readonly nativeFormat: string;
+  readonly selectedBackend?: InferenceBackendId | null;
+}): readonly ValidatedRuntimeFormatTuple[] {
+  const {
+    deploymentMode,
+    deploymentIntent,
+    computeMode,
+    workloadFamily,
+    isNative1Bit,
+    isNativeMxfp4,
+    hasVerifiedGguf,
+    hasMlx,
+    supportsFp8,
+    supportsAwqGptq,
+    nativeFormat,
+    selectedBackend = null,
+  } = params;
+
+  if (workloadFamily !== "llm") {
+    const nonLlmRuntime: InferenceBackendId =
+      workloadFamily === "audio"
+        ? "faster-whisper"
+        : workloadFamily === "embedding"
+          ? "sentence-transformers"
+          : "diffusers";
+    return [
+      {
+        runtime: nonLlmRuntime,
+        quantizationId: "fp16",
+        formatLabel: nativeFormat || "FP16 (16-bit)",
+        precisionRetentionScore: 100,
+        requiresQuantization: false,
+      },
+    ];
+  }
+
+  if (isNative1Bit) {
+    return [
+      {
+        runtime: "bitnet.cpp",
+        quantizationId: "bitnet_1_58",
+        formatLabel: "Native 1.58-bit",
+        precisionRetentionScore: 74,
+        requiresQuantization: false,
+      },
+    ];
+  }
+
+  const fullPrecisionLabel = /fp16/i.test(nativeFormat)
+    ? "FP16 (16-bit)"
+    : "BF16 (16-bit)";
+  const isResearchMode =
+    deploymentIntent === "research" || selectedBackend === "transformers";
+
+  // 1. Private Cloud / Production NVIDIA GPU Serving (vLLM / SGLang; NEVER transformers or GGUF)
+  if (
+    !isResearchMode &&
+    (deploymentMode === "private-cloud" || computeMode === "cloud-gpu") &&
+    computeMode !== "cpu-only"
+  ) {
+    const runtime: InferenceBackendId =
+      selectedBackend === "sglang" ? "sglang" : "vllm";
+    const tuples: ValidatedRuntimeFormatTuple[] = [];
+
+    if (isNativeMxfp4) {
+      tuples.push({
+        runtime,
+        quantizationId: "mxfp4",
+        formatLabel: "Native MXFP4",
+        precisionRetentionScore: 86,
+        requiresQuantization: false,
+      });
+    } else {
+      tuples.push({
+        runtime,
+        quantizationId: "fp16",
+        formatLabel: fullPrecisionLabel,
+        precisionRetentionScore: 100,
+        requiresQuantization: false,
+      });
+      if (supportsFp8) {
+        tuples.push({
+          runtime,
+          quantizationId: "int8",
+          formatLabel: "FP8 (8-bit)",
+          precisionRetentionScore: 93,
+          requiresQuantization: !/fp8/i.test(nativeFormat),
+        });
+      }
+      if (supportsAwqGptq) {
+        tuples.push({
+          runtime,
+          quantizationId: "int4",
+          formatLabel: /gptq/i.test(nativeFormat) ? "GPTQ (4-bit)" : "AWQ (4-bit)",
+          precisionRetentionScore: 79,
+          requiresQuantization: !/awq|gptq/i.test(nativeFormat),
+        });
+      }
+    }
+    return tuples.filter((t) => isValidRuntimeFormatPair(t.runtime, t.formatLabel));
+  }
+
+  // 2. Research / Prototyping / Fine-tuning (transformers; NEVER GGUF)
+  if (isResearchMode && computeMode !== "mobile-edge") {
+    const tuples: ValidatedRuntimeFormatTuple[] = [
+      {
+        runtime: "transformers",
+        quantizationId: "fp16",
+        formatLabel: fullPrecisionLabel,
+        precisionRetentionScore: 100,
+        requiresQuantization: false,
+      },
+      {
+        runtime: "transformers",
+        quantizationId: "int8",
+        formatLabel: "bitsandbytes (INT8)",
+        precisionRetentionScore: 90,
+        requiresQuantization: true,
+      },
+      {
+        runtime: "transformers",
+        quantizationId: "int4",
+        formatLabel: "bitsandbytes (NF4)",
+        precisionRetentionScore: 76,
+        requiresQuantization: true,
+      },
+    ];
+    return tuples.filter((t) => isValidRuntimeFormatPair(t.runtime, t.formatLabel));
+  }
+
+  // 3. Apple Silicon Local (MLX / llama.cpp; NEVER AWQ/GPTQ/FP8)
+  if (computeMode === "apple-silicon") {
+    const runtime: InferenceBackendId =
+      selectedBackend === "llama.cpp" ? "llama.cpp" : "mlx";
+    const tuples: ValidatedRuntimeFormatTuple[] =
+      runtime === "mlx"
+        ? [
+            {
+              runtime: "mlx",
+              quantizationId: "fp16",
+              formatLabel: fullPrecisionLabel,
+              precisionRetentionScore: 100,
+              requiresQuantization: false,
+            },
+            {
+              runtime: "mlx",
+              quantizationId: "int8",
+              formatLabel: "MLX (8-bit)",
+              precisionRetentionScore: 94,
+              requiresQuantization: !hasMlx,
+            },
+            {
+              runtime: "mlx",
+              quantizationId: "int4",
+              formatLabel: "MLX (4-bit)",
+              precisionRetentionScore: 80,
+              requiresQuantization: !hasMlx,
+            },
+          ]
+        : [
+            {
+              runtime: "llama.cpp",
+              quantizationId: "int8",
+              formatLabel: "GGUF (Q8_0)",
+              precisionRetentionScore: 94,
+              requiresQuantization: !hasVerifiedGguf,
+            },
+            {
+              runtime: "llama.cpp",
+              quantizationId: "int4",
+              formatLabel: "GGUF (Q4_K_M)",
+              precisionRetentionScore: 80,
+              requiresQuantization: !hasVerifiedGguf,
+            },
+          ];
+    return tuples.filter((t) => isValidRuntimeFormatPair(t.runtime, t.formatLabel));
+  }
+
+  // 4. Local Desktop / Dedicated GPU / CPU / Mobile (llama.cpp; NEVER AWQ/GPTQ/FP8)
+  const localRuntime: InferenceBackendId =
+    selectedBackend === "ollama" && computeMode !== "mobile-edge"
+      ? "ollama"
+      : "llama.cpp";
+  const localTuples: ValidatedRuntimeFormatTuple[] = [];
+
+  if (isNativeMxfp4) {
+    localTuples.push({
+      runtime: localRuntime,
+      quantizationId: "mxfp4",
+      formatLabel: "Native MXFP4",
+      precisionRetentionScore: 86,
+      requiresQuantization: false,
+    });
+  } else {
+    if (computeMode === "dedicated-gpu" && !hasVerifiedGguf) {
+      // Native Safetensors 16-bit & bitsandbytes INT8 run directly on transformers (Verified!)
+      localTuples.push(
+        {
+          runtime: "transformers",
+          quantizationId: "fp16",
+          formatLabel: fullPrecisionLabel,
+          precisionRetentionScore: 100,
+          requiresQuantization: false,
+        },
+        {
+          runtime: "transformers",
+          quantizationId: "int8",
+          formatLabel: "bitsandbytes (INT8)",
+          precisionRetentionScore: 90,
+          requiresQuantization: true,
+        }
+      );
+    }
+    if (computeMode !== "mobile-edge") {
+      localTuples.push({
+        runtime: localRuntime,
+        quantizationId: "int8",
+        formatLabel: "GGUF (Q8_0)",
+        precisionRetentionScore: 94,
+        requiresQuantization: !hasVerifiedGguf,
+      });
+    }
+    localTuples.push({
+      runtime: localRuntime,
+      quantizationId: hasVerifiedGguf || computeMode !== "mobile-edge" ? "int4" : "fp16",
+      formatLabel:
+        hasVerifiedGguf || computeMode !== "mobile-edge"
+          ? "GGUF (Q4_K_M)"
+          : fullPrecisionLabel,
+      precisionRetentionScore:
+        hasVerifiedGguf || computeMode !== "mobile-edge" ? 80 : 100,
+      requiresQuantization: !hasVerifiedGguf && computeMode !== "mobile-edge",
+    });
+  }
+
+  return localTuples.filter((t) =>
+    isValidRuntimeFormatPair(t.runtime, t.formatLabel)
+  );
+}
+
+// ============================================================================
 // STAGE 1: LICENSE ELIGIBILITY
 // ============================================================================
 
@@ -609,19 +964,9 @@ export function evaluateRuntimeCompatibility(params: {
           "Desktop/server Python runtime — not supported natively on mobile OS.",
       });
     } else if (hasSafetensors) {
-      matrix.push({
-        backend: "transformers",
-        modelFormat,
-        quantizationFormat,
-        targetOs,
-        status: "Verified",
-        requiresConversion: false,
-        offlineSupported: true,
-        requiredFeatures: ["Python + PyTorch"],
-        reason: "Official Safetensors weights natively supported by Hugging Face transformers.",
-      });
       if (computeMode === "dedicated-gpu" || computeMode === "cloud-gpu") {
         const winVllm = targetOs === "windows";
+        // Production GPU serving prioritizes vLLM before transformers
         matrix.push({
           backend: "vllm",
           modelFormat,
@@ -640,6 +985,17 @@ export function evaluateRuntimeCompatibility(params: {
               : "Safetensors weights supported by vLLM on Linux GPUs.",
         });
       }
+      matrix.push({
+        backend: "transformers",
+        modelFormat,
+        quantizationFormat,
+        targetOs,
+        status: "Verified",
+        requiresConversion: false,
+        offlineSupported: true,
+        requiredFeatures: ["Python + PyTorch"],
+        reason: "Official Safetensors weights natively supported by Hugging Face transformers.",
+      });
     }
   } else {
     // Non-LLM workloads (embeddings, speech, image)

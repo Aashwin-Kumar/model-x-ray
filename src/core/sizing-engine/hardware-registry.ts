@@ -1697,10 +1697,19 @@ export function computeCanonicalOsReserveGiB(params: {
       return Math.max(1.2, Math.min(3.0, totalInstalledGiB * 0.08));
     }
     if (platformId === "gaming-gpu") {
+      if (totalInstalledGiB >= 20) {
+        // ~9% reserve (min 1.5 GiB, max 4.0 GiB) for CUDA context, driver & serving buffers
+        return Math.round(Math.max(1.5, Math.min(4.0, totalInstalledGiB * 0.09)) * 10) / 10 * gpuCount;
+      }
       return 0.35 * gpuCount;
     }
-    // Cloud / Datacenter GPUs (including Colab Free T4): ~0.5 GiB minimal CUDA context reserve
-    return 0.5 * gpuCount;
+    // Cloud / Datacenter GPUs:
+    // - Colab Free T4 (15 GiB): ~0.5 GiB minimal CUDA context reserve (15 GiB already reflects VM cut)
+    // - 24 GB+ Cloud GPUs: ~9% reserve (min 2.0 GiB) for CUDA context, driver & vLLM/SGLang serving buffers
+    if (resolvedId === "cloud-colab-t4-15" || totalInstalledGiB < 20) {
+      return 0.5 * gpuCount;
+    }
+    return Math.round(Math.max(2.0, Math.min(12.0, totalInstalledGiB * 0.09)) * 10) / 10 * gpuCount;
   }
 
   const canUnlockUnified =
@@ -1726,6 +1735,9 @@ export function computeCanonicalOsReserveGiB(params: {
   }
 
   if (platformId === "gaming-gpu") {
+    if (totalInstalledGiB >= 20) {
+      return Math.round(Math.max(1.5, Math.min(4.0, totalInstalledGiB * 0.09)) * 10) / 10 * gpuCount;
+    }
     return (totalInstalledGiB <= 6 ? 0.8 : 1.0) * gpuCount;
   }
 
