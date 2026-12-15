@@ -1224,4 +1224,117 @@ describe("Mandatory Ground-Truth Regression Suite (core/sizing-engine)", () => {
     expect(classifyCanonicalHeadroom(2.8, "desktop").tier).toBe("tight");
     expect(classifyCanonicalHeadroom(1.4, "desktop").tier).toBe("oom_risk");
   });
+
+  it("Severity & Verdict Synchronization: Turing T4 fitting BF16 -> amber caveat + COMPATIBLE_WITH_CAVEATS, OOM -> red INSUFFICIENT_MEMORY (Incompatible), Ampere+ -> green COMPATIBLE", () => {
+    // Small 4B BF16 model (~7.5 GiB weights) that fits on T4 (15 GiB) and L4 (24 GiB)
+    const qwen4bMeta: HfModelApiResponse = {
+      id: "Qwen/Qwen3-4B",
+      author: "Qwen",
+      sha: "t4-severity-sha-001",
+      pipeline_tag: "text-generation",
+      library_name: "transformers",
+      safetensors: {
+        total: 4_022_000_000,
+        parameters: { BF16: 4_022_000_000 },
+      },
+      siblings: [
+        { rfilename: "model-00001-of-00002.safetensors", size: 8_044_000_000 },
+      ],
+    };
+    const qwen4bConfig: HfConfigJson = {
+      architectures: ["Qwen3ForCausalLM"],
+      model_type: "qwen3",
+      num_hidden_layers: 36,
+      hidden_size: 2560,
+      num_attention_heads: 32,
+      num_key_value_heads: 8,
+      head_dim: 128,
+      max_position_embeddings: 40_960,
+    };
+    const qwen4bVerified = extractVerifiedModelMetadata(
+      qwen4bMeta.id,
+      qwen4bMeta,
+      qwen4bConfig
+    );
+
+    // 1. NVIDIA T4 (SM 7.5) with fitting BF16 model -> amber warning + COMPATIBLE_WITH_CAVEATS (never red banner + green COMPATIBLE!)
+    const t4Fit = evaluateHardwareCompatibility(qwen4bVerified, "llm", {
+      platformId: "workstation-cloud",
+      devicePresetId: "cloud-colab-t4-15",
+      installedMemoryGiB: 15,
+      backend: "transformers",
+      variantId: "official-primary",
+      contextTokens: 4096,
+    });
+    const bf16Warn = t4Fit.capabilityWarnings.find(
+      (w) => w.code === "BF16_UNSUPPORTED"
+    );
+    expect(bf16Warn).toBeDefined();
+    expect(bf16Warn!.severity).toBe("warning");
+    expect(bf16Warn!.title).toMatch(/^HARDWARE DTYPE CAVEAT — NO NATIVE BF16 ON /);
+    expect(bf16Warn!.detail).toBe(
+      "Turing (SM 7.5) lacks native BF16 Tensor Cores and FlashAttention-2. Run inference in float16 (or 4-bit/8-bit) with PyTorch SDPA—watch for FP16 NaNs on BF16-trained models. (BF16 mixed-precision training is unsupported on this GPU.)"
+    );
+    expect(t4Fit.diagnosticStatus).toBe("COMPATIBLE_WITH_CAVEATS");
+    expect(t4Fit.outcome).toBe("limited");
+    expect(t4Fit.outcomeLabel).toBe("Compatible (With Caveats)");
+
+    // 2. OOM on the same NVIDIA T4 (e.g., 32B BF16 ~64 GB) -> escalates to INSUFFICIENT_MEMORY ("Incompatible")
+    const qwen32bMeta: HfModelApiResponse = {
+      id: "Qwen/Qwen3-32B",
+      author: "Qwen",
+      sha: "t4-oom-sha-002",
+      pipeline_tag: "text-generation",
+      library_name: "transformers",
+      safetensors: {
+        total: 32_760_000_000,
+        parameters: { BF16: 32_760_000_000 },
+      },
+      siblings: [
+        { rfilename: "model-00001-of-00017.safetensors", size: 65_520_000_000 },
+      ],
+    };
+    const qwen32bConfig: HfConfigJson = {
+      architectures: ["Qwen3ForCausalLM"],
+      model_type: "qwen3",
+      num_hidden_layers: 64,
+      hidden_size: 5120,
+      num_attention_heads: 64,
+      num_key_value_heads: 8,
+      head_dim: 128,
+      max_position_embeddings: 40_960,
+    };
+    const qwen32bVerified = extractVerifiedModelMetadata(
+      qwen32bMeta.id,
+      qwen32bMeta,
+      qwen32bConfig
+    );
+    const t4Oom = evaluateHardwareCompatibility(qwen32bVerified, "llm", {
+      platformId: "workstation-cloud",
+      devicePresetId: "cloud-colab-t4-15",
+      installedMemoryGiB: 15,
+      backend: "transformers",
+      variantId: "official-primary",
+      contextTokens: 4096,
+    });
+    expect(t4Oom.diagnosticStatus).toBe("INSUFFICIENT_MEMORY");
+    expect(t4Oom.outcome).toBe("not-recommended");
+    expect(t4Oom.outcomeLabel).toBe("Incompatible");
+
+    // 3. Ampere/Ada GPU (NVIDIA L4 24 GiB, native BF16) with fitting BF16 model -> no dtype warning, green COMPATIBLE
+    const l4Fit = evaluateHardwareCompatibility(qwen4bVerified, "llm", {
+      platformId: "workstation-cloud",
+      devicePresetId: "cloud-l4-24",
+      installedMemoryGiB: 24,
+      backend: "transformers",
+      variantId: "official-primary",
+      contextTokens: 4096,
+    });
+    expect(
+      l4Fit.capabilityWarnings.some((w) => w.code === "BF16_UNSUPPORTED")
+    ).toBe(false);
+    expect(l4Fit.diagnosticStatus).toBe("COMPATIBLE");
+    expect(l4Fit.outcome).toBe("compatible");
+    expect(l4Fit.outcomeLabel).toBe("Compatible");
+  });
 });

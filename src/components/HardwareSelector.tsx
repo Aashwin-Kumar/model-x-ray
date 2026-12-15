@@ -2087,9 +2087,13 @@ export function HardwareSelector({
 
               <div
                 className={
-                  compatibility.outcome === "not-recommended"
-                    ? "space-y-4 rounded-sm border border-[#f5b72a]/55 bg-[var(--bg-surface)] p-5"
-                    : "space-y-3"
+                  compatibility.diagnosticStatus === "INSUFFICIENT_MEMORY" ||
+                  compatibility.diagnosticStatus === "BACKEND_UNSUPPORTED"
+                    ? "space-y-4 rounded-sm border border-[var(--oom-line)]/55 bg-[var(--bg-surface)] p-5"
+                    : compatibility.outcome === "not-recommended" ||
+                        compatibility.diagnosticStatus === "COMPATIBLE_WITH_CAVEATS"
+                      ? "space-y-4 rounded-sm border border-[#f5b72a]/55 bg-[var(--bg-surface)] p-5"
+                      : "space-y-3"
                 }
               >
                 {(() => {
@@ -2101,13 +2105,17 @@ export function HardwareSelector({
                       pill: "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]",
                       dot: "bg-[var(--accent)]",
                     },
+                    COMPATIBLE_WITH_CAVEATS: {
+                      pill: "border-[#f5b72a]/50 bg-[#f5b72a]/12 text-[#f5b72a]",
+                      dot: "bg-[#f5b72a]",
+                    },
                     NEEDS_QUANTIZATION: {
                       pill: "border-[#f5b72a]/50 bg-[#f5b72a]/12 text-[#f5b72a]",
                       dot: "bg-[#f5b72a]",
                     },
                     BACKEND_UNSUPPORTED: {
-                      pill: "border-[#f5b72a]/50 bg-[#f5b72a]/12 text-[#f5b72a]",
-                      dot: "bg-[#f5b72a]",
+                      pill: "border-[var(--oom-line)]/55 bg-[var(--oom-soft)] text-[var(--oom-text)]",
+                      dot: "bg-[var(--oom-line)]",
                     },
                     SLOW_ON_HARDWARE: {
                       pill: "border-[#f5b72a]/50 bg-[#f5b72a]/12 text-[#f5b72a]",

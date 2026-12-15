@@ -83,6 +83,7 @@ export type QuantFormat =
 
 export type DiagnosticStatus =
   | "COMPATIBLE"
+  | "COMPATIBLE_WITH_CAVEATS"
   | "NEEDS_QUANTIZATION"
   | "BACKEND_UNSUPPORTED"
   | "SLOW_ON_HARDWARE"
@@ -2414,7 +2415,7 @@ export function evaluateHardwareCompatibility(
       explanation = `Estimated inference memory (${formatGiB(totalInferenceBytes)}) exceeds your ${formatGiB(budget.budgetBytes)} Usable ${memoryKindDisplay} Budget (${formatGiB(budget.installedBytes)} Total ${memoryKindDisplay}).${!backendSupported && backendNote ? ` In addition, ${backendNote}` : ""} ${capEntry.upgradeAdvice}`;
     } else {
       diagnosticStatus = "INSUFFICIENT_MEMORY";
-      outcomeLabel = "Insufficient Memory";
+      outcomeLabel = "Incompatible";
       headline = `Exceeds Usable ${memoryKindDisplay} Budget by ${formatGiB(shortage)}`;
       // HARD RULE: NEVER append "Consider a quantized checkpoint" when even the smallest supported quant exceeds memory!
       explanation = `Estimated inference memory (${formatGiB(totalInferenceBytes)}) exceeds your ${formatGiB(budget.budgetBytes)} Usable ${memoryKindDisplay} Budget (${formatGiB(budget.installedBytes)} Total ${memoryKindDisplay}) even at the lowest supported quantization.${!backendSupported && backendNote ? ` In addition, ${backendNote}` : ""} ${capEntry.noFittingQuantAdvice}`;
@@ -2422,19 +2423,29 @@ export function evaluateHardwareCompatibility(
   } else if (!backendSupported) {
     outcome = "not-recommended";
     diagnosticStatus = "BACKEND_UNSUPPORTED";
-    outcomeLabel = "Backend Unsupported";
+    outcomeLabel = "Incompatible";
     headline = `Selected backend (${backend}) does not support this format`;
     explanation =
       backendNote ??
       `Switch to a supported inference backend (${selectedVariant.supportedBackends.join(", ")}) or use a converted checkpoint.`;
   } else if (fitsPrimaryAtRequestedCtx && !requiresSoftwareDequant) {
-    outcome = "compatible";
-    diagnosticStatus = "COMPATIBLE";
-    outcomeLabel = cpuPrefillWarning
-      ? "Compatible · Slow CPU Prefill"
-      : "Compatible";
-    headline = `Compatible with ${gpuCount > 1 ? `${gpuCount}× ` : ""}${preset.name}`;
-    explanation = `Estimated inference memory (${formatGiB(totalInferenceBytes)}) fits within your ${formatGiB(budget.budgetBytes)} Usable ${memoryKindDisplay} Budget (${formatGiB(budget.installedBytes)} Total ${memoryKindDisplay}) with ${formatGiB(budget.budgetBytes - totalInferenceBytes)} remaining.${cpuPrefillWarning ? ` Note: ${cpuPrefillWarning.detail}` : ""}`;
+    if (capabilityWarnings.length > 0) {
+      outcome = "limited";
+      diagnosticStatus = "COMPATIBLE_WITH_CAVEATS";
+      outcomeLabel = cpuPrefillWarning
+        ? "Compatible (With Caveats) · Slow CPU Prefill"
+        : "Compatible (With Caveats)";
+      headline = `Fits VRAM on ${gpuCount > 1 ? `${gpuCount}× ` : ""}${preset.name}, with dtype caveats`;
+      explanation = `Estimated inference memory (${formatGiB(totalInferenceBytes)}) fits within your ${formatGiB(budget.budgetBytes)} Usable ${memoryKindDisplay} Budget (${formatGiB(budget.installedBytes)} Total ${memoryKindDisplay}) with ${formatGiB(budget.budgetBytes - totalInferenceBytes)} remaining. ${capabilityWarnings[0]!.detail}`;
+    } else {
+      outcome = "compatible";
+      diagnosticStatus = "COMPATIBLE";
+      outcomeLabel = cpuPrefillWarning
+        ? "Compatible · Slow CPU Prefill"
+        : "Compatible";
+      headline = `Compatible with ${gpuCount > 1 ? `${gpuCount}× ` : ""}${preset.name}`;
+      explanation = `Estimated inference memory (${formatGiB(totalInferenceBytes)}) fits within your ${formatGiB(budget.budgetBytes)} Usable ${memoryKindDisplay} Budget (${formatGiB(budget.installedBytes)} Total ${memoryKindDisplay}) with ${formatGiB(budget.budgetBytes - totalInferenceBytes)} remaining.${cpuPrefillWarning ? ` Note: ${cpuPrefillWarning.detail}` : ""}`;
+    }
   } else if (fitsPrimaryAtRequestedCtx && requiresSoftwareDequant) {
     outcome = "limited";
     diagnosticStatus = "SLOW_ON_HARDWARE";
@@ -2460,7 +2471,7 @@ export function evaluateHardwareCompatibility(
   } else {
     outcome = "not-recommended";
     diagnosticStatus = "INSUFFICIENT_MEMORY";
-    outcomeLabel = "Insufficient Memory";
+    outcomeLabel = "Incompatible";
     const shortage = totalInferenceBytes - budget.budgetBytes;
     headline = `Exceeds Usable ${memoryKindDisplay} Budget by ${formatGiB(shortage)}`;
     explanation = `Estimated inference memory (${formatGiB(totalInferenceBytes)}) exceeds your ${formatGiB(budget.budgetBytes)} Usable ${memoryKindDisplay} Budget. ${capEntry.noFittingQuantAdvice}`;
@@ -2908,7 +2919,8 @@ export function buildReadmeCompatibilityBadge(
   const color =
     compatibility.diagnosticStatus === "COMPATIBLE"
       ? "10b981"
-      : compatibility.diagnosticStatus === "INSUFFICIENT_MEMORY"
+      : compatibility.diagnosticStatus === "INSUFFICIENT_MEMORY" ||
+          compatibility.diagnosticStatus === "BACKEND_UNSUPPORTED"
         ? "ef4444"
         : "f59e0b";
 

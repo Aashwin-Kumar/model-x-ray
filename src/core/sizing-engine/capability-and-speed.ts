@@ -38,18 +38,18 @@ export function evaluateHardwareCapabilityGate(params: {
     preset.architecture.startsWith("amd-");
   const ccLabel = preset.capabilities.computeCapability ?? preset.architecture;
 
-  // 1. Native BF16 gate (critical on Turing GPUs like NVIDIA T4 SM 7.5)
+  // 1. Native BF16 gate (advisory caveat on pre-Ampere GPUs like NVIDIA T4 Turing SM 7.5)
   const isBf16Selected =
     /\bBF16\b/.test(fmtUpper) && !/\b(Q4|Q8|INT4|INT8|FP8|NVFP4|MXFP4|1\.58)\b/.test(fmtUpper);
   if (isBf16Selected && isGpuTarget && !preset.capabilities.bf16) {
     const isTuring = preset.architecture === "nvidia-turing";
     warnings.push({
       code: "BF16_UNSUPPORTED",
-      severity: "critical",
-      title: `HARDWARE DTYPE WARNING — Native BF16 Unsupported on ${preset.name}`,
+      severity: "warning",
+      title: `HARDWARE DTYPE CAVEAT — NO NATIVE BF16 ON ${preset.name}`,
       detail: isTuring
-        ? "No native BF16 Tensor Cores or FlashAttention-2 on Turing (SM 7.5): BF16 mixed-precision training fails; inference falls back to slow emulated BF16 or FP16 (risking NaNs on BF16-trained models)."
-        : `${preset.name} (${ccLabel}) lacks native BFloat16 tensor cores. Loading a BF16 checkpoint in ${backend} falls back to slow emulated BF16/FP32 or forces FP16 conversion (risking overflow/NaNs on BF16-trained models).`,
+        ? "Turing (SM 7.5) lacks native BF16 Tensor Cores and FlashAttention-2. Run inference in float16 (or 4-bit/8-bit) with PyTorch SDPA—watch for FP16 NaNs on BF16-trained models. (BF16 mixed-precision training is unsupported on this GPU.)"
+        : `${preset.name} (${ccLabel}) lacks native BF16 Tensor Cores. Run inference in float16 (or 4-bit/8-bit) instead of native BF16—watch for FP16 NaNs on BF16-trained models. (BF16 mixed-precision training is unsupported on this GPU.)`,
     });
   }
 
@@ -60,7 +60,7 @@ export function evaluateHardwareCapabilityGate(params: {
     warnings.push({
       code: "FP8_UNSUPPORTED",
       severity: "warning",
-      title: `HARDWARE DTYPE WARNING — Native FP8 Unsupported on ${preset.name}`,
+      title: `HARDWARE DTYPE CAVEAT — NO NATIVE FP8 ON ${preset.name}`,
       detail: `${preset.name} (${ccLabel}) does not support native FP8 tensor cores (requires NVIDIA SM 8.9/9.0+ Ada/Hopper/Blackwell). Running FP8 weights will require software dequantization to FP16/BF16 or fail to load.`,
     });
   }
@@ -71,7 +71,7 @@ export function evaluateHardwareCapabilityGate(params: {
     warnings.push({
       code: "NVFP4_UNSUPPORTED",
       severity: "warning",
-      title: `HARDWARE DTYPE WARNING — Native NVFP4 Unsupported on ${preset.name}`,
+      title: `HARDWARE DTYPE CAVEAT — NO NATIVE NVFP4 ON ${preset.name}`,
       detail: `${preset.name} (${ccLabel}) lacks native Blackwell NVFP4 tensor cores (SM 10.0+). Inference requires software dequantization with reduced throughput or an alternative quantized build.`,
     });
   }
