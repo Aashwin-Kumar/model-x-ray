@@ -179,10 +179,10 @@ describe("ModelXray Advisor (rule-based deterministic engine)", () => {
         createdAt: "2025-04-15T00:00:00.000Z",
       },
       {
-        id: "Qwen/Qwen3-8B",
+        id: "Qwen/Qwen3-8B-GGUF",
         author: "Qwen",
         pipeline_tag: "text-generation",
-        tags: ["conversational", "safetensors"],
+        tags: ["conversational", "instruct", "gguf"],
         downloads: 5_000_000,
         likes: 2_000,
         safetensors: { total: 8_190_000_000 },
@@ -191,7 +191,8 @@ describe("ModelXray Advisor (rule-based deterministic engine)", () => {
       },
     ];
 
-    // Standard Phone (6 GB RAM with ~35–45% mobile OS reserve -> ~3.5 GB usable): allows compact models, rejects 8B
+    // Standard Phone (6 GB RAM with ~35–45% mobile OS reserve -> ~3.5 GB usable):
+    // Recommends verified GGUF 3B, rejects 8B (exceeds RAM), and flags BitNet as Unverified on mobile (never blindly recommended!)
     const stdPhone = evaluateAdvisorCandidates(mobilePool, {
       task: "chat",
       deploymentMode: "local-offline",
@@ -200,16 +201,23 @@ describe("ModelXray Advisor (rule-based deterministic engine)", () => {
       dataSensitivity: "internal",
       priority: "balanced",
     });
-    expect(stdPhone.recommendations.some((r) => r.repoId === "Qwen/Qwen3-8B")).toBe(false);
-    expect(stdPhone.recommendations.some((r) => r.repoId === "microsoft/bitnet-b1.58-2B-4T")).toBe(true);
+    expect(stdPhone.recommendations.some((r) => r.repoId === "Qwen/Qwen3-8B-GGUF")).toBe(false);
+    expect(stdPhone.recommendations.some((r) => r.repoId === "Qwen/Qwen2.5-3B-Instruct-GGUF")).toBe(true);
+    expect(stdPhone.recommendations.some((r) => r.repoId === "microsoft/bitnet-b1.58-2B-4T")).toBe(false);
+    expect(
+      stdPhone.rejectedCandidates?.some(
+        (r) => r.repoId === "microsoft/bitnet-b1.58-2B-4T" && r.stage === "runtime"
+      )
+    ).toBe(true);
     for (const rec of stdPhone.recommendations) {
       expect(rec.usableMemoryGb).toBeLessThanOrEqual(3.9);
       expect(rec.usableMemoryGb).toBeGreaterThanOrEqual(3.0);
       expect(rec.plainEnglish.headroomLabel ?? "").not.toMatch(/IDE|browser/i);
-      expect(rec.whySelected).toMatch(/PocketPal|microsoft\/BitNet|bitnet\.cpp|Edge Gallery/i);
+      expect(rec.whySelected).toMatch(/PocketPal|Edge Gallery/i);
+      expect(rec.estTokPerSec).toBeNull();
     }
 
-    // Pro Phone (8 GB RAM -> ~3.7 GB usable): allows 3B GGUF + BitNet, strictly excludes 8B
+    // Pro Phone (8 GB RAM -> ~4.6 GB usable): allows verified 3B GGUF, strictly excludes 8B
     const proPhone = evaluateAdvisorCandidates(mobilePool, {
       task: "chat",
       deploymentMode: "local-offline",
@@ -218,10 +226,10 @@ describe("ModelXray Advisor (rule-based deterministic engine)", () => {
       dataSensitivity: "internal",
       priority: "balanced",
     });
-    expect(proPhone.recommendations.some((r) => r.repoId === "Qwen/Qwen3-8B")).toBe(false);
+    expect(proPhone.recommendations.some((r) => r.repoId === "Qwen/Qwen3-8B-GGUF")).toBe(false);
     expect(proPhone.recommendations.some((r) => r.repoId === "Qwen/Qwen2.5-3B-Instruct-GGUF")).toBe(true);
 
-    // 2026 High-RAM Phone (24 GB RAM -> ~12.0 GB usable): cleanly allows 8B Q4 with real OS headroom
+    // 2026 High-RAM Phone (24 GB RAM -> ~14.4 GB usable): cleanly allows verified 8B GGUF with real OS headroom
     const highRamPhone = evaluateAdvisorCandidates(mobilePool, {
       task: "chat",
       deploymentMode: "local-offline",
@@ -230,6 +238,6 @@ describe("ModelXray Advisor (rule-based deterministic engine)", () => {
       dataSensitivity: "internal",
       priority: "quality",
     });
-    expect(highRamPhone.recommendations.some((r) => r.repoId === "Qwen/Qwen3-8B")).toBe(true);
+    expect(highRamPhone.recommendations.some((r) => r.repoId === "Qwen/Qwen3-8B-GGUF")).toBe(true);
   });
 });

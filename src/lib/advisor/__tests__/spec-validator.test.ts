@@ -502,9 +502,10 @@ describe("End-to-End Engine Edge Cases & Spec Verification", () => {
       { task: "Coding & Debug", fit: "ideal" },
       { task: "Chat & Assistant", fit: "capable" },
     ]);
+    // General chat model without dedicated coding specialization or coding benchmarks MUST NOT be stamped "capable" for coding
     expect(general?.taskSuitability).toEqual([
       { task: "Chat & Assistant", fit: "ideal" },
-      { task: "Coding & Debug", fit: "capable" },
+      { task: "Coding & Debug", fit: "unverified" },
     ]);
   });
 

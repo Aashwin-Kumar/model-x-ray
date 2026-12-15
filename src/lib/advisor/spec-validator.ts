@@ -104,6 +104,9 @@ export const advisorRequestSchema = z
       .max(MAX_CUSTOM_MEMORY_GB)
       .nullable()
       .optional(),
+    contextTokens: z.number().int().min(256).max(2_000_000).optional(),
+    licenseAllowlist: z.array(z.string().min(1).max(64)).max(20).optional(),
+    mobileOs: z.enum(["ios", "android"]).optional(),
     vramGb: z
       .number()
       .int()

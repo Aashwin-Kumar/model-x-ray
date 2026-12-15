@@ -150,6 +150,7 @@ STRICT RULES:
 - For Rank #1: explain clearly why it is the top pick for that priority using ONLY the verified numbers provided.
 - For Rank #2 and #3: explain clearly how it differs from Rank #1 (e.g., faster speed, larger size for deeper reasoning, lighter RAM usage, or tighter memory margin).
 - NEVER invent benchmarks, context limits, or specs not listed in the JSON input.
+- NEVER invent tokens/sec numbers when speedRange is null or says "Performance data unavailable".
 - NEVER collapse a speed range (like "est. 9-16 tok/s") into a single exact tok/s number. Quote the exact speedRange string verbatim when mentioning speed.
 - For Private Cloud, NEVER mention "IDE", "browser", or "heavy apps". Talk in terms of API headroom or concurrency.
 - Use standard US English only (e.g., "license", "optimize") and never use em dashes ("—").
@@ -179,9 +180,7 @@ STRICT RULES:
         c.speedDisplayText ??
         (c.estTokPerSecRange
           ? `est. ${c.estTokPerSecRange[0]}-${c.estTokPerSecRange[1]} tok/s`
-          : c.estTokPerSec != null
-            ? `est. ~${c.estTokPerSec} tok/s`
-            : null),
+          : null),
       license: c.licenseDisplayName,
       origin: c.originLabel,
       backends: c.compatibleBackends.slice(0, 3),

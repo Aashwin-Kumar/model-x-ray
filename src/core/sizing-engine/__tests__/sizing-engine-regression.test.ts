@@ -13,6 +13,7 @@ import {
   getKvBytesPerElement,
   getMemoryInputLabels,
   mapWithBoundedConcurrency,
+  PERFORMANCE_UNAVAILABLE_TEXT,
   parseGgufHeaderBuffer,
   parseSafetensorsHeaderJson,
   parseSafetensorsHeaderLength,
@@ -478,7 +479,7 @@ describe("Mandatory Ground-Truth Regression Suite (core/sizing-engine)", () => {
     );
   });
 
-  it("Case 5: 12 GB Generic CPU Recommender Test — realistic speed range (not 23 tok/s), aligned 12 GB bar & legend, no duplicate families in Top 3, never picks Q8_0 for 1.7B over Q4_K_M", () => {
+  it("Case 5: 12 GB Generic CPU Recommender Test — refuses fabricated DDR4-DDR5 tok/s without benchmarks, aligned 12 GB bar & legend, no duplicate families in Top 3, never picks Q8_0 for 1.7B over Q4_K_M", () => {
     const cpu12Pool: readonly HfModelApiResponse[] = [
       {
         id: "Qwen/Qwen3-4B",
@@ -561,15 +562,14 @@ describe("Mandatory Ground-Truth Regression Suite (core/sizing-engine)", () => {
     const ids = res.recommendations.map((r) => r.repoId);
     expect(ids.filter((id) => id.startsWith("Qwen/")).length).toBeLessThanOrEqual(1);
 
-    // 3. Every pick must output a realistic speed RANGE (DDR4-DDR5), aligned 12 GB bar & legend, and Q4_K_M for 1.7B
+    // 3. Generic unknown CPU RAM must NEVER fabricate tok/s ranges without benchmark evidence; aligned 12 GB bar & legend, and Q4_K_M for 1.7B
     for (const rec of res.recommendations) {
-      expect(rec.estTokPerSecRange).not.toBeNull();
-      const [minTok, maxTok] = rec.estTokPerSecRange!;
-      expect(maxTok).toBeGreaterThanOrEqual(minTok);
-      expect(rec.speedDisplayText).toContain("DDR4–DDR5 range");
-      // For a 4B model on generic 12 GB CPU (25-55 GB/s * 0.45-0.65), realistic speed is NOT 23 tok/s!
+      expect(rec.estTokPerSec).toBeNull();
+      expect(rec.estTokPerSecRange).toBeNull();
+      expect(rec.speedDisplayText).toBe(PERFORMANCE_UNAVAILABLE_TEXT);
+      expect(rec.compatibility?.stage5Performance.kind).toBe("unknown");
+      expect(rec.compatibility?.stage5Performance.badgeLabel).toBe("Not available");
       if (rec.repoId === "Qwen/Qwen3-4B") {
-        expect(maxTok).toBeLessThan(20);
         expect(rec.cpuPrefillWarning).not.toBeNull();
         expect(rec.cpuPrefillWarning?.badgeLabel).toBe("Slow CPU Prefill");
       }

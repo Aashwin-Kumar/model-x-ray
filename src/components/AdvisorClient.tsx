@@ -491,6 +491,10 @@ export function AdvisorClient() {
       computeMode,
       ramGb,
       vramGb: needsVram ? vramGb : null,
+      mobileOs:
+        computeMode === "mobile-edge"
+          ? (detectedMobileOs ?? undefined)
+          : undefined,
       dataSensitivity,
       priority,
       strictPrivacy,
@@ -506,6 +510,7 @@ export function AdvisorClient() {
       payload.computeMode,
       payload.ramGb,
       payload.vramGb,
+      payload.mobileOs ?? null,
       payload.dataSensitivity,
       payload.priority,
       payload.strictPrivacy,

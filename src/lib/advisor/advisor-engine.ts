@@ -1,6 +1,16 @@
 import {
+  CANONICAL_DEVICE_PRESETS,
   classifyCanonicalHeadroom,
+  compareFiveStageEvaluations,
+  computeCanonicalMobileUsableMemoryGb,
+  computeCanonicalOsReserveGiB,
+  PERFORMANCE_UNAVAILABLE_TEXT,
+  runFiveStageCompatibilityPipeline,
   type CpuPrefillWarning,
+  type FullCompatibilityEvaluation,
+  type MeasuredBenchmarkRecord,
+  type MemorySafetyMargins,
+  type PresetOsTarget,
 } from "@/core/sizing-engine";
 import { evaluateCustomHardware, type UserHardwareSpec } from "@/lib/analyzer/hardware-advisor";
 import type { InferenceBackendId } from "@/lib/analyzer/hardware-catalog";
@@ -20,6 +30,7 @@ import {
   getCuratedRepoIdsForTask,
 } from "@/lib/advisor-catalog";
 import type {
+  HfConfigJson,
   HfModelApiResponse,
   LicenseStatus,
   ModelXRayReport,
@@ -57,7 +68,19 @@ export interface AdvisorRequest {
   readonly deploymentMode: AdvisorDeploymentMode;
   readonly computeMode: AdvisorComputeMode;
   readonly ramGb: number;
+  /** Optional explicitly observed/available RAM ceiling in GiB (e.g. 1.8 GB on a 4 GB phone). */
+  readonly availableRamGb?: number | null;
   readonly vramGb?: number | null;
+  /** Target context length assumed for KV & compute-buffer sizing (default: 2048 mobile, 4096 desktop/server). */
+  readonly contextTokens?: number;
+  /** Explicit SPDX license allowlist (defaults to ["Apache-2.0", "MIT"] for internal/confidential). */
+  readonly licenseAllowlist?: readonly string[];
+  readonly mobileOs?: "ios" | "android";
+  readonly selectedBackend?: InferenceBackendId | null;
+  readonly measuredBenchmarks?: readonly MeasuredBenchmarkRecord[];
+  readonly customMemoryMargins?: Partial<MemorySafetyMargins>;
+  /** Optional pre-fetched config.json map keyed by lowercase repoId for deterministic geometry dispatch. */
+  readonly configByRepoId?: Readonly<Record<string, HfConfigJson>>;
   readonly dataSensitivity: AdvisorDataSensitivity;
   readonly priority: AdvisorPriority;
   readonly strictPrivacy?: boolean;
@@ -67,7 +90,7 @@ export interface AdvisorRequest {
 
 export interface AdvisorTaskSuitability {
   readonly task: string;
-  readonly fit: "ideal" | "capable";
+  readonly fit: "ideal" | "capable" | "limited" | "unverified";
 }
 
 export interface AdvisorOriginSummary {
@@ -157,10 +180,27 @@ export interface AdvisorRecommendation {
   readonly downloads30d: number;
   readonly likes: number;
   readonly score: number;
+  /** Single-source-of-truth 5-stage compatibility evaluation consumed by Cards, Inspector & Exports. */
+  readonly compatibility?: FullCompatibilityEvaluation;
+}
+
+export interface RejectedAdvisorCandidate {
+  readonly repoId: string;
+  readonly modelName: string;
+  readonly stage:
+  | "license"
+  | "runtime"
+  | "offline"
+  | "memory"
+  | "task"
+  | "governance";
+  readonly reasons: readonly string[];
+  readonly compatibility?: FullCompatibilityEvaluation;
 }
 
 export interface AdvisorResponse {
   readonly recommendations: readonly AdvisorRecommendation[];
+  readonly rejectedCandidates?: readonly RejectedAdvisorCandidate[];
   readonly appliedConstraints: readonly string[];
   readonly validationWarnings?: readonly string[];
   readonly emptyReason: string | null;
@@ -318,15 +358,18 @@ function mapComputeToHardwareSpec(
   }
 }
 
-function buildEvalReport(meta: HfModelApiResponse): ModelXRayReport {
+function buildEvalReport(
+  meta: HfModelApiResponse,
+  config: HfConfigJson | null = null
+): ModelXRayReport {
   const repoId = meta.id;
   const [authorPart, modelPart] = repoId.includes("/")
     ? [repoId.split("/")[0]!, repoId.split("/")[1]!]
     : [meta.author ?? "huggingface", repoId];
 
-  const hardware = analyzeHardware(repoId, meta, null);
+  const hardware = analyzeHardware(repoId, meta, config);
   const license = analyzeLicense(meta);
-  const taxonomy = analyzeTaxonomy(repoId, meta, null, hardware.parameterBillions);
+  const taxonomy = analyzeTaxonomy(repoId, meta, config, hardware.parameterBillions);
   const hostedInference = extractHostedInference(meta);
 
   return {
@@ -698,11 +741,17 @@ function buildPlainEnglishSummary(
   usableMemoryGb: number | null,
   deploymentMode: AdvisorDeploymentMode,
   computeMode?: AdvisorComputeMode,
-  task?: AdvisorTaskId
+  task?: AdvisorTaskId,
+  performanceKind?: "measured_benchmark" | "documented_estimate" | "unknown",
+  memoryClassification?: "Comfortable" | "Tight fit" | "High risk" | "Incompatible" | "Unverified"
 ): AdvisorPlainEnglishSummary {
   let speedLabel: string | null = null;
   if (deploymentMode === "hosted-api") {
     speedLabel = "Cloud API speed";
+  } else if (performanceKind === "unknown") {
+    speedLabel = "Performance data unavailable";
+  } else if (performanceKind === "measured_benchmark" && estTokPerSec !== null) {
+    speedLabel = `Benchmark verified (${estTokPerSec} tok/s)`;
   } else if (estTokPerSec !== null) {
     if (estTokPerSec >= 50) speedLabel = "Fast (near-instant replies)";
     else if (estTokPerSec >= 20) speedLabel = "Fast";
@@ -734,7 +783,18 @@ function buildPlainEnglishSummary(
     headroomLabel = "No local RAM used";
   } else if (requiredMemoryGb !== null && usableMemoryGb !== null) {
     const freeGb = Math.max(0, usableMemoryGb - requiredMemoryGb);
-    headroomLabel = getHeadroomStatus(freeGb, usableMemoryGb, deploymentTarget);
+    if (deploymentTarget === "edge_headless" && memoryClassification) {
+      headroomLabel =
+        memoryClassification === "Comfortable"
+          ? "Comfortable mobile headroom"
+          : memoryClassification === "Tight fit"
+            ? "Tight fit (close background apps)"
+            : memoryClassification === "High risk"
+              ? "High risk: near mobile OS memory limit"
+              : memoryClassification;
+    } else {
+      headroomLabel = getHeadroomStatus(freeGb, usableMemoryGb, deploymentTarget);
+    }
   }
 
   return { speedLabel, contextLabel, headroomLabel };
@@ -900,10 +960,21 @@ function buildComparativeWhySelected(
         : ` (${(winReqGb - reqGb).toFixed(1)} GB less RAM)`
       : "";
 
+  const hasVerifiedSpeed =
+    item.compatibility?.stage5Performance.kind !== "unknown" &&
+    item.speedDisplayText !== null &&
+    item.speedDisplayText !== PERFORMANCE_UNAVAILABLE_TEXT;
+  const winnerHasVerifiedSpeed =
+    winner.compatibility?.stage5Performance.kind !== "unknown" &&
+    winner.speedDisplayText !== null &&
+    winner.speedDisplayText !== PERFORMANCE_UNAVAILABLE_TEXT;
+
   const speedCompare =
-    item.speedDisplayText && winner.speedDisplayText
+    hasVerifiedSpeed && winnerHasVerifiedSpeed
       ? `${item.speedDisplayText} vs. ${winner.speedDisplayText}`
-      : item.speedDisplayText ?? "";
+      : hasVerifiedSpeed
+        ? item.speedDisplayText ?? ""
+        : "";
 
   // 1. Larger capacity alternative (e.g. 7B vs 4B, or 14B vs 8B)
   if (item.paramBillions > winner.paramBillions * 1.15) {
@@ -1181,8 +1252,227 @@ function computeOptimizationScore(input: OptimizationScoreInput): number {
   return delta;
 }
 
+interface HardwarePipelineEnvelope {
+  readonly totalDeviceRamGb: number;
+  readonly usableDeviceRamGb: number;
+  readonly usableRamSource: string;
+  readonly memoryKindLabel: "System RAM" | "Unified Memory" | "GPU VRAM";
+  readonly targetOs: PresetOsTarget;
+  readonly hardwarePlatformId: string;
+  readonly hasExactHardwareBandwidth: boolean;
+  readonly bandwidthGBpsMin: number | null;
+  readonly bandwidthGBpsMax: number | null;
+  readonly efficiencyFactorRange: readonly [number, number];
+  readonly memoryType: string | null;
+  readonly gpuCount: number;
+}
+
+function resolveHardwarePipelineEnvelope(
+  req: AdvisorRequest,
+  effectiveDeployment: AdvisorDeploymentMode
+): HardwarePipelineEnvelope {
+  const hasExplicitAvail =
+    req.availableRamGb !== undefined &&
+    req.availableRamGb !== null &&
+    Number.isFinite(req.availableRamGb) &&
+    req.availableRamGb > 0;
+
+  if (req.computeMode === "mobile-edge") {
+    const total = Math.max(2, req.ramGb);
+    const mobileOs: PresetOsTarget = req.mobileOs ?? "android";
+    const defaultCap = computeCanonicalMobileUsableMemoryGb(total, req.mobileOs);
+    const usable = hasExplicitAvail
+      ? Math.min(total, Math.round(req.availableRamGb! * 100) / 100)
+      : defaultCap.usableGb;
+    return {
+      totalDeviceRamGb: total,
+      usableDeviceRamGb: usable,
+      usableRamSource: hasExplicitAvail
+        ? "User / device reported available RAM"
+        : `Mobile OS (${mobileOs}) Jetsam/LMK safety reserve`,
+      memoryKindLabel: "Unified Memory",
+      targetOs: mobileOs,
+      hardwarePlatformId: `mobile-edge-${mobileOs}-${total}gb`,
+      hasExactHardwareBandwidth: false,
+      bandwidthGBpsMin: null,
+      bandwidthGBpsMax: null,
+      efficiencyFactorRange: [0.42, 0.58],
+      memoryType: "Mobile LPDDR Unified RAM (bus unverified)",
+      gpuCount: 1,
+    };
+  }
+
+  if (req.computeMode === "cpu-only") {
+    const total = Math.max(2, req.ramGb);
+    const isHeadless = effectiveDeployment === "private-cloud";
+    const reserve = computeCanonicalOsReserveGiB({
+      presetId: "cpu-intel-core",
+      platformId: "standard-pc",
+      memoryKind: "System RAM",
+      totalInstalledGiB: total,
+      gpuCount: 1,
+      reserveMode: isHeadless ? "headless" : "desktop",
+    });
+    const defaultUsable = Math.max(
+      1.5,
+      Math.round((total - reserve) * 10) / 10
+    );
+    const usable = hasExplicitAvail
+      ? Math.min(total, Math.round(req.availableRamGb! * 100) / 100)
+      : defaultUsable;
+    return {
+      totalDeviceRamGb: total,
+      usableDeviceRamGb: usable,
+      usableRamSource: hasExplicitAvail
+        ? "User / device reported available RAM"
+        : isHeadless
+          ? "Headless Linux OS reserve"
+          : "Desktop OS reserve",
+      memoryKindLabel: "System RAM",
+      targetOs: "linux",
+      hardwarePlatformId: `cpu-only-${total}gb`,
+      hasExactHardwareBandwidth: false,
+      bandwidthGBpsMin: null,
+      bandwidthGBpsMax: null,
+      efficiencyFactorRange: [0.45, 0.65],
+      memoryType: "Generic CPU System RAM (bus unverified)",
+      gpuCount: 1,
+    };
+  }
+
+  if (req.computeMode === "apple-silicon") {
+    const total = Math.max(8, req.ramGb);
+    const presetId =
+      total >= 128
+        ? "apple-m3-ultra"
+        : total >= 48
+          ? "apple-m4-max"
+          : total >= 24
+            ? "apple-m4-pro"
+            : "apple-m4-base";
+    const preset = CANONICAL_DEVICE_PRESETS.find((p) => p.id === presetId);
+    const reserve = computeCanonicalOsReserveGiB({
+      presetId,
+      platformId: "apple-silicon",
+      memoryKind: "Unified Memory",
+      totalInstalledGiB: total,
+      gpuCount: 1,
+      reserveMode: "desktop",
+    });
+    const defaultUsable = Math.max(
+      2.5,
+      Math.round((total - reserve) * 10) / 10
+    );
+    const usable = hasExplicitAvail
+      ? Math.min(total, Math.round(req.availableRamGb! * 100) / 100)
+      : defaultUsable;
+    return {
+      totalDeviceRamGb: total,
+      usableDeviceRamGb: usable,
+      usableRamSource: hasExplicitAvail
+        ? "User / device reported available Unified Memory"
+        : "macOS Unified Memory reserve",
+      memoryKindLabel: "Unified Memory",
+      targetOs: "macos",
+      hardwarePlatformId: presetId,
+      hasExactHardwareBandwidth: Boolean(preset),
+      bandwidthGBpsMin: preset?.bandwidthGBpsMin ?? null,
+      bandwidthGBpsMax: preset?.bandwidthGBpsMax ?? null,
+      efficiencyFactorRange: preset?.efficiencyFactorRange ?? [0.68, 0.8],
+      memoryType: preset?.memoryType ?? "LPDDR5X Unified",
+      gpuCount: 1,
+    };
+  }
+
+  // Dedicated GPU or Cloud GPU
+  const isCloud = req.computeMode === "cloud-gpu";
+  const totalVram = Math.max(4, req.vramGb ?? (isCloud ? 24 : 8));
+  const gpuPresets = CANONICAL_DEVICE_PRESETS.filter((p) =>
+    isCloud
+      ? p.platformId === "workstation-cloud"
+      : p.platformId === "gaming-gpu"
+  );
+  const closestPreset =
+    gpuPresets.find((p) => p.defaultMemoryGiB === totalVram) ??
+    gpuPresets.reduce((best, curr) =>
+      Math.abs(curr.defaultMemoryGiB - totalVram) <
+        Math.abs(best.defaultMemoryGiB - totalVram)
+        ? curr
+        : best
+    );
+
+  const presetId =
+    isCloud && totalVram === 15
+      ? "cloud-colab-t4-15"
+      : closestPreset?.id ?? "gpu-custom";
+  const reserve = computeCanonicalOsReserveGiB({
+    presetId,
+    platformId: isCloud ? "workstation-cloud" : "gaming-gpu",
+    memoryKind: "GPU VRAM",
+    totalInstalledGiB: totalVram,
+    gpuCount: 1,
+    reserveMode: isCloud ? "headless" : "desktop",
+  });
+  const usable = Math.max(1.5, Math.round((totalVram - reserve) * 10) / 10);
+
+  return {
+    totalDeviceRamGb: totalVram,
+    usableDeviceRamGb: usable,
+    usableRamSource: isCloud
+      ? "Headless CUDA/ROCm context reserve"
+      : "Desktop GPU driver/display reserve",
+    memoryKindLabel: "GPU VRAM",
+    targetOs: "linux",
+    hardwarePlatformId: presetId,
+    hasExactHardwareBandwidth: Boolean(closestPreset),
+    bandwidthGBpsMin: closestPreset?.bandwidthGBpsMin ?? null,
+    bandwidthGBpsMax: closestPreset?.bandwidthGBpsMax ?? null,
+    efficiencyFactorRange: closestPreset?.efficiencyFactorRange ?? [0.65, 0.82],
+    memoryType: closestPreset?.memoryType ?? "GDDR6/HBM",
+    gpuCount: 1,
+  };
+}
+
+function classifyRejectionStage(
+  evalResult: FullCompatibilityEvaluation,
+  requireOffline: boolean
+): RejectedAdvisorCandidate["stage"] {
+  if (evalResult.stage1License.status !== "eligible") return "license";
+  if (
+    requireOffline &&
+    !evalResult.stage2Runtime.offlineExecutable &&
+    /api only|no downloadable weights/i.test(
+      evalResult.stage2Runtime.modelFormat
+    )
+  ) {
+    return "offline";
+  }
+  if (evalResult.stage2Runtime.overallStatus !== "Verified") return "runtime";
+  if (requireOffline && !evalResult.stage2Runtime.offlineExecutable) {
+    return "offline";
+  }
+  if (
+    evalResult.stage4Memory.classification === "Incompatible" ||
+    evalResult.stage4Memory.classification === "Unverified"
+  ) {
+    return "memory";
+  }
+  return "task";
+}
+
+function mapTaskFitToUiBadge(
+  fit: "strong" | "capable" | "limited" | "insufficient_evidence" | "unsuitable"
+): AdvisorTaskSuitability["fit"] {
+  if (fit === "strong") return "ideal";
+  if (fit === "capable") return "capable";
+  if (fit === "limited") return "limited";
+  return "unverified";
+}
+
 /**
  * Pure, deterministic recommendation engine over Hugging Face model candidates.
+ * Evaluates every candidate through the decoupled 5-stage compatibility pipeline
+ * (`@/core/sizing-engine`) and ranks strictly by hierarchical compatibility evidence.
  */
 export function evaluateAdvisorCandidates(
   candidates: readonly HfModelApiResponse[],
@@ -1204,23 +1494,42 @@ export function evaluateAdvisorCandidates(
         : "local-offline"
       : req.deploymentMode;
 
+  const requireOffline = effectiveDeployment !== "hosted-api";
   const isColabT4 =
-    effectiveDeployment !== "hosted-api" &&
+    requireOffline &&
     req.computeMode === "cloud-gpu" &&
     (req.vramGb ?? 24) === 15;
   const isMultiGpuDatacenter =
-    effectiveDeployment !== "hosted-api" &&
+    requireOffline &&
     (req.computeMode === "cloud-gpu" || req.computeMode === "dedicated-gpu") &&
     (req.vramGb ?? 0) > 192;
 
   const mobileTier =
-    req.computeMode === "mobile-edge" ? resolveMobileProfileForRam(req.ramGb) : null;
+    req.computeMode === "mobile-edge"
+      ? resolveMobileProfileForRam(req.ramGb, req.mobileOs)
+      : null;
+  const envelope = resolveHardwarePipelineEnvelope(req, effectiveDeployment);
   const hardwareSpec = mapComputeToHardwareSpec(req, effectiveDeployment);
+  const targetContextTokens =
+    req.contextTokens ?? (req.computeMode === "mobile-edge" ? 2048 : 4096);
+
+  const isEnterpriseGovernance =
+    req.dataSensitivity === "internal" ||
+    req.dataSensitivity === "confidential" ||
+    strictPrivacy;
+
+  const effectiveLicenseAllowlist: readonly string[] | null =
+    req.licenseAllowlist && req.licenseAllowlist.length > 0
+      ? req.licenseAllowlist
+      : isEnterpriseGovernance
+        ? ["Apache-2.0", "MIT"]
+        : null;
+
   const computeConstraintLabel =
     effectiveDeployment === "hosted-api"
       ? "Remote Serverless API (no local GPU required)"
       : mobileTier
-        ? `Mobile / Edge (${mobileTier.ramGb} GB Unified RAM · ~${mobileTier.usableGb} GB usable)`
+        ? `Mobile / Edge (${envelope.totalDeviceRamGb} GB Unified RAM · ~${envelope.usableDeviceRamGb} GB usable)`
         : req.computeMode === "cloud-gpu"
           ? isMultiGpuDatacenter
             ? `Cloud Multi-GPU (${req.vramGb} GB total VRAM · tensor parallel)`
@@ -1237,13 +1546,17 @@ export function evaluateAdvisorCandidates(
     (req.task === "chat" && (req.secondaryTasks ?? []).includes("coding")) ||
     (req.task === "coding" && (req.secondaryTasks ?? []).includes("chat"));
 
+  const allowlistText = effectiveLicenseAllowlist
+    ? effectiveLicenseAllowlist.join(" / ")
+    : "Permissive commercial";
+
   const sensitivityConstraint =
     req.dataSensitivity === "internal"
       ? effectiveDeployment === "hosted-api"
-        ? "Data sensitivity: internal — Permissive commercial licenses only (Apache 2.0 / MIT) · Official publishers"
-        : "Data sensitivity: internal — Permissive commercial licenses only (Apache 2.0 / MIT) · Zero external API calls"
+        ? `Data sensitivity: internal — Permissive commercial licenses only (${allowlistText}) · Official publishers`
+        : `Data sensitivity: internal — Permissive commercial licenses only (${allowlistText}) · Zero external API calls`
       : req.dataSensitivity === "confidential"
-        ? "Data sensitivity: confidential — Air-gapped local/VPC only · Permissive commercial licenses (Apache 2.0 / MIT)"
+        ? `Data sensitivity: confidential — Air-gapped local/VPC only · Permissive commercial licenses (${allowlistText})`
         : "Data sensitivity: public";
 
   const appliedConstraints: string[] = [
@@ -1280,6 +1593,7 @@ export function evaluateAdvisorCandidates(
     task: req.task,
     computeMode: req.computeMode,
     ramGb: req.ramGb,
+    availableRamGb: req.availableRamGb,
     vramGb: req.vramGb,
     deploymentMode: effectiveDeployment,
     dataSensitivity: req.dataSensitivity,
@@ -1287,6 +1601,7 @@ export function evaluateAdvisorCandidates(
   if (!validation.valid) {
     return {
       recommendations: [],
+      rejectedCandidates: [],
       appliedConstraints,
       validationWarnings: validation.warnings,
       emptyReason: validation.errors[0]!,
@@ -1294,24 +1609,25 @@ export function evaluateAdvisorCandidates(
   }
 
   const seen = new Set<string>();
+  const rejectedCandidates: RejectedAdvisorCandidate[] = [];
   const scored: Array<
     AdvisorRecommendation & {
       readonly rawScore: number;
       readonly paramBillions: number;
+      readonly pipelineEval: FullCompatibilityEvaluation;
     }
   > = [];
 
-  // Pre-scan candidate pool for highest generation per (family, sizeBracket) so newer
-  // generations (e.g. Qwen3-14B) supersede older equivalents (e.g. Qwen2.5-14B-Instruct).
+  // Pre-scan candidate pool for highest generation per (family, sizeBracket)
   const candidateIdsLower = new Set(candidates.map((c) => c.id.toLowerCase()));
   const maxGenByFamilySize = new Map<string, number>();
   for (const c of candidates) {
     const fg = parseModelFamilyAndGeneration(c.id);
     if (!fg) continue;
-    const key = `${fg.family}:${fg.sizeBracket}`;
-    const prev = maxGenByFamilySize.get(key) ?? 0;
+    const fgKey = `${fg.family}:${fg.sizeBracket}`;
+    const prev = maxGenByFamilySize.get(fgKey) ?? 0;
     if (fg.generation > prev) {
-      maxGenByFamilySize.set(key, fg.generation);
+      maxGenByFamilySize.set(fgKey, fg.generation);
     }
   }
 
@@ -1337,47 +1653,30 @@ export function evaluateAdvisorCandidates(
     const candTag = (meta.pipeline_tag ?? "").trim().toLowerCase();
     if (!candTag || candTag === "unknown") continue;
     if (req.task === "embeddings") {
-      if (candTag !== "feature-extraction" && candTag !== "sentence-similarity") {
+      if (
+        candTag !== "feature-extraction" &&
+        candTag !== "sentence-similarity"
+      ) {
         continue;
       }
     } else if (candTag !== taskCfg.pipelineTag) {
       continue;
     }
 
-    // Quality floor so unvalidated uploads are excluded
+    // Quality floor for open Hub searches (skip only for small explicit audit pools)
     const likes = meta.likes ?? 0;
     const downloads = meta.downloads ?? 0;
-    if (likes < 25 && downloads < 15_000) continue;
+    if (candidates.length > 20 && likes < 25 && downloads < 15_000) continue;
 
-    const report = buildEvalReport(meta);
+    const injectedConfig = req.configByRepoId?.[key] ?? null;
+    const report = buildEvalReport(meta, injectedConfig);
 
     // 2. Strict Modality / Workload Family Match
     if (report.hardware.workloadFamily !== taskCfg.workloadFamily) continue;
 
-    // 3. Verified parameter count required
-    if (
-      report.hardware.parameterBillions === null ||
-      report.hardware.parameterBillions <= 0.08
-    ) {
-      continue;
-    }
-
-    // For chat/coding, reject raw base pretrained models
-    if (
-      (req.task === "chat" || req.task === "coding") &&
-      report.taxonomy.tuningStatus === "base"
-    ) {
-      continue;
-    }
-
-    // =========================================================================
-    // STAGE 1: HARD GATES (PASS / FAIL — CANDIDATE MUST PASS ALL BEFORE SCORING)
-    // =========================================================================
-
-    // GATE 1 — Task Parity: For coding-only, strictly require dedicated coding models
-    // (curated coding backbone or explicit coder architecture/identifier — NEVER general chat models like phi-4!)
+    // Dedicated coder check for coding-only mode
     const isDedicatedCoder =
-      CURATED_CODING_REPO_IDS.has(meta.id.toLowerCase()) ||
+      CURATED_CODING_REPO_IDS.has(key) ||
       /coder|codestral|starcoder|codellama|deepseek-coder|codegemma/i.test(
         meta.id
       );
@@ -1386,7 +1685,7 @@ export function evaluateAdvisorCandidates(
       continue;
     }
 
-    // GATE 2 — Privacy, Governance & Open-Search Quarantine
+    // Hosted API gate
     if (effectiveDeployment === "hosted-api" && !report.hostedInference.available) {
       continue;
     }
@@ -1399,37 +1698,7 @@ export function evaluateAdvisorCandidates(
     const baseOriginCode = originProfile.baseModelOrigin?.code ?? null;
     const isOfficialPublisher = originProfile.confidence === "verified_org";
 
-    const rawLicenseLower = (
-      typeof meta.cardData?.license === "string" ? meta.cardData.license : ""
-    )
-      .trim()
-      .toLowerCase();
-    const isCustomOtherLicense =
-      rawLicenseLower === "other" ||
-      report.license.displayName.toLowerCase().includes("custom ('other')");
-    const isCommercialPermissive =
-      report.license.status === "allowed" && !isCustomOtherLicense;
-
-    const isEnterpriseGovernance =
-      req.dataSensitivity === "internal" ||
-      req.dataSensitivity === "confidential" ||
-      strictPrivacy;
-
-    if (isEnterpriseGovernance) {
-      // Zero random individual uploaders, zero Custom ('other'), Unknown, or Restricted licenses
-      if (!isOfficialPublisher) continue;
-      if (!isCommercialPermissive) continue;
-    } else {
-      // Public quarantine rule: non-verified_org community repos require >=50k 30d downloads AND commercial-friendly license
-      if (!isOfficialPublisher && (downloads < 50_000 || !isCommercialPermissive)) {
-        continue;
-      }
-      if (parsedNotes.requireCommercialLicense && !isCommercialPermissive) {
-        continue;
-      }
-    }
-
-    // GATE 3 — Origin Jurisdiction (checks BOTH publisher origin AND baseModelOrigin)
+    // Origin Jurisdiction Gate (checks BOTH publisher origin AND baseModelOrigin)
     if (originFilter === "us-eu") {
       const primaryOk = US_EU_JURISDICTIONS.has(effectiveOriginCode);
       const baseOk =
@@ -1449,159 +1718,301 @@ export function evaluateAdvisorCandidates(
 
     // Safe weight format & trust_remote_code checks
     const requiresCustomCode =
-      tags.has("custom_code") || Boolean(meta.config?.auto_map);
+      tags.has("custom_code") ||
+      Boolean(injectedConfig?.auto_map) ||
+      Boolean(meta.config?.auto_map);
     const hasSafeWeightFormat =
       Boolean(meta.safetensors?.total) ||
       tags.has("safetensors") ||
       tags.has("gguf") ||
       /gguf/i.test(meta.id);
 
-    if (strictPrivacy) {
-      if (!hasSafeWeightFormat) continue;
-      if (requiresCustomCode) continue;
-    }
-
-    // Backend & Format Compatibility Gate
-    const { format: repoNativeFormatRaw, backends } = detectFormatAndBackends(
-      meta,
-      report,
-      req.computeMode
-    );
-    if (effectiveDeployment !== "hosted-api" && backends.length === 0) {
-      continue;
-    }
-
+    const { format: repoNativeFormatRaw, backends: legacyBackends } =
+      detectFormatAndBackends(meta, report, req.computeMode);
     const repoNativeFormat = repoNativeFormatRaw
       .replace(/^Safetensors\s*·\s*/i, "")
       .trim();
-    const isNativeQuantized = /gguf|q4|q8|int4|int8|fp8|awq|gptq|mxfp4|1\.58-?bit|quantized/i.test(
-      repoNativeFormat
-    );
+    const isNativeQuantized =
+      /gguf|q4|q8|int4|int8|fp8|awq|gptq|mxfp4|1\.58-?bit|quantized/i.test(
+        repoNativeFormat
+      );
     const hasMlxFormat = /mlx/i.test(repoNativeFormatRaw);
-    const paramsB = report.hardware.parameterBillions;
+    const isNative1Bit =
+      report.hardware.nativePrecision === "Native 1.58-bit" ||
+      /bitnet|b1\.58|1\.58-?bit/i.test(key);
+    const isNativeMxfp4 =
+      report.hardware.nativePrecision === "Native MXFP4" ||
+      /mxfp4|gpt-oss-(?:20|120)b/i.test(key);
 
-    // Hard Mobile/Edge Guard: never recommend models above the phone tier's sustained thermal/RAM ceiling
-    if (
-      effectiveDeployment !== "hosted-api" &&
-      mobileTier !== null &&
-      paramsB > mobileTier.maxParamBillions
+    // Choose quantization target cleanly for Stage 4 memory evaluation
+    let chosenQuantId:
+      | "fp32"
+      | "fp16"
+      | "int8"
+      | "int4"
+      | "mxfp4"
+      | "bitnet_1_58" = "int4";
+    let hwEvalForAux: ReturnType<typeof evaluateCustomHardware> | null = null;
+
+    if (isNative1Bit) {
+      chosenQuantId = "bitnet_1_58";
+    } else if (isNativeMxfp4) {
+      chosenQuantId = "mxfp4";
+    } else if (taskCfg.workloadFamily !== "llm") {
+      chosenQuantId = "fp16";
+    } else if (req.computeMode === "mobile-edge") {
+      const hasGguf =
+        tags.has("gguf") ||
+        /(?:^|[-_./])gguf(?:$|[-_./])/i.test(key) ||
+        (meta.siblings ?? []).some((s) =>
+          s.rfilename.toLowerCase().endsWith(".gguf")
+        );
+      // Only evaluate Q4_K_M on mobile when GGUF weights actually exist in the repo;
+      // Safetensors-only repos must be evaluated at their real native precision (FP16/BF16)!
+      chosenQuantId = hasGguf ? "int4" : "fp16";
+    } else if (requireOffline) {
+      hwEvalForAux = evaluateCustomHardware(report, hardwareSpec);
+      const chosenLower = (hwEvalForAux.chosenFormatTitle ?? "").toLowerCase();
+      if (chosenLower.includes("4-bit") || chosenLower.includes("q4")) {
+        chosenQuantId = "int4";
+      } else if (
+        chosenLower.includes("8-bit") ||
+        chosenLower.includes("q8") ||
+        chosenLower.includes("fp8")
+      ) {
+        // Smart quantization policy: on CPU <= 16 GB RAM, never bump <= 3B models to Q8_0 over Q4_K_M
+        if (
+          req.computeMode === "cpu-only" &&
+          req.ramGb <= 16 &&
+          (report.hardware.parameterBillions ?? 99) <= 3.0
+        ) {
+          chosenQuantId = "int4";
+        } else {
+          chosenQuantId = "int8";
+        }
+      } else if (
+        chosenLower.includes("16-bit") ||
+        chosenLower.includes("bf16") ||
+        chosenLower.includes("fp16")
+      ) {
+        chosenQuantId = "fp16";
+      } else {
+        chosenQuantId = "int4";
+      }
+    }
+
+    // =========================================================================
+    // RUN CANONICAL 5-STAGE COMPATIBILITY PIPELINE (SINGLE SOURCE OF TRUTH)
+    // =========================================================================
+    const pipelineEval = runFiveStageCompatibilityPipeline({
+      repoId: meta.id,
+      metadata: meta,
+      config: injectedConfig,
+      workloadFamily: taskCfg.workloadFamily,
+      parameterBillions: report.hardware.parameterBillions,
+      activeParameterBillions: report.hardware.activeParameterBillions,
+      tuningStatus: report.taxonomy.tuningStatus,
+      baseModel: report.taxonomy.baseModel,
+      isOfficialPublisher,
+      isDedicatedCoderCatalog: isDedicatedCoder,
+      task: req.task,
+      isChatAndCodingHybrid,
+      computeMode: req.computeMode,
+      targetOs: envelope.targetOs,
+      requireOffline,
+      licenseAllowlist: effectiveLicenseAllowlist,
+      requireCommercialPermissive:
+        isEnterpriseGovernance || parsedNotes.requireCommercialLicense,
+      totalDeviceRamGb: envelope.totalDeviceRamGb,
+      usableDeviceRamGb: envelope.usableDeviceRamGb,
+      usableRamSource: envelope.usableRamSource,
+      contextTokens: targetContextTokens,
+      kvPrecision: "fp16",
+      quantizationId: chosenQuantId,
+      selectedBackend: req.selectedBackend ?? null,
+      hardwarePlatformId: envelope.hardwarePlatformId,
+      hasExactHardwareBandwidth: envelope.hasExactHardwareBandwidth,
+      bandwidthGBpsMin: envelope.bandwidthGBpsMin,
+      bandwidthGBpsMax: envelope.bandwidthGBpsMax,
+      efficiencyFactorRange: envelope.efficiencyFactorRange,
+      memoryType: envelope.memoryType,
+      gpuCount: envelope.gpuCount,
+      customMemoryMargins: req.customMemoryMargins,
+      measuredBenchmarks: req.measuredBenchmarks,
+    });
+
+    // Enterprise governance publisher gate + strict privacy safety gate
+    const governanceReasons: string[] = [];
+    if (isEnterpriseGovernance && !isOfficialPublisher) {
+      governanceReasons.push(
+        `Governance: ${meta.id} is not from a verified official publisher (required for ${req.dataSensitivity} data).`
+      );
+    } else if (
+      !isEnterpriseGovernance &&
+      !isOfficialPublisher &&
+      (downloads < 50_000 || pipelineEval.stage1License.status !== "eligible")
     ) {
+      governanceReasons.push(
+        `Governance: Community repo below 50k downloads or lacks permissive license.`
+      );
+    }
+    if (strictPrivacy) {
+      if (!hasSafeWeightFormat) {
+        governanceReasons.push("Strict Privacy: No safe tensor weight format verified.");
+      }
+      if (requiresCustomCode) {
+        governanceReasons.push("Strict Privacy: Requires trust_remote_code execution.");
+      }
+    }
+
+    // For hosted API, local RAM is not a disqualifier; only license, task & governance apply
+    const isQualified =
+      effectiveDeployment === "hosted-api"
+        ? pipelineEval.stage1License.status === "eligible" &&
+        pipelineEval.stage3Task.overallFit !== "unsuitable" &&
+        governanceReasons.length === 0
+        : pipelineEval.qualified && governanceReasons.length === 0;
+
+    if (!isQualified) {
+      const reasons = [
+        ...pipelineEval.disqualificationReasons,
+        ...governanceReasons,
+      ];
+      rejectedCandidates.push({
+        repoId: report.repoId,
+        modelName: report.modelName,
+        stage:
+          governanceReasons.length > 0 &&
+            pipelineEval.disqualificationReasons.length === 0
+            ? "governance"
+            : classifyRejectionStage(pipelineEval, requireOffline),
+        reasons,
+        compatibility: pipelineEval,
+      });
       continue;
     }
 
-    // GATE 4 — Real Memory Fit & Single Source of Truth `evaluatedFormat`
-    let requiredMemoryGb: number | null = null;
-    let usableMemoryGb: number | null = null;
-    let totalSystemMemoryGb: number | null = null;
-    let weightsMemoryGb: number | null = null;
-    let kvAndOverheadGb: number | null = null;
-    let safeContextTokens: number | null = null;
-    let hardwareSummary = "Runs remotely via Hosted Inference API";
-    let evalLevel = "smooth";
-    let estTokPerSec: number | null = null;
-    let estTokPerSecRange: readonly [number, number] | null = null;
-    let speedDisplayText: string | null = null;
-    let speedFormulaText: string | null = null;
-    let cpuPrefillWarning: CpuPrefillWarning | null = null;
-    let evaluatedFormat: EvaluatedFormat = {
-      precisionLabel: repoNativeFormat,
-      weightFormat: repoNativeFormat,
-      nativeQuant: isNativeQuantized ? repoNativeFormat : null,
+    const paramsB = report.hardware.parameterBillions ?? 0;
+
+    // Derive ALL memory, format, and speed values STRICTLY from pipelineEval (SSOT)
+    const stage4 = pipelineEval.stage4Memory;
+    const stage5 = pipelineEval.stage5Performance;
+    const stage2 = pipelineEval.stage2Runtime;
+    const stage3 = pipelineEval.stage3Task;
+
+    const requiredMemoryGb =
+      effectiveDeployment === "hosted-api"
+        ? null
+        : stage4.totalInferenceMemoryGb.value;
+    const usableMemoryGb =
+      effectiveDeployment === "hosted-api"
+        ? null
+        : stage4.usableDeviceRamGb.value;
+    const totalSystemMemoryGb =
+      effectiveDeployment === "hosted-api"
+        ? null
+        : stage4.totalDeviceRamGb.value;
+    const weightsMemoryGb =
+      effectiveDeployment === "hosted-api" ? null : stage4.weightMemoryGb.value;
+    const kvAndOverheadGb =
+      effectiveDeployment === "hosted-api"
+        ? null
+        : Math.round(
+          ((stage4.kvCacheGb.value ?? 0) +
+            (stage4.computeBuffersGb.value ?? 0) +
+            (stage4.runtimeOverheadGb.value ?? 0)) *
+          100
+        ) / 100;
+    const diskSpaceGb =
+      effectiveDeployment === "hosted-api" ? null : stage4.modelFileSizeGb.value;
+
+    const chosenTitleHint =
+      chosenQuantId === "bitnet_1_58"
+        ? "1.58-bit"
+        : chosenQuantId === "mxfp4"
+          ? "mxfp4"
+          : chosenQuantId === "int4"
+            ? "4-bit q4 gguf"
+            : chosenQuantId === "int8"
+              ? "8-bit q8"
+              : "16-bit";
+
+    const resolvedFormat = resolveStandardizedWeightFormat({
       repoNativeFormat,
-      requiresQuantization: false,
-      memoryGb: 0,
-      weightsGb: Math.round(paramsB * 2.0 * 10) / 10,
+      nativePrecision: report.hardware.nativePrecision,
+      chosenTitleLower: chosenTitleHint,
+      derivedWeightsGb: weightsMemoryGb ?? Math.round(paramsB * 0.6 * 10) / 10,
+      paramsB: Math.max(0.1, paramsB),
+      computeMode: req.computeMode,
+      isNativeQuantized,
+      hasMlx: hasMlxFormat,
+    });
+
+    const evaluatedFormat: EvaluatedFormat = {
+      precisionLabel: resolvedFormat.precisionLabel,
+      weightFormat: resolvedFormat.weightFormat,
+      nativeQuant: resolvedFormat.nativeQuant,
+      repoNativeFormat,
+      requiresQuantization: resolvedFormat.requiresQuantization,
+      memoryGb: requiredMemoryGb ?? 0,
+      weightsGb: weightsMemoryGb ?? resolvedFormat.weightsGb,
     };
-
-    if (effectiveDeployment !== "hosted-api") {
-      const hwEval = evaluateCustomHardware(report, hardwareSpec);
-      if (
-        hwEval.level === "heavy" ||
-        hwEval.level === "unknown" ||
-        hwEval.verdictBadge === "Partial GPU Offload" ||
-        hwEval.requiredMemoryGb === null ||
-        hwEval.requiredMemoryGb > hwEval.usableMemoryGb
-      ) {
-        continue;
-      }
-
-      requiredMemoryGb = hwEval.requiredMemoryGb;
-      usableMemoryGb = hwEval.usableMemoryGb;
-      totalSystemMemoryGb = hwEval.totalPrimaryMemoryGb;
-      safeContextTokens = hwEval.safeContextTokens;
-      evalLevel = hwEval.level;
-      estTokPerSec = hwEval.estimatedTokPerSec;
-      estTokPerSecRange = hwEval.estimatedTokPerSecRange ?? null;
-      speedDisplayText = hwEval.speedDisplayText ?? null;
-      speedFormulaText = hwEval.speedFormulaText ?? null;
-      cpuPrefillWarning = hwEval.cpuPrefillWarning ?? null;
-
-      const chosenTitleLower = (hwEval.chosenFormatTitle ?? "").toLowerCase();
-      const overheadEst = report.hardware.memory
-        ? Math.min(
-          requiredMemoryGb * 0.45,
-          Math.round(
-            (report.hardware.memory.kvCache4kGb +
-              report.hardware.memory.runtimeOverheadGb) *
-            10
-          ) / 10
-        )
-        : Math.round(requiredMemoryGb * 0.14 * 10) / 10;
-      const derivedWeights = Math.max(
-        0.1,
-        Math.round((requiredMemoryGb - Math.max(0.1, overheadEst)) * 10) / 10
-      );
-
-      const resolvedFormat = resolveStandardizedWeightFormat({
-        repoNativeFormat,
-        nativePrecision: report.hardware.nativePrecision,
-        chosenTitleLower,
-        derivedWeightsGb: derivedWeights,
-        paramsB,
-        computeMode: req.computeMode,
-        isNativeQuantized,
-        hasMlx: hasMlxFormat,
-      });
-
-      weightsMemoryGb = Math.round(resolvedFormat.weightsGb * 10) / 10;
-      kvAndOverheadGb = Math.max(
-        0.1,
-        Math.round(Math.max(0.1, requiredMemoryGb - weightsMemoryGb) * 10) / 10
-      );
-
-      evaluatedFormat = {
-        precisionLabel: resolvedFormat.precisionLabel,
-        weightFormat: resolvedFormat.weightFormat,
-        nativeQuant: resolvedFormat.nativeQuant,
-        repoNativeFormat,
-        requiresQuantization: resolvedFormat.requiresQuantization,
-        memoryGb: requiredMemoryGb,
-        weightsGb: weightsMemoryGb,
-      };
-
-      const speedTag = speedDisplayText ? ` (${speedDisplayText})` : "";
-      hardwareSummary = `${evaluatedFormat.memoryGb} GB used of ${usableMemoryGb} GB usable (${totalSystemMemoryGb} GB total ${hwEval.memoryKindLabel.toLowerCase()} · ${evaluatedFormat.precisionLabel})${speedTag}`;
-    }
 
     const format = evaluatedFormat.requiresQuantization
       ? `${evaluatedFormat.precisionLabel} (from ${evaluatedFormat.repoNativeFormat})`
       : evaluatedFormat.precisionLabel;
 
+    // Performance evidence — strictly from Stage 5 (ZERO fabricated tok/s!)
+    const estTokPerSecRange =
+      effectiveDeployment === "hosted-api" ? null : stage5.tokPerSecRange;
+    const estTokPerSec =
+      effectiveDeployment === "hosted-api" || stage5.tokPerSecRange === null
+        ? null
+        : stage5.kind === "measured_benchmark"
+          ? stage5.tokPerSecRange[0]
+          : Math.round(
+            (stage5.tokPerSecRange[0] + stage5.tokPerSecRange[1]) / 2
+          );
+    const speedDisplayText =
+      effectiveDeployment === "hosted-api" ? null : stage5.displayText;
+    const speedFormulaText =
+      effectiveDeployment === "hosted-api" ? null : stage5.formulaText;
+
+    const cpuPrefillWarning: CpuPrefillWarning | null =
+      effectiveDeployment !== "hosted-api" && req.computeMode === "cpu-only"
+        ? (hwEvalForAux ?? evaluateCustomHardware(report, hardwareSpec))
+          .cpuPrefillWarning ?? null
+        : null;
+
+    const safeContextTokens =
+      effectiveDeployment === "hosted-api"
+        ? stage3.contextTokens
+        : (hwEvalForAux ?? evaluateCustomHardware(report, hardwareSpec))
+          .safeContextTokens ?? stage4.contextTokensAssumed;
+
+    const verifiedBackends =
+      stage2.verifiedBackends.length > 0
+        ? [...stage2.verifiedBackends]
+        : legacyBackends;
+
+    const hardwareSummary =
+      effectiveDeployment === "hosted-api"
+        ? "Runs remotely via Hosted Inference API"
+        : `${evaluatedFormat.memoryGb} GB est. runtime RAM of ${usableMemoryGb} GB usable (${totalSystemMemoryGb} GB total ${envelope.memoryKindLabel.toLowerCase()} · ${evaluatedFormat.precisionLabel} · ${stage4.classification})`;
+
     // Generational superseding check (family + parameter bracket + curated catalog)
     const familyGen = parseModelFamilyAndGeneration(meta.id);
-    const catalogSuccessor = CATALOG_SUPERSEDED_BY.get(meta.id.toLowerCase());
+    const catalogSuccessor = CATALOG_SUPERSEDED_BY.get(key);
     const hasNewerPoolGen =
       familyGen !== null &&
-      (maxGenByFamilySize.get(`${familyGen.family}:${familyGen.sizeBracket}`) ?? 0) >
-      familyGen.generation;
+      (maxGenByFamilySize.get(`${familyGen.family}:${familyGen.sizeBracket}`) ??
+        0) > familyGen.generation;
     const isSuperseded =
       hasNewerPoolGen ||
-      (catalogSuccessor !== undefined && candidateIdsLower.has(catalogSuccessor));
+      (catalogSuccessor !== undefined &&
+        candidateIdsLower.has(catalogSuccessor));
 
-    const freeGbForWarning =
-      requiredMemoryGb !== null && usableMemoryGb !== null
-        ? Math.max(0, usableMemoryGb - requiredMemoryGb)
-        : null;
+    const freeGbForWarning = stage4.remainingHeadroomGb;
     const concurrencyWarning: string | null =
       effectiveDeployment === "private-cloud" &&
         freeGbForWarning !== null &&
@@ -1609,13 +2020,12 @@ export function evaluateAdvisorCandidates(
         ? `Tight memory margin (${freeGbForWarning.toFixed(1)} GiB free): single-request only, OOM risk under concurrent API traffic.`
         : null;
 
-    // --- Deterministic Ranking Score ---
+    // --- Tier-7 Optimization Preference Tie-Breaker Score ---
+    // (Never overrides License, Runtime, Offline, Memory Class, Task Fit, or Performance Evidence)
     let score = 0;
-
     if (TRUSTED_ORGS.has(report.author.toLowerCase())) score += 16;
     if (report.license.status === "allowed") score += 12;
     else if (report.license.status === "restricted") score -= 12;
-
     if (!report.gated) score += 6;
     else score -= 8;
 
@@ -1635,36 +2045,33 @@ export function evaluateAdvisorCandidates(
       generationNumber: familyGen?.generation ?? null,
     });
 
-    if (evalLevel === "instant") score += 10;
-    else if (evalLevel === "smooth") score += 7;
-
-    if (mobileTier !== null && effectiveDeployment !== "hosted-api") {
-      const idLower = report.repoId.toLowerCase();
-      if (evaluatedFormat.nativeQuant === "1.58-bit") score += 10;
-      if (
-        (req.priority !== "quality" || mobileTier.ramGb < 16) &&
-        /gemma-3n|smollm2|llama-3\.2|qwen3-1\.7|qwen2\.5-(?:0\.5|1\.5|3)b/.test(
-          idLower
-        )
-      ) {
-        score += 9;
-      }
-      if (evaluatedFormat.nativeQuant === "GGUF") score += 6;
-      if (paramsB > 4.5 && mobileTier.ramGb < 16) score -= 10;
+    if (isChatAndCodingHybrid && isDedicatedCoder) {
+      score += 6;
+    } else if (req.task === "chat" && !isChatAndCodingHybrid && isDedicatedCoder) {
+      // Dedicated coding models are secondary to general chat models on plain non-coding chat assistants
+      score -= 14;
     }
 
     score += Math.min(12, Math.log10(likes + 1) * 3.2);
     score += Math.min(10, Math.log10(downloads + 1) * 1.5);
 
-    // Build honest, separate Privacy Assessment (zero fabricated security scores)
+    // Honest, separate Privacy & Unverified Assessment
     const unknownOrUnverified: string[] = [
       "Training dataset audit and data-retention guarantees are not verified via public model metadata.",
     ];
-    if (report.license.status === "unknown") {
-      unknownOrUnverified.push("License terms were not declared in the model metadata.");
+    if (pipelineEval.stage1License.derivativeArtifactCaveat) {
+      unknownOrUnverified.push(pipelineEval.stage1License.derivativeArtifactCaveat);
     }
-    if (!meta.cardData?.["model-index"]) {
-      unknownOrUnverified.push("No structured benchmark table in model card metadata.");
+    if (stage5.kind === "unknown") {
+      unknownOrUnverified.push(PERFORMANCE_UNAVAILABLE_TEXT);
+    }
+    for (const m of stage4.missingInformation) {
+      unknownOrUnverified.push(m);
+    }
+    if (stage3.benchmarkEvidence.length === 0) {
+      unknownOrUnverified.push(
+        "No structured benchmark table in model card metadata."
+      );
     }
 
     const privacy: AdvisorPrivacyAssessment = {
@@ -1686,20 +2093,18 @@ export function evaluateAdvisorCandidates(
       unknownOrUnverified,
     };
 
-    const limitations: string[] = [];
+    const limitations: string[] = [...stage3.reasoningLimitations];
     if (report.gated) {
-      limitations.push("Gated repository: requires accepting publisher terms on Hugging Face.");
+      limitations.push(
+        "Gated repository: requires accepting publisher terms on Hugging Face."
+      );
     }
-    if (report.license.status === "conditional") {
-      limitations.push("Conditional license: check commercial/redistribution terms before launch.");
+    if (stage4.classification === "High risk") {
+      limitations.push(stage4.explanation);
     }
-    if (report.license.status === "restricted") {
-      limitations.push("Restricted / non-commercial license.");
+    if (stage5.kind === "unknown") {
+      limitations.push(PERFORMANCE_UNAVAILABLE_TEXT);
     }
-    if (limitations.length === 0) {
-      limitations.push("Validate accuracy and latency on your own domain prompts before production.");
-    }
-
     if (isColabT4) {
       limitations.push(
         "NVIDIA T4 (Turing) lacks native BF16 and FlashAttention-2. Run in FP16 or quantized Q4/Q8."
@@ -1710,81 +2115,99 @@ export function evaluateAdvisorCandidates(
         `Multi-GPU datacenter pool (${req.vramGb} GB total VRAM): deploy with tensor parallelism (e.g. vLLM --tensor-parallel-size).`
       );
     }
-
     if (cpuPrefillWarning) {
       limitations.push(cpuPrefillWarning.detail);
     }
-
-    if (mobileTier !== null && effectiveDeployment !== "hosted-api" && paramsB > 4.5) {
+    if (mobileTier !== null && requireOffline && paramsB > 4.5) {
       limitations.push(
         "4.5B+ models on phones/tablets can cause thermal throttling and high battery drain; keep context <= 2K tokens."
       );
     }
+    if (limitations.length === 0) {
+      limitations.push(
+        "Validate accuracy and latency on your own domain prompts before production."
+      );
+    }
 
     const mobileRec =
-      mobileTier !== null && effectiveDeployment !== "hosted-api"
+      mobileTier !== null && requireOffline
         ? resolveMobileRuntimeRecommendation(
-            report.repoId,
-            evaluatedFormat.precisionLabel
-          )
+          report.repoId,
+          evaluatedFormat.precisionLabel,
+          req.mobileOs
+        )
         : null;
-    const backendList = backends.join(", ");
-    const multiGpuSuffix = isMultiGpuDatacenter ? " (multi-GPU tensor parallelism)" : "";
+    const backendList =
+      verifiedBackends.length > 0
+        ? verifiedBackends.join(", ")
+        : stage2.recommendedBackend ?? "llama.cpp";
+    const multiGpuSuffix = isMultiGpuDatacenter
+      ? " (multi-GPU tensor parallelism)"
+      : "";
+
     let whySelected: string;
     if (effectiveDeployment === "hosted-api") {
-      switch (req.priority) {
-        case "quality":
-          whySelected = `Strongest ${report.hardware.parameterDisplay} ${taskCfg.label.toLowerCase()} model available via hosted API (${report.license.displayName} license).`;
-          break;
-        case "speed":
-          whySelected = `Fast, low-latency ${report.hardware.parameterDisplay} ${taskCfg.label.toLowerCase()} model on hosted API (${report.license.displayName} license).`;
-          break;
-        case "low-cost":
-          whySelected = `Cost-efficient ${report.hardware.parameterDisplay} ${taskCfg.label.toLowerCase()} model on hosted API (${report.license.displayName} license).`;
-          break;
-        default:
-          whySelected = `Reliable ${report.hardware.parameterDisplay} ${taskCfg.label.toLowerCase()} model on hosted API (${report.license.displayName} license).`;
-          break;
-      }
+      whySelected = `Qualified ${report.hardware.parameterDisplay} ${taskCfg.label.toLowerCase()} model available via hosted API (${report.license.displayName} license).`;
     } else if (mobileRec) {
-      whySelected = `Mobile-safe ${report.hardware.parameterDisplay} fit (~${requiredMemoryGb} GB of ${usableMemoryGb} GB usable phone ceiling${speedDisplayText ? `, ${speedDisplayText}` : ""}). ${mobileRec.summary}`;
+      const perfNote =
+        stage5.kind === "measured_benchmark" && speedDisplayText
+          ? `, ${speedDisplayText}`
+          : " (device speed unverified)";
+      whySelected = `${stage4.classification} on mobile (~${requiredMemoryGb} GB est. runtime RAM from ~${diskSpaceGb} GB file at ${stage4.contextTokensAssumed.toLocaleString("en-US")} ctx, out of ${usableMemoryGb} GB usable${perfNote}). Verified runtime: ${backendList}. ${mobileRec.summary}`;
     } else {
+      const speedBit =
+        stage5.kind !== "unknown" && speedDisplayText
+          ? `, ${speedDisplayText}`
+          : "";
       switch (req.priority) {
         case "quality":
-          whySelected = `Best answer quality that fits your ${usableMemoryGb} GB memory budget (~${requiredMemoryGb} GB used), running via ${backendList}${multiGpuSuffix}.`;
+          whySelected = `${stage4.classification} memory fit (~${requiredMemoryGb} GB est. runtime RAM of ${usableMemoryGb} GB usable${speedBit}) for max quality via ${backendList}${multiGpuSuffix}.`;
           break;
         case "speed":
-          whySelected = `Fastest replies on your hardware (${speedDisplayText ? `${speedDisplayText}, ` : ""}~${requiredMemoryGb} GB used), running via ${backendList}${multiGpuSuffix}.`;
+          whySelected = `${stage4.classification} memory fit (~${requiredMemoryGb} GB est. runtime RAM${speedBit}), running via ${backendList}${multiGpuSuffix}.`;
           break;
         case "low-cost":
-          whySelected = `Lightweight, low-cost pick (~${requiredMemoryGb} GB used, ${report.license.displayName}), running via ${backendList}${multiGpuSuffix}.`;
+          whySelected = `Lightweight ${stage4.classification.toLowerCase()} fit (~${requiredMemoryGb} GB est. runtime RAM, ${report.license.displayName}), running via ${backendList}${multiGpuSuffix}.`;
           break;
         default:
-          whySelected = `Strong balance of quality, speed, and free memory (~${requiredMemoryGb} GB of ${usableMemoryGb} GB budget), running via ${backendList}${multiGpuSuffix}.`;
+          whySelected = `${stage4.classification} balance (~${requiredMemoryGb} GB est. runtime RAM of ${usableMemoryGb} GB usable${speedBit}), running via ${backendList}${multiGpuSuffix}.`;
           break;
       }
     }
 
+    // Honest Stage 3 Task Suitability Badges (never fakes Coding capability!)
     const taskSuitability: readonly AdvisorTaskSuitability[] | undefined =
       isChatAndCodingHybrid
         ? isDedicatedCoder
           ? [
-            { task: "Coding & Debug", fit: "ideal" },
-            { task: "Chat & Assistant", fit: "capable" },
+            {
+              task: "Coding & Debug",
+              fit: mapTaskFitToUiBadge(
+                stage3.codingFit ?? "insufficient_evidence"
+              ),
+            },
+            {
+              task: "Chat & Assistant",
+              fit: mapTaskFitToUiBadge(stage3.chatFit),
+            },
           ]
           : [
-            { task: "Chat & Assistant", fit: "ideal" },
-            { task: "Coding & Debug", fit: "capable" },
+            {
+              task: "Chat & Assistant",
+              fit: mapTaskFitToUiBadge(stage3.chatFit),
+            },
+            {
+              task: "Coding & Debug",
+              fit: mapTaskFitToUiBadge(
+                stage3.codingFit ?? "insufficient_evidence"
+              ),
+            },
           ]
         : undefined;
 
-    if (isChatAndCodingHybrid && isDedicatedCoder) {
-      // Coding-tuned instruct models handle both coding & general chat strongly
-      score += 6;
-    }
-
     const zeroInternetReady =
-      effectiveDeployment !== "hosted-api" &&
+      requireOffline &&
+      stage2.offlineExecutable &&
       hasSafeWeightFormat &&
       !requiresCustomCode;
 
@@ -1795,7 +2218,9 @@ export function evaluateAdvisorCandidates(
       usableMemoryGb,
       effectiveDeployment,
       req.computeMode,
-      req.task
+      req.task,
+      stage5.kind,
+      stage4.classification
     );
 
     const tradeoffs = buildTradeoffsSummary({
@@ -1836,20 +2261,12 @@ export function evaluateAdvisorCandidates(
       taskSuitability,
       whySelected,
       hardwareSummary,
-      requiredMemoryGb:
-        effectiveDeployment === "hosted-api" ? null : evaluatedFormat.memoryGb,
+      requiredMemoryGb,
       usableMemoryGb,
       totalSystemMemoryGb,
-      weightsMemoryGb:
-        effectiveDeployment === "hosted-api" ? null : evaluatedFormat.weightsGb,
+      weightsMemoryGb,
       kvAndOverheadGb,
-      diskSpaceGb:
-        effectiveDeployment === "hosted-api"
-          ? null
-          : Math.max(
-            0.2,
-            Math.round(evaluatedFormat.weightsGb * 1.0737 * 10) / 10
-          ),
+      diskSpaceGb,
       evaluatedFormat,
       estTokPerSec,
       estTokPerSecRange,
@@ -1867,7 +2284,7 @@ export function evaluateAdvisorCandidates(
               ? "Private Cloud Self-Hosted"
               : "Local / Offline",
       modelFormat: format,
-      compatibleBackends: backends,
+      compatibleBackends: verifiedBackends,
       licenseDisplayName: report.license.displayName,
       licenseBadge: report.license.badgeText,
       licenseStatus: report.license.status,
@@ -1882,12 +2299,25 @@ export function evaluateAdvisorCandidates(
       downloads30d: downloads,
       likes,
       score: Math.round(score * 10) / 10,
+      compatibility: pipelineEval,
       rawScore: score,
       paramBillions: paramsB,
+      pipelineEval,
     });
   }
 
-  scored.sort((a, b) => b.rawScore - a.rawScore);
+  // STRICT 7-LEVEL HIERARCHICAL SORT (Hard compatibility stages ALWAYS precede optimization score!)
+  scored.sort((a, b) =>
+    compareFiveStageEvaluations(
+      { eval: a.pipelineEval, optimizationScore: a.rawScore },
+      { eval: b.pipelineEval, optimizationScore: b.rawScore },
+      requireOffline,
+      {
+        priority: req.priority,
+        isHostedApi: effectiveDeployment === "hosted-api",
+      }
+    )
+  );
 
   const getModelFamilyKey = (repoId: string, author: string): string => {
     const parsed = parseModelFamilyAndGeneration(repoId);
@@ -1912,9 +2342,10 @@ export function evaluateAdvisorCandidates(
   type ScoredRec = AdvisorRecommendation & {
     readonly rawScore: number;
     readonly paramBillions: number;
+    readonly pipelineEval: FullCompatibilityEvaluation;
   };
 
-  // Deduplicate sibling packaging variants first (keep highest-scoring variant per canonical model)
+  // Deduplicate sibling packaging variants first (keep highest-ranked variant per canonical model)
   const dedupedScored: ScoredRec[] = [];
   const seenCanonicalFirst = new Set<string>();
   for (const item of scored) {
@@ -1943,23 +2374,20 @@ export function evaluateAdvisorCandidates(
     dedupedScored.length >= 2;
 
   if (isBalancedLocalLlm) {
-    // Slot #1: Best Overall Balance (strongest quality-to-speed ratio with safe multitasking headroom)
+    // Slot #1: Best Overall Balance
     const slot1 = dedupedScored[0];
     if (slot1) {
       pushPick(slot1, "Best Overall Balance");
     }
 
-    // Slot #2: Higher-Intelligence Tier (largest safe model from a DISTINCT family with >= 2.0 GiB free headroom)
+    // Slot #2: Higher-Intelligence Tier (from qualified pool only, distinct family, >= 2.0 GiB free)
     if (slot1 && pickedWithMeta.length < 3) {
       const higherTierCandidates = dedupedScored
         .filter((c) => {
           const fam = getModelFamilyKey(c.repoId, c.author);
           if (usedFamilies.has(fam)) return false;
           if (usedCanonical.has(getCanonicalModelKey(c.repoId))) return false;
-          const freeGb =
-            c.usableMemoryGb !== null && c.requiredMemoryGb !== null
-              ? c.usableMemoryGb - c.requiredMemoryGb
-              : 0;
+          const freeGb = c.pipelineEval.stage4Memory.remainingHeadroomGb ?? 0;
           return (
             c.licenseStatus === "allowed" &&
             c.paramBillions > slot1.paramBillions * 1.15 &&
@@ -1977,7 +2405,7 @@ export function evaluateAdvisorCandidates(
       }
     }
 
-    // Slot #3: Ultra-Light / Diverse Origin (fast Q4_K_M / native 1-bit <= 2.2 GB footprint, distinct family & origin where available)
+    // Slot #3: Ultra-Light / Diverse Origin (from qualified pool only)
     if (pickedWithMeta.length < 3) {
       const ultraLightCandidates = dedupedScored
         .filter((c) => {
@@ -1991,9 +2419,13 @@ export function evaluateAdvisorCandidates(
         })
         .sort((a, b) => {
           const aNewOrigin =
-            a.origin.code !== "UNKNOWN" && !usedOrigins.has(a.origin.code) ? 1 : 0;
+            a.origin.code !== "UNKNOWN" && !usedOrigins.has(a.origin.code)
+              ? 1
+              : 0;
           const bNewOrigin =
-            b.origin.code !== "UNKNOWN" && !usedOrigins.has(b.origin.code) ? 1 : 0;
+            b.origin.code !== "UNKNOWN" && !usedOrigins.has(b.origin.code)
+              ? 1
+              : 0;
           if (aNewOrigin !== bNewOrigin) return bNewOrigin - aNewOrigin;
           return b.rawScore - a.rawScore;
         });
@@ -2005,7 +2437,7 @@ export function evaluateAdvisorCandidates(
     }
   }
 
-  // Fill any remaining slots (up to 3) strictly prioritizing distinct model families first
+  // Fill remaining slots (up to 3) ONLY from already-qualified candidates (never forcing 3!)
   for (const item of dedupedScored) {
     if (pickedWithMeta.length >= 3) break;
     const ck = getCanonicalModelKey(item.repoId);
@@ -2015,7 +2447,6 @@ export function evaluateAdvisorCandidates(
     pushPick(item);
   }
 
-  // Only allow a second model from the same family if < 3 distinct families exist in the entire eligible pool
   if (pickedWithMeta.length < 3) {
     const authorCounts = new Map<string, number>();
     for (const p of pickedWithMeta) {
@@ -2038,6 +2469,7 @@ export function evaluateAdvisorCandidates(
     const {
       rawScore: _raw,
       paramBillions: _pb,
+      pipelineEval: _pe,
       assignedSlotRole,
       ...clean
     } = item;
@@ -2050,17 +2482,22 @@ export function evaluateAdvisorCandidates(
     return {
       ...clean,
       slotRole: assignedSlotRole ?? null,
-      whySelected: buildComparativeWhySelected(item, winner, effectiveDeployment),
+      whySelected: buildComparativeWhySelected(
+        item,
+        winner,
+        effectiveDeployment
+      ),
     };
   });
 
   return {
     recommendations: picked,
+    rejectedCandidates,
     appliedConstraints,
     validationWarnings: validation.warnings,
     emptyReason:
       picked.length === 0
-        ? "No verified compatible models matched your exact task, hardware memory, and privacy constraints. Try increasing available memory, adjusting compute mode, or relaxing deployment constraints."
+        ? "No verified compatible models matched your exact task, runtime, hardware memory, and licensing constraints. Review rejected candidates or try increasing available memory, adjusting context length, or changing compute mode."
         : null,
   };
 }
@@ -2083,7 +2520,11 @@ function buildAdvisorCacheKey(req: AdvisorRequest): string {
     req.deploymentMode,
     req.computeMode,
     req.ramGb,
+    req.availableRamGb ?? null,
     req.vramGb ?? null,
+    req.contextTokens ?? null,
+    req.mobileOs ?? null,
+    [...(req.licenseAllowlist ?? [])].sort(),
     req.dataSensitivity,
     req.priority,
     Boolean(req.strictPrivacy),

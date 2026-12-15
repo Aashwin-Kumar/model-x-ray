@@ -217,9 +217,10 @@ export function buildItApprovalMarkdown(
     `| --- | --- |`,
     `| **Model & Size** | \`${rec.repoId}\` (${rec.parameterDisplay}) |`,
     `| **Pinned Revision** | ${rec.revision ? `\`${rec.revision.slice(0, 12)}\`` : "`main` *(pin 40-char commit SHA before production)*"} |`,
-    `| **Task Fit** | ${rec.taskLabel}${rec.taskSuitability && rec.taskSuitability.length > 0 ? ` — ${rec.taskSuitability.map((t) => `${t.task} (${t.fit === "ideal" ? "Ideal" : "Capable"})`).join(", ")}` : ""} |`,
+    `| **Task Fit** | ${rec.taskLabel}${rec.taskSuitability && rec.taskSuitability.length > 0 ? ` — ${rec.taskSuitability.map((t) => `${t.task} (${t.fit === "ideal" ? "Ideal" : t.fit === "capable" ? "Capable" : t.fit === "limited" ? "Limited" : "Unverified"})`).join(", ")}` : ""} |`,
     `| **Deployment Mode** | ${rec.deploymentMethod} |`,
-    `| **Expected Decode Speed** | ${rec.plainEnglish.speedLabel ?? "Verified fit"}${rec.speedDisplayText ? ` (${rec.speedDisplayText} · \`ESTIMATED_RANGE\`)` : rec.estTokPerSec !== null ? ` (~${rec.estTokPerSec} tok/s · \`ESTIMATED_RANGE\`)` : ""} |`,
+    `| **Hardware Compatibility** | ${rec.compatibility ? `${rec.compatibility.stage4Memory.classification} (Runtime: ${rec.compatibility.stage2Runtime.overallStatus})` : rec.plainEnglish.headroomLabel ?? "Evaluated"} |`,
+    `| **Performance Evidence** | ${rec.compatibility ? `${rec.compatibility.stage5Performance.badgeLabel} — ${rec.compatibility.stage5Performance.displayText}` : rec.speedDisplayText ?? "Performance data unavailable for this hardware configuration."} |`,
     ...(rec.cpuPrefillWarning
       ? [`| **CPU Prefill (TTFT)** | **${rec.cpuPrefillWarning.badgeLabel}** — ${rec.cpuPrefillWarning.detail} (\`ESTIMATED_RANGE\`) |`]
       : []),
@@ -252,11 +253,11 @@ export function buildItApprovalMarkdown(
       ``,
       `| Resource | Allocation |`,
       `| --- | --- |`,
-      `| **Evaluated Memory Required** | **${rec.evaluatedFormat.memoryGb} GB used** of **${rec.usableMemoryGb} GB usable**${rec.totalSystemMemoryGb ? ` (${rec.totalSystemMemoryGb} GB total; ${osReserveGb !== null ? `${osReserveGb} GB OS/driver reserve` : "OS reserve included"})` : ""} · ${rec.evaluatedFormat.precisionLabel} |`,
-      `| **Model Weights Footprint** | ${rec.evaluatedFormat.weightsGb} GB (\`${rec.evaluatedFormat.requiresQuantization ? "ESTIMATED_RANGE" : "MEASURED"}\`) |`,
-      `| **KV Cache & Runtime Overhead** | ${rec.kvAndOverheadGb ?? Math.max(0.1, Math.round((rec.evaluatedFormat.memoryGb - rec.evaluatedFormat.weightsGb) * 10) / 10)} GB (\`CALCULATED / ESTIMATED_RANGE\`) |`,
-      `| **Free Headroom After Load** | ${freeHeadroomGb !== null ? `${freeHeadroomGb} GB free` : "—"} (${rec.plainEnglish.headroomLabel ?? "Within budget"}) |`,
-      `| **Local Disk Space Required** | ${rec.diskSpaceGb !== null ? `~${rec.diskSpaceGb} GB` : "—"} |`
+      `| **Model File Size (Disk)** | ${rec.diskSpaceGb !== null ? `~${rec.diskSpaceGb} GB` : "—"} (\`${rec.compatibility?.stage4Memory.modelFileSizeGb.status ?? "Estimated"}\`) |`,
+      `| **Estimated Total Runtime RAM** | **${rec.evaluatedFormat.memoryGb} GB** at ${(rec.compatibility?.stage4Memory.contextTokensAssumed ?? 4096).toLocaleString("en-US")} ctx of **${rec.usableMemoryGb} GB usable**${rec.totalSystemMemoryGb ? ` (${rec.totalSystemMemoryGb} GB total; ${osReserveGb !== null ? `${osReserveGb} GB OS reserve` : "OS reserve included"})` : ""} · **${rec.compatibility?.stage4Memory.classification ?? "Evaluated"}** |`,
+      `| **Weight Memory in RAM** | ${rec.evaluatedFormat.weightsGb} GB (\`${rec.compatibility?.stage4Memory.weightMemoryGb.status ?? "Estimated"}\`) |`,
+      `| **KV Cache + Compute + Runtime Overhead** | ${rec.compatibility ? `${rec.compatibility.stage4Memory.kvCacheGb.value ?? "—"} GB KV + ${rec.compatibility.stage4Memory.computeBuffersGb.value ?? "—"} GB compute + ${rec.compatibility.stage4Memory.runtimeOverheadGb.value ?? "—"} GB runtime` : `${rec.kvAndOverheadGb ?? "—"} GB`} |`,
+      `| **Free Headroom After Load** | ${freeHeadroomGb !== null ? `${freeHeadroomGb} GB free` : "—"} (${rec.plainEnglish.headroomLabel ?? "Within budget"}) |`
     );
   }
 
@@ -750,9 +751,9 @@ export function buildItApprovalHtml(
       <h2 class="section-label">1. Executive Summary &amp; Operational Readiness</h2>
       <div class="kpi-grid">
         <div class="kpi-card">
-          <div class="kpi-title">Decode Speed (Est. Range)</div>
-          <div class="kpi-value">${escapeHtml(rec.plainEnglish.speedLabel ?? "Verified fit")}</div>
-          <div class="kpi-sub mono">${escapeHtml(rec.speedDisplayText ?? (rec.estTokPerSec !== null ? `est. ${rec.estTokPerSec} tok/s` : "Hardware verified"))}</div>
+          <div class="kpi-title">Performance Evidence</div>
+          <div class="kpi-value">${escapeHtml(rec.compatibility?.stage5Performance.badgeLabel ?? (rec.plainEnglish.speedLabel ?? "Not available"))}</div>
+          <div class="kpi-sub mono">${escapeHtml(rec.compatibility?.stage5Performance.displayText ?? rec.speedDisplayText ?? "Performance data unavailable for this hardware configuration.")}</div>
         </div>
         <div class="kpi-card">
           <div class="kpi-title">Evaluated Memory</div>

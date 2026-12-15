@@ -19,6 +19,11 @@ import {
   Table2,
   Terminal,
 } from "lucide-react";
+import {
+  PERFORMANCE_UNAVAILABLE_TEXT,
+  type MemoryCompatibilityClass,
+  type VerificationStatus,
+} from "@/core/sizing-engine";
 import type {
   AdvisorComputeMode,
   AdvisorDataSensitivity,
@@ -67,6 +72,50 @@ function shortFormat(format: string): string {
 
 function shortLicense(name: string): string {
   return name.replace(/\s+License\s*/i, " ").replace(/\s+/g, " ").trim();
+}
+
+function getHardwareCompatBadgeClass(cls: MemoryCompatibilityClass): string {
+  switch (cls) {
+    case "Comfortable":
+      return "bg-[var(--accent-soft)] text-[var(--accent-text)]";
+    case "Tight fit":
+      return "bg-[#f5b72a]/15 text-[#f5b72a]";
+    case "High risk":
+      return "border border-[#f5b72a]/50 bg-[#f5b72a]/15 text-[#f5b72a]";
+    case "Incompatible":
+      return "bg-red-500/15 text-red-400";
+    case "Unverified":
+      return "bg-[var(--bg-surface)] text-[var(--text-muted)]";
+  }
+}
+
+function getVerificationStatusBadgeClass(status: VerificationStatus): string {
+  switch (status) {
+    case "Verified":
+      return "bg-[var(--accent-soft)] text-[var(--accent-text)]";
+    case "Estimated":
+      return "bg-sky-500/15 text-sky-400";
+    case "Unverified":
+    case "Unknown":
+      return "bg-[#f5b72a]/15 text-[#f5b72a]";
+    case "Incompatible":
+      return "bg-red-500/15 text-red-400";
+  }
+}
+
+function formatTaskFitBadgeLabel(
+  fit: "ideal" | "capable" | "limited" | "unverified"
+): string {
+  switch (fit) {
+    case "ideal":
+      return "Ideal";
+    case "capable":
+      return "Capable";
+    case "limited":
+      return "Limited";
+    case "unverified":
+      return "Insufficient evidence";
+  }
 }
 
 export interface AdvisorExplainContext {
@@ -330,7 +379,7 @@ export function AdvisorResultsPanel({
 
       {/* Empty State */}
       {!activePick ? (
-        <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] p-6 sm:p-8">
+        <div className="space-y-4 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] p-6 sm:p-8">
           <p className="font-tech text-[11px] font-medium uppercase tracking-[0.12em] text-[#f5b72a]">
             Zero Qualified Candidates
           </p>
@@ -340,6 +389,31 @@ export function AdvisorResultsPanel({
           <p className="mt-2 max-w-2xl text-sm leading-relaxed text-[var(--text-secondary)]">
             {result.emptyReason}
           </p>
+          {result.rejectedCandidates && result.rejectedCandidates.length > 0 && (
+            <div className="mt-4 space-y-2 border-t border-[var(--border-subtle)] pt-4">
+              <p className="font-tech text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--text-muted)]">
+                Evaluated &amp; Disqualified Candidates ({result.rejectedCandidates.length})
+              </p>
+              <ul className="space-y-2 text-xs text-[var(--text-secondary)]">
+                {result.rejectedCandidates.slice(0, 8).map((rej) => (
+                  <li
+                    key={rej.repoId}
+                    className="rounded-xs border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2"
+                  >
+                    <span className="font-semibold text-[var(--text-primary)]">
+                      {rej.repoId}
+                    </span>{" "}
+                    <span className="font-tech text-[10px] uppercase text-[#f5b72a]">
+                      [{rej.stage}]
+                    </span>
+                    <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                      {rej.reasons.join(" · ")}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </div>
       ) : viewMode === "deck" ? (
         /* ==============================================================
@@ -360,11 +434,25 @@ export function AdvisorResultsPanel({
             {recommendations.map((rec, idx) => {
               const isSelected = rec.repoId === activePick.repoId;
               const isWinner = idx === 0;
-              const speed =
-                rec.speedDisplayText ??
-                (rec.estTokPerSec !== null
-                  ? `est. ${rec.estTokPerSec} tok/s`
-                  : extractSpeedNote(rec.hardwareSummary));
+              const stage4 = rec.compatibility?.stage4Memory ?? null;
+              const stage5 = rec.compatibility?.stage5Performance ?? null;
+              const stage2 = rec.compatibility?.stage2Runtime ?? null;
+              const memClass: MemoryCompatibilityClass | null =
+                stage4?.classification ?? null;
+              const perfAvailable =
+                stage5 !== null
+                  ? stage5.kind !== "unknown"
+                  : rec.estTokPerSecRange != null;
+              const perfDisplay =
+                stage5?.displayText ??
+                (rec.speedDisplayText ??
+                  (perfAvailable ? extractSpeedNote(rec.hardwareSummary) : PERFORMANCE_UNAVAILABLE_TEXT));
+              const perfBadge =
+                stage5?.badgeLabel ?? (perfAvailable ? "Estimated" : "Not available");
+              const primaryBackend =
+                stage2?.recommendedBackend ??
+                rec.compatibleBackends[0] ??
+                "Hosted API";
 
               return (
                 <a
@@ -380,9 +468,9 @@ export function AdvisorResultsPanel({
                   }`}
                 >
                   <div className="min-w-0 space-y-3">
-                    {/* Rank + Origin + Size + HF External Arrow */}
+                    {/* Rank + Hardware Compatibility Badge + Origin + Size + HF Arrow */}
                     <div className="flex items-center justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-1.5">
+                      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                         <span
                           className={`font-tech rounded-xs px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider ${
                             isWinner
@@ -394,6 +482,13 @@ export function AdvisorResultsPanel({
                         >
                           {getRankTag(idx)}
                         </span>
+                        {memClass && (
+                          <span
+                            className={`font-tech rounded-xs px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider ${getHardwareCompatBadgeClass(memClass)}`}
+                          >
+                            {memClass === "Comfortable" ? "Compatible" : memClass}
+                          </span>
+                        )}
                         {rec.slotRole && (
                           <span className="font-tech hidden truncate rounded-xs bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] sm:inline-block">
                             {rec.slotRole}
@@ -436,18 +531,22 @@ export function AdvisorResultsPanel({
                       </p>
                     </div>
 
-                    {/* Plain-English Impact Lead + Technical Sub-Label */}
+                    {/* Performance Evidence + Transparent Memory Allocation */}
                     <div className="space-y-1.5 pt-0.5">
-                      {rec.plainEnglish.speedLabel && (
-                        <div className="flex items-baseline justify-between gap-2">
-                          <span className="truncate text-xs font-medium text-[var(--text-primary)]">
-                            {rec.plainEnglish.speedLabel}
+                      {rec.deploymentMethod !== "Hosted Inference API" && (
+                        <div className="flex flex-wrap items-baseline justify-between gap-1.5">
+                          <span className="font-tech rounded-xs bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
+                            Speed: {perfBadge}
                           </span>
-                          {speed && (
-                            <span className="font-tech shrink-0 text-[10px] tabular-nums text-[var(--accent-text)]">
-                              {speed}
-                            </span>
-                          )}
+                          <span
+                            className={`font-tech text-[10px] tabular-nums ${
+                              perfAvailable
+                                ? "text-[var(--accent-text)]"
+                                : "text-[var(--text-muted)]"
+                            }`}
+                          >
+                            {perfDisplay}
+                          </span>
                         </div>
                       )}
 
@@ -460,16 +559,27 @@ export function AdvisorResultsPanel({
                             }
                             osReserved={Math.max(
                               0,
-                              (rec.totalSystemMemoryGb ?? rec.usableMemoryGb) -
-                                rec.usableMemoryGb
+                              Math.round(
+                                ((rec.totalSystemMemoryGb ??
+                                  rec.usableMemoryGb) -
+                                  rec.usableMemoryGb) *
+                                  100
+                              ) / 100
                             )}
-                            weights={rec.evaluatedFormat.weightsGb}
+                            weights={
+                              stage4?.weightMemoryGb.value ??
+                              rec.weightsMemoryGb ??
+                              rec.evaluatedFormat.weightsGb
+                            }
                             kvCache={
                               rec.kvAndOverheadGb ??
                               Math.max(
-                                0.1,
-                                rec.evaluatedFormat.memoryGb -
-                                  rec.evaluatedFormat.weightsGb
+                                0,
+                                Math.round(
+                                  (rec.requiredMemoryGb -
+                                    rec.evaluatedFormat.weightsGb) *
+                                    100
+                                ) / 100
                               )
                             }
                             unit="GB"
@@ -478,18 +588,30 @@ export function AdvisorResultsPanel({
                           <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 text-[11px]">
                             <span
                               className={`truncate ${
-                                rec.concurrencyWarning || rec.cpuPrefillWarning
+                                rec.concurrencyWarning ||
+                                rec.cpuPrefillWarning ||
+                                memClass === "High risk"
                                   ? "text-[#f5b72a]"
                                   : "text-[var(--text-secondary)]"
                               }`}
                             >
                               {rec.cpuPrefillWarning
                                 ? rec.cpuPrefillWarning.badgeLabel
-                                : rec.plainEnglish.headroomLabel ?? "Fits hardware"}
+                                : rec.plainEnglish.headroomLabel ??
+                                  memClass ??
+                                  "Evaluated"}
                             </span>
                             <span className="font-tech shrink-0 tabular-nums text-[var(--text-muted)]">
-                              {rec.evaluatedFormat.memoryGb} GB used of {rec.usableMemoryGb} GB usable (
+                              Runtime RAM: {rec.requiredMemoryGb} GB / {rec.usableMemoryGb} GB usable (
                               {rec.totalSystemMemoryGb ?? rec.usableMemoryGb} GB total)
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center justify-between gap-x-2 text-[10px] font-tech text-[var(--text-muted)]">
+                            <span>
+                              File size: {rec.diskSpaceGb !== null ? `~${rec.diskSpaceGb} GB` : "Unknown"}
+                            </span>
+                            <span>
+                              Ctx assumed: {(stage4?.contextTokensAssumed ?? 4096).toLocaleString("en-US")} tok
                             </span>
                           </div>
                         </>
@@ -501,11 +623,11 @@ export function AdvisorResultsPanel({
                     </div>
                   </div>
 
-                  {/* Aligned Micro-Spec Footer + Hugging Face Indicator */}
+                  {/* Aligned Micro-Spec Footer: Runtime + Format + License */}
                   <dl className="mt-4 flex items-end justify-between gap-3 border-t border-[var(--border-subtle)] pt-3 font-tech text-[11px]">
                     <div className="min-w-0 text-left">
                       <dt className="text-[9px] uppercase tracking-wider text-[var(--text-muted)]">
-                        Format
+                        Runtime &amp; Format
                       </dt>
                       <dd
                         title={
@@ -516,13 +638,12 @@ export function AdvisorResultsPanel({
                         className="mt-0.5 font-medium text-[var(--text-primary)]"
                       >
                         <span className="block truncate">
-                          {rec.evaluatedFormat.precisionLabel}
+                          {primaryBackend} · {rec.evaluatedFormat.precisionLabel}
                         </span>
-                        {rec.evaluatedFormat.requiresQuantization && (
-                          <span className="block truncate text-[10px] font-normal text-[var(--text-muted)]">
-                            quantized from {rec.evaluatedFormat.repoNativeFormat}
-                          </span>
-                        )}
+                        <span className="block truncate text-[10px] font-normal text-[var(--text-muted)]">
+                          {stage2?.overallStatus ?? "Evaluated"} ·{" "}
+                          {rec.zeroInternetReady ? "Offline ready" : rec.deploymentMethod}
+                        </span>
                       </dd>
                     </div>
                     <div className="min-w-0 text-right">
@@ -648,11 +769,12 @@ export function AdvisorResultsPanel({
                           className={`rounded-xs px-2 py-0.5 font-medium ${
                             item.fit === "ideal"
                               ? "bg-[var(--accent-soft)] text-[var(--accent-text)]"
-                              : "bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+                              : item.fit === "unverified"
+                                ? "bg-[#f5b72a]/15 text-[#f5b72a]"
+                                : "bg-[var(--bg-surface)] text-[var(--text-secondary)]"
                           }`}
                         >
-                          {item.task} (
-                          {item.fit === "ideal" ? "Ideal" : "Capable"})
+                          {item.task} ({formatTaskFitBadgeLabel(item.fit)})
                         </span>
                       ))}
                     </div>
@@ -778,23 +900,31 @@ export function AdvisorResultsPanel({
                       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-tech text-xs tabular-nums text-[var(--text-secondary)]">
                         <span>
                           <strong className="font-semibold text-[var(--text-primary)]">
-                            {activePick.evaluatedFormat.memoryGb} GB used
+                            {activePick.requiredMemoryGb} GB est. runtime RAM
                           </strong>{" "}
                           of {activePick.usableMemoryGb} GB usable (
                           {activePick.totalSystemMemoryGb} GB total ·{" "}
                           {activePick.evaluatedFormat.precisionLabel})
                         </span>
-                        {(activePick.speedDisplayText ||
-                          activePick.estTokPerSec !== null) && (
-                          <span
-                            title={
-                              activePick.speedFormulaText ??
-                              `Bandwidth-bound decode estimate: memory bus bandwidth ÷ active weights`
-                            }
-                            className="cursor-help border-b border-dotted border-[var(--accent-border)] text-[var(--accent-text)]"
-                          >
-                            {activePick.speedDisplayText ??
-                              `est. ${activePick.estTokPerSec} tok/s`}
+                        {activePick.compatibility?.stage5Performance.kind !==
+                          "unknown" &&
+                          activePick.speedDisplayText && (
+                            <span
+                              title={
+                                activePick.speedFormulaText ??
+                                activePick.compatibility?.stage5Performance
+                                  .methodNote ??
+                                "Documented performance evidence"
+                              }
+                              className="cursor-help border-b border-dotted border-[var(--accent-border)] text-[var(--accent-text)]"
+                            >
+                              {activePick.speedDisplayText}
+                            </span>
+                          )}
+                        {activePick.compatibility?.stage5Performance.kind ===
+                          "unknown" && (
+                          <span className="text-[var(--text-muted)]">
+                            {PERFORMANCE_UNAVAILABLE_TEXT}
                           </span>
                         )}
                         {activePick.safeContextTokens !== null && (
@@ -812,16 +942,26 @@ export function AdvisorResultsPanel({
                         Math.round(
                           (activePick.totalSystemMemoryGb -
                             activePick.usableMemoryGb) *
-                            10
-                        ) / 10
+                            100
+                        ) / 100
                       )}
                       weights={
+                        activePick.compatibility?.stage4Memory.weightMemoryGb
+                          .value ??
                         activePick.weightsMemoryGb ??
-                        Math.max(0.1, activePick.requiredMemoryGb * 0.85)
+                        activePick.evaluatedFormat.weightsGb
                       }
                       kvCache={
                         activePick.kvAndOverheadGb ??
-                        Math.max(0.1, activePick.requiredMemoryGb * 0.15)
+                        Math.max(
+                          0,
+                          Math.round(
+                            (activePick.requiredMemoryGb -
+                              (activePick.weightsMemoryGb ??
+                                activePick.evaluatedFormat.weightsGb)) *
+                              100
+                          ) / 100
+                        )
                       }
                       unit="GB"
                       osLabel={
@@ -835,7 +975,7 @@ export function AdvisorResultsPanel({
                               ? "Headless Linux"
                               : "OS/driver reserve"
                       }
-                      kvLabel="KV & runtime"
+                      kvLabel="KV, compute & runtime"
                     />
                   </div>
 
@@ -1002,63 +1142,283 @@ export function AdvisorResultsPanel({
                       );
                     })()}
 
-                  {/* Plain-English Translation Strip (Human Impact First, Tech Telemetry Secondary) */}
+                  {/* Plain-English Translation Strip (Evidence-First, Zero Fabricated tok/s) */}
                   <dl className="grid grid-cols-1 gap-px overflow-hidden rounded-sm border border-[var(--border-subtle)] bg-[var(--border-subtle)] sm:grid-cols-3">
                     <div className="bg-[var(--bg-card)] px-4 py-3">
                       <dt className="font-tech text-[9px] uppercase tracking-wider text-[var(--text-muted)]">
-                        Real-World Speed
+                        Performance Evidence
                       </dt>
                       <dd className="mt-1 text-xs font-semibold text-[var(--text-primary)]">
-                        {activePick.plainEnglish.speedLabel ?? "Verified fit"}
+                        {activePick.compatibility?.stage5Performance
+                          .badgeLabel ??
+                          activePick.plainEnglish.speedLabel ??
+                          "Not available"}
                       </dd>
-                      {activePick.estTokPerSec !== null && (
-                        <dd className="font-tech mt-0.5 text-[10px] tabular-nums text-[var(--text-muted)]">
-                          est. {activePick.estTokPerSec} tok/s
+                      <dd className="font-tech mt-0.5 text-[10px] text-[var(--text-muted)]">
+                        {activePick.compatibility?.stage5Performance
+                          .displayText ??
+                          activePick.speedDisplayText ??
+                          PERFORMANCE_UNAVAILABLE_TEXT}
+                      </dd>
+                    </div>
+                    <div className="bg-[var(--bg-card)] px-4 py-3">
+                      <dt className="font-tech text-[9px] uppercase tracking-wider text-[var(--text-muted)]">
+                        Context Assumed
+                      </dt>
+                      <dd className="mt-1 text-xs font-semibold text-[var(--text-primary)]">
+                        {(
+                          activePick.compatibility?.stage4Memory
+                            .contextTokensAssumed ?? 4096
+                        ).toLocaleString("en-US")}{" "}
+                        tokens (
+                        {(
+                          activePick.compatibility?.stage4Memory
+                            .kvPrecisionAssumed ?? "fp16"
+                        ).toUpperCase()}{" "}
+                        KV)
+                      </dd>
+                      {activePick.plainEnglish.contextLabel && (
+                        <dd className="font-tech mt-0.5 text-[10px] text-[var(--text-muted)]">
+                          {activePick.plainEnglish.contextLabel}
                         </dd>
                       )}
                     </div>
                     <div className="bg-[var(--bg-card)] px-4 py-3">
                       <dt className="font-tech text-[9px] uppercase tracking-wider text-[var(--text-muted)]">
-                        Working Memory (Context)
+                        Hardware Compatibility
                       </dt>
                       <dd className="mt-1 text-xs font-semibold text-[var(--text-primary)]">
-                        {activePick.plainEnglish.contextLabel ??
-                          "Standard prompt window"}
-                      </dd>
-                      {activePick.safeContextTokens !== null && (
-                        <dd className="font-tech mt-0.5 text-[10px] tabular-nums text-[var(--text-muted)]">
-                          ~{Math.round(activePick.safeContextTokens / 1000)}k
-                          tokens safe ceiling
-                        </dd>
-                      )}
-                    </div>
-                    <div className="bg-[var(--bg-card)] px-4 py-3">
-                      <dt className="font-tech text-[9px] uppercase tracking-wider text-[var(--text-muted)]">
-                        Memory Headroom
-                      </dt>
-                      <dd className="mt-1 text-xs font-semibold text-[var(--text-primary)]">
-                        {activePick.plainEnglish.headroomLabel ??
-                          "Fits memory budget"}
+                        {activePick.compatibility?.stage4Memory
+                          .classification ??
+                          activePick.plainEnglish.headroomLabel ??
+                          "Evaluated"}
                       </dd>
                       <dd className="font-tech mt-0.5 text-[10px] tabular-nums text-[var(--text-muted)]">
-                        ~
-                        {Math.max(
-                          0,
-                          Math.round(
-                            (activePick.usableMemoryGb -
-                              activePick.requiredMemoryGb) *
-                              10
-                          ) / 10
-                        )}{" "}
-                        GB free after load
+                        {activePick.compatibility?.stage4Memory
+                          .remainingHeadroomGb !== null &&
+                        activePick.compatibility?.stage4Memory
+                          .remainingHeadroomGb !== undefined
+                          ? `${activePick.compatibility.stage4Memory.remainingHeadroomGb} GB free of ${activePick.usableMemoryGb} GB usable`
+                          : `${Math.max(
+                              0,
+                              Math.round(
+                                (activePick.usableMemoryGb -
+                                  activePick.requiredMemoryGb) *
+                                  100
+                              ) / 100
+                            )} GB free after load`}
                       </dd>
                     </div>
                   </dl>
 
+                  {/* Traceable Hardware Deep-Dive Technical Breakdown (SSOT from compatibility pipeline) */}
+                  {activePick.compatibility && (
+                    <div className="overflow-hidden rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-card)]">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 px-4 py-2">
+                        <span className="font-tech text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--accent-text)]">
+                          Technical Compatibility &amp; Memory Breakdown (Single Source of Truth)
+                        </span>
+                        <span className="font-tech text-[10px] text-[var(--text-muted)]">
+                          File size vs. Runtime RAM separated · Every value traceable
+                        </span>
+                      </div>
+                      <dl className="grid grid-cols-1 gap-px bg-[var(--border-subtle)] sm:grid-cols-2 lg:grid-cols-4">
+                        <div className="bg-[var(--bg-card)] p-3">
+                          <dt className="font-tech text-[9px] uppercase tracking-wider text-[var(--text-muted)]">
+                            Architecture &amp; Params
+                          </dt>
+                          <dd className="mt-1 text-xs font-semibold text-[var(--text-primary)]">
+                            {activePick.compatibility.stage2Runtime.architecture ??
+                              "Unlisted in metadata"}
+                          </dd>
+                          <dd className="font-tech mt-0.5 text-[10px] text-[var(--text-muted)]">
+                            {activePick.parameterDisplay} ·{" "}
+                            {activePick.compatibility.stage2Runtime.modelFormat}
+                          </dd>
+                        </div>
+
+                        <div className="bg-[var(--bg-card)] p-3">
+                          <dt className="font-tech text-[9px] uppercase tracking-wider text-[var(--text-muted)]">
+                            Format &amp; Quantization
+                          </dt>
+                          <dd className="mt-1 text-xs font-semibold text-[var(--text-primary)]">
+                            {activePick.compatibility.stage2Runtime.quantizationFormat}
+                          </dd>
+                          <dd className="font-tech mt-0.5 text-[10px] text-[var(--text-muted)]">
+                            Backend:{" "}
+                            {activePick.compatibility.stage2Runtime
+                              .recommendedBackend ?? "None"}
+                            {" ("}
+                            {activePick.compatibility.stage2Runtime.overallStatus}
+                            {")"}
+                          </dd>
+                        </div>
+
+                        <div className="bg-[var(--bg-card)] p-3">
+                          <dt className="flex items-center justify-between gap-1 font-tech text-[9px] uppercase tracking-wider text-[var(--text-muted)]">
+                            <span>Download / File Size</span>
+                            <span
+                              className={`rounded-xs px-1 py-0.5 text-[8px] ${getVerificationStatusBadgeClass(
+                                activePick.compatibility.stage4Memory
+                                  .modelFileSizeGb.status
+                              )}`}
+                            >
+                              {
+                                activePick.compatibility.stage4Memory
+                                  .modelFileSizeGb.status
+                              }
+                            </span>
+                          </dt>
+                          <dd className="mt-1 font-tech text-xs font-semibold tabular-nums text-[var(--text-primary)]">
+                            {activePick.compatibility.stage4Memory
+                              .modelFileSizeGb.value !== null
+                              ? `${activePick.compatibility.stage4Memory.modelFileSizeGb.value} GB`
+                              : "Unknown"}
+                          </dd>
+                          <dd className="mt-0.5 text-[10px] text-[var(--text-muted)]">
+                            {
+                              activePick.compatibility.stage4Memory
+                                .modelFileSizeGb.source
+                            }
+                          </dd>
+                        </div>
+
+                        <div className="bg-[var(--bg-card)] p-3">
+                          <dt className="flex items-center justify-between gap-1 font-tech text-[9px] uppercase tracking-wider text-[var(--text-muted)]">
+                            <span>Total Inference RAM</span>
+                            <span
+                              className={`rounded-xs px-1 py-0.5 text-[8px] ${getHardwareCompatBadgeClass(
+                                activePick.compatibility.stage4Memory
+                                  .classification
+                              )}`}
+                            >
+                              {
+                                activePick.compatibility.stage4Memory
+                                  .classification
+                              }
+                            </span>
+                          </dt>
+                          <dd className="mt-1 font-tech text-xs font-semibold tabular-nums text-[var(--text-primary)]">
+                            {activePick.compatibility.stage4Memory
+                              .totalInferenceMemoryGb.value !== null
+                              ? `${activePick.compatibility.stage4Memory.totalInferenceMemoryGb.value} GB`
+                              : "Unverified"}
+                          </dd>
+                          <dd className="font-tech mt-0.5 text-[10px] text-[var(--text-muted)]">
+                            {activePick.compatibility.stage4Memory
+                              .totalInferenceMemoryGb.estimationMethod ??
+                              "Weights + KV + buffers + runtime"}
+                          </dd>
+                        </div>
+
+                        <div className="bg-[var(--bg-card)] p-3">
+                          <dt className="font-tech text-[9px] uppercase tracking-wider text-[var(--text-muted)]">
+                            Est. Weight Memory
+                          </dt>
+                          <dd className="mt-1 font-tech text-xs font-semibold tabular-nums text-[var(--text-primary)]">
+                            {activePick.compatibility.stage4Memory
+                              .weightMemoryGb.value !== null
+                              ? `${activePick.compatibility.stage4Memory.weightMemoryGb.value} GB`
+                              : "Unknown"}
+                          </dd>
+                          <dd className="mt-0.5 text-[10px] text-[var(--text-muted)]">
+                            {activePick.compatibility.stage4Memory
+                              .weightMemoryGb.estimationMethod ??
+                              activePick.compatibility.stage4Memory
+                                .weightMemoryGb.source}
+                          </dd>
+                        </div>
+
+                        <div className="bg-[var(--bg-card)] p-3">
+                          <dt className="flex items-center justify-between gap-1 font-tech text-[9px] uppercase tracking-wider text-[var(--text-muted)]">
+                            <span>Est. KV Cache</span>
+                            <span
+                              className={`rounded-xs px-1 py-0.5 text-[8px] ${getVerificationStatusBadgeClass(
+                                activePick.compatibility.stage4Memory.kvCacheGb
+                                  .status
+                              )}`}
+                            >
+                              {
+                                activePick.compatibility.stage4Memory.kvCacheGb
+                                  .status
+                              }
+                            </span>
+                          </dt>
+                          <dd className="mt-1 font-tech text-xs font-semibold tabular-nums text-[var(--text-primary)]">
+                            {activePick.compatibility.stage4Memory.kvCacheGb
+                              .value !== null
+                              ? `${activePick.compatibility.stage4Memory.kvCacheGb.value} GB`
+                              : "Unknown"}
+                          </dd>
+                          <dd className="mt-0.5 text-[10px] text-[var(--text-muted)]">
+                            {activePick.compatibility.stage4Memory.kvCacheGb
+                              .estimationMethod ??
+                              activePick.compatibility.stage4Memory.kvCacheGb
+                                .source}
+                          </dd>
+                        </div>
+
+                        <div className="bg-[var(--bg-card)] p-3">
+                          <dt className="font-tech text-[9px] uppercase tracking-wider text-[var(--text-muted)]">
+                            Compute &amp; Runtime Overhead
+                          </dt>
+                          <dd className="mt-1 font-tech text-xs font-semibold tabular-nums text-[var(--text-primary)]">
+                            {activePick.compatibility.stage4Memory
+                              .computeBuffersGb.value ?? "—"} GB buf +{" "}
+                            {activePick.compatibility.stage4Memory
+                              .runtimeOverheadGb.value ?? "—"} GB runtime
+                          </dd>
+                          <dd className="mt-0.5 text-[10px] text-[var(--text-muted)]">
+                            {
+                              activePick.compatibility.stage4Memory
+                                .runtimeOverheadGb.source
+                            }
+                          </dd>
+                        </div>
+
+                        <div className="bg-[var(--bg-card)] p-3">
+                          <dt className="flex items-center justify-between gap-1 font-tech text-[9px] uppercase tracking-wider text-[var(--text-muted)]">
+                            <span>License &amp; Task Fit</span>
+                            <span
+                              className={`rounded-xs px-1 py-0.5 text-[8px] ${getVerificationStatusBadgeClass(
+                                activePick.compatibility.stage3Task
+                                  .verificationStatus
+                              )}`}
+                            >
+                              {
+                                activePick.compatibility.stage3Task
+                                  .verificationStatus
+                              }
+                            </span>
+                          </dt>
+                          <dd className="mt-1 text-xs font-semibold text-[var(--text-primary)]">
+                            {activePick.compatibility.stage1License.displayName}{" "}
+                            ({activePick.compatibility.stage1License.status})
+                          </dd>
+                          <dd className="mt-0.5 text-[10px] text-[var(--text-muted)]">
+                            {activePick.compatibility.stage3Task.summary}
+                          </dd>
+                        </div>
+                      </dl>
+                      {activePick.compatibility.stage4Memory.missingInformation
+                        .length > 0 && (
+                        <div className="border-t border-[var(--border-subtle)] bg-[#f5b72a]/8 px-4 py-2 text-[11px] text-[#f5b72a]">
+                          <strong className="font-semibold">
+                            Missing / Unverified Metadata:{" "}
+                          </strong>
+                          {activePick.compatibility.stage4Memory.missingInformation.join(
+                            " "
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   {activePick.diskSpaceGb !== null && (
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
                       <span className="font-tech tabular-nums text-[var(--text-secondary)]">
-                        ~{activePick.diskSpaceGb} GB disk space needed
+                        ~{activePick.diskSpaceGb} GB model download / disk size
+                        (separate from {activePick.requiredMemoryGb} GB runtime RAM)
                       </span>
                       {activePick.diskSpaceGb >= 4 && (
                         <span>
@@ -1267,11 +1627,13 @@ export function AdvisorResultsPanel({
               {recommendations.map((rec, idx) => {
                 const isWinner = idx === 0;
                 const isExpanded = expandedTableRepo === rec.repoId;
-                const speed =
-                  rec.speedDisplayText ??
-                  (rec.estTokPerSec !== null
-                    ? `est. ${rec.estTokPerSec} tok/s`
-                    : extractSpeedNote(rec.hardwareSummary));
+                const perfUnknown =
+                  rec.compatibility?.stage5Performance.kind === "unknown";
+                const speed = perfUnknown
+                  ? PERFORMANCE_UNAVAILABLE_TEXT
+                  : rec.compatibility?.stage5Performance.displayText ??
+                    rec.speedDisplayText ??
+                    extractSpeedNote(rec.hardwareSummary);
 
                 return (
                   <Fragment key={rec.repoId}>
@@ -1368,12 +1730,22 @@ export function AdvisorResultsPanel({
                                   rec.usableMemoryGb) - rec.usableMemoryGb
                               )}
                               weights={
+                                rec.compatibility?.stage4Memory.weightMemoryGb
+                                  .value ??
                                 rec.weightsMemoryGb ??
-                                rec.requiredMemoryGb * 0.85
+                                rec.evaluatedFormat.weightsGb
                               }
                               kvCache={
                                 rec.kvAndOverheadGb ??
-                                rec.requiredMemoryGb * 0.15
+                                Math.max(
+                                  0,
+                                  Math.round(
+                                    (rec.requiredMemoryGb -
+                                      (rec.weightsMemoryGb ??
+                                        rec.evaluatedFormat.weightsGb)) *
+                                      100
+                                  ) / 100
+                                )
                               }
                               unit="GB"
                               compact
@@ -1490,6 +1862,40 @@ export function AdvisorResultsPanel({
           </table>
         </div>
       )}
+
+      {/* Collapsible Excluded / Unverified Candidates Audit Drawer */}
+      {activePick &&
+        result.rejectedCandidates &&
+        result.rejectedCandidates.length > 0 && (
+          <details className="overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)]">
+            <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 font-tech text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]/70">
+              <span>
+                Why other evaluated models were excluded ({result.rejectedCandidates.length})
+              </span>
+              <ChevronDown className="h-3.5 w-3.5 text-[var(--text-muted)]" aria-hidden="true" />
+            </summary>
+            <div className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)] text-xs">
+              {result.rejectedCandidates.slice(0, 10).map((rej) => (
+                <div
+                  key={rej.repoId}
+                  className="flex flex-col gap-1 px-4 py-2.5 sm:flex-row sm:items-baseline sm:justify-between"
+                >
+                  <div className="min-w-0">
+                    <span className="font-semibold text-[var(--text-primary)]">
+                      {rej.repoId}
+                    </span>{" "}
+                    <span className="font-tech rounded-xs bg-[#f5b72a]/15 px-1.5 py-0.5 text-[10px] uppercase text-[#f5b72a]">
+                      {rej.stage}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[var(--text-muted)] sm:max-w-xl sm:text-right">
+                    {rej.reasons.join(" · ")}
+                  </p>
+                </div>
+              ))}
+            </div>
+          </details>
+        )}
     </section>
   );
 }
