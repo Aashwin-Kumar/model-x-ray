@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import {
   AlertTriangle,
   ArrowRight,
@@ -224,18 +225,69 @@ function formatBasisTag(basis: DataBasis): string {
 interface InfoTooltipProps {
   readonly label: string;
   readonly align?: "left" | "right";
+  readonly placement?: "top" | "bottom";
   readonly children: ReactNode;
 }
 
 /**
- * Accessible hover + tap/click tooltip that fits cleanly on mobile and desktop screens.
+ * Accessible hover + tap/click tooltip rendered in a document-root Portal with fixed
+ * viewport coordinates so ancestor `overflow: hidden` containers never clip it.
  */
-function InfoTooltip({ label, align = "left", children }: InfoTooltipProps) {
+function InfoTooltip({
+  label,
+  align = "left",
+  placement = "bottom",
+  children,
+}: InfoTooltipProps) {
   const [pinnedOpen, setPinnedOpen] = useState(false);
   const [hovered, setHovered] = useState(false);
+  const [coords, setCoords] = useState<{
+    readonly top: number;
+    readonly left: number;
+    readonly placeBelow: boolean;
+  } | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const buttonRef = useRef<HTMLButtonElement | null>(null);
 
   const isOpen = pinnedOpen || hovered;
+
+  useEffect(() => {
+    if (!isOpen) return;
+
+    const updatePosition = () => {
+      const btn = buttonRef.current;
+      if (!btn) return;
+      const rect = btn.getBoundingClientRect();
+      const tooltipWidth = Math.min(320, window.innerWidth - 24);
+      const spaceBelow = window.innerHeight - rect.bottom;
+      const spaceAbove = rect.top;
+      const placeBelow =
+        placement === "bottom"
+          ? spaceBelow >= 140 || spaceBelow >= spaceAbove
+          : spaceAbove < 160 && spaceBelow > spaceAbove;
+
+      let left =
+        align === "right" ? rect.right - tooltipWidth : rect.left;
+      left = Math.max(
+        12,
+        Math.min(left, window.innerWidth - tooltipWidth - 12)
+      );
+
+      setCoords({
+        top: placeBelow ? rect.bottom + 8 : rect.top - 8,
+        left,
+        placeBelow,
+      });
+    };
+
+    updatePosition();
+    window.addEventListener("scroll", updatePosition, true);
+    window.addEventListener("resize", updatePosition);
+    return () => {
+      window.removeEventListener("scroll", updatePosition, true);
+      window.removeEventListener("resize", updatePosition);
+    };
+  }, [isOpen, align, placement]);
 
   useEffect(() => {
     if (!pinnedOpen) return;
@@ -273,6 +325,7 @@ function InfoTooltip({ label, align = "left", children }: InfoTooltipProps) {
       onMouseLeave={() => setHovered(false)}
     >
       <button
+        ref={buttonRef}
         type="button"
         aria-label={`More info about ${label}`}
         aria-expanded={isOpen}
@@ -282,15 +335,24 @@ function InfoTooltip({ label, align = "left", children }: InfoTooltipProps) {
         <Info className="h-3 w-3" aria-hidden="true" />
       </button>
 
-      {isOpen && (
-        <div
-          role="tooltip"
-          className={`absolute bottom-full z-30 mb-2 w-72 max-w-[calc(100vw-3rem)] rounded-xl border border-[var(--border-hover)] bg-[var(--bg-elevated)] p-3.5 text-xs font-normal leading-relaxed text-[var(--text-secondary)] shadow-xl sm:w-80 ${align === "right" ? "right-0 sm:left-0 sm:right-auto lg:left-auto lg:right-0" : "left-0"
-            }`}
-        >
-          {children}
-        </div>
-      )}
+      {isOpen &&
+        coords &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            role="tooltip"
+            style={{
+              position: "fixed",
+              top: coords.top,
+              left: coords.left,
+              transform: coords.placeBelow ? "none" : "translateY(-100%)",
+            }}
+            className="z-[9999] w-72 max-w-[calc(100vw-24px)] rounded-xl border border-[var(--border-hover)] bg-[var(--bg-elevated)] p-3.5 text-xs font-normal leading-relaxed text-[var(--text-secondary)] shadow-xl sm:w-80"
+          >
+            {children}
+          </div>,
+          document.body
+        )}
     </div>
   );
 }
@@ -3124,19 +3186,19 @@ export function HardwareSelector({
               </details>
             </div>
 
-            {/* Right Column: Official vs Theoretical Quantization Variants */}
-            <div className="min-w-0 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 sm:p-6 lg:col-span-5">
+            {/* Right Column: Model Versions */}
+            <div className="min-w-0 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 sm:p-6 lg:col-span-5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-1.5">
                   <h4 className="break-words text-[11px] font-bold uppercase tracking-[0.08em] text-[var(--text-primary)]">
-                    Checkpoints &amp; Formats
+                    Model Versions
                   </h4>
-                  <InfoTooltip label="Checkpoints and formats" align="right">
+                  <InfoTooltip label="Model versions" align="right" placement="bottom">
                     <p>
                       <span className="font-bold text-[var(--text-primary)]">
-                        Same AI model, different compression sizes.
+                        Same AI model, different precision &amp; file sizes.
                       </span>{" "}
-                      Picking 8-bit or 4-bit compresses the weights so the model fits in less memory. Theoretical formats are explicitly tagged until verified on Hugging Face.
+                      Smaller quantized versions (8-bit or 4-bit) use less memory than full-precision weights. Estimated versions are tagged until verified on Hugging Face.
                     </p>
                   </InfoTooltip>
                 </div>
@@ -3145,8 +3207,9 @@ export function HardwareSelector({
                 </span>
               </div>
               <p className="mt-1.5 text-xs leading-relaxed text-[var(--text-muted)]">
-                Same model, smaller file sizes. Click a format to preview its
-                memory fit.
+                {meta.variants.length > 1
+                  ? "Pick a version to compare VRAM usage and file size."
+                  : "Only the official full-precision version is available in this repo."}
               </p>
 
               {meta.variants.length > 0 ? (() => {
@@ -3262,9 +3325,20 @@ export function HardwareSelector({
                               )}
                             </p>
                             <p className="mt-1 break-words [overflow-wrap:anywhere] text-[11px] font-medium text-[var(--text-muted)]">
-                              {fitsViaOffload
-                                ? `${variant.provenanceLabel} · GPU + RAM offload`
-                                : variant.provenanceLabel}
+                              {(() => {
+                                const cleanProv =
+                                  variant.provenanceLabel === "MEASURED · Official checkpoint in repository"
+                                    ? "Official repo files"
+                                    : variant.provenanceLabel === "MEASURED · Official GGUF in repository"
+                                      ? "Official GGUF files"
+                                      : variant.provenanceLabel
+                                          .replace(/^MEASURED\s*·\s*/i, "")
+                                          .replace(/^ESTIMATED_FALLBACK\s*·\s*/i, "Estimated fallback · ")
+                                          .replace(/^THEORETICAL\s*\(Unverified — Not Published\)$/i, "Estimated · Not published in this repo");
+                                return fitsViaOffload
+                                  ? `${cleanProv} · GPU + RAM offload`
+                                  : cleanProv;
+                              })()}
                             </p>
                           </div>
                           <span
@@ -3275,7 +3349,12 @@ export function HardwareSelector({
                                 : "border-[var(--border-subtle)] bg-[var(--badge-negative-bg)] text-[var(--text-secondary)]"
                               }`}
                           >
-                            {formatGiB(estTotalWithOverhead)}
+                            {formatGiB(estTotalWithOverhead)}{" "}
+                            {compatibility.memoryKindLabel === "GPU VRAM"
+                              ? "VRAM"
+                              : compatibility.memoryKindLabel === "Unified Memory"
+                                ? "Unified"
+                                : "RAM"}
                           </span>
                         </div>
 
@@ -3292,7 +3371,15 @@ export function HardwareSelector({
                         </div>
 
                         <p className="mt-2 break-words [overflow-wrap:anywhere] text-xs leading-snug text-[var(--text-secondary)]">
-                          {variant.note}
+                          {variant.id === "official-primary" && variant.checkpointBytes !== null
+                            ? `Disk size: ${formatGiB(variant.checkpointBytes)} (${meta.primaryShardCount ?? 1} ${(meta.primaryShardCount ?? 1) === 1 ? "file" : "files"})${
+                                (meta.weightBuckets?.optionalModuleBytes ?? 0) > 0
+                                  ? ` + ${formatGiB(meta.weightBuckets!.optionalModuleBytes)} optional`
+                                  : ""
+                              }`
+                            : variant.checkpointBytes !== null
+                              ? `Disk size: ${formatGiB(variant.checkpointBytes)}`
+                              : variant.note}
                         </p>
                       </button>
                     );
@@ -3351,11 +3438,11 @@ export function HardwareSelector({
                       <div className="flex flex-col justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3.5 py-2.5 text-xs sm:flex-row sm:items-center">
                         <div className="min-w-0">
                           <p className="font-semibold text-[var(--text-primary)]">
-                            Get {selLabel}
+                            {isOfficial ? "Download files" : `Get ${selLabel}`}
                           </p>
                           <p className="text-[11px] text-[var(--text-muted)]">
                             {isOfficial
-                              ? "Included in this repository"
+                              ? "Official repo files"
                               : `Community ${formatTag} build or Ollama / llama.cpp`}
                           </p>
                         </div>
