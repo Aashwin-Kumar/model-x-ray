@@ -1549,6 +1549,7 @@ export function evaluatePerformanceEvidence(params: {
     totalParameters,
     activeParameters,
     kvCacheBytes,
+    backend,
     gpuCount,
   });
 

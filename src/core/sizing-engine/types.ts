@@ -13,6 +13,19 @@ export type ConfidenceTag =
   | "ESTIMATED_RANGE"
   | "ESTIMATED_FALLBACK";
 
+export function formatConfidenceLabel(tag: ConfidenceTag): string {
+  switch (tag) {
+    case "MEASURED":
+      return "Measured";
+    case "CALCULATED":
+      return "Calculated";
+    case "ESTIMATED_RANGE":
+      return "Estimated range";
+    case "ESTIMATED_FALLBACK":
+      return "Estimated fallback";
+  }
+}
+
 export type BinaryInspectionStatus =
   | "verified"
   | "partial"

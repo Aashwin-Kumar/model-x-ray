@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   bucketTensorsByStructure,
   calculateCpuPrefillWarning,
+  calculateDecodeSpeedRange,
   calculateDispatchedKvAndState,
   classifyCanonicalHeadroom,
   evaluateBackendsForOsAndPreset,
@@ -9,6 +10,7 @@ import {
   extractLayerArchitectureDispatch,
   fetchSafetensorsHeaderDetailed,
   findCanonicalDevicePreset,
+  formatConfidenceLabel,
   getCanonicalPresetsForOs,
   getKvBytesPerElement,
   getMemoryInputLabels,
@@ -1336,5 +1338,104 @@ describe("Mandatory Ground-Truth Regression Suite (core/sizing-engine)", () => {
     expect(l4Fit.diagnosticStatus).toBe("COMPATIBLE");
     expect(l4Fit.outcome).toBe("compatible");
     expect(l4Fit.outcomeLabel).toBe("Compatible");
+  });
+
+  it("Decode Speed at High Context & KV Toggles + Human-Readable Confidence Labels", () => {
+    // 1. NVIDIA T4 (320 GB/s, transformers, Turing SM 7.5) with 1.4 GiB weights + 1.51 GiB KV/state:
+    //    Theoretical 100% ceiling = 320 / ((1.4 + 1.51) * 1.07374) ≈ 102.4 tok/s.
+    //    With full KV + state read and transformers + Turing SM 7.5 penalty, speed MUST be significantly below ~102 tok/s!
+    const weightsBytes = Math.round(1.4 * 1024 ** 3);
+    const kvBytes = Math.round(1.45 * 1024 ** 3);
+    const stateBytes = Math.round(0.06 * 1024 ** 3);
+
+    const t4Speed = calculateDecodeSpeedRange({
+      bandwidthGBpsMin: 320,
+      bandwidthGBpsMax: 320,
+      efficiencyFactorRange: [0.65, 0.82],
+      memoryType: "GDDR6",
+      residentWeightBytes: weightsBytes,
+      totalParameters: 1_500_000_000,
+      activeParameters: 1_500_000_000,
+      kvCacheBytes: kvBytes,
+      recurrentStateBytes: stateBytes,
+      backend: "transformers",
+      architecture: "nvidia-turing",
+      hasFlashAttn: false,
+    });
+    expect(t4Speed).not.toBeNull();
+    expect(t4Speed!.activeBytesPerToken).toBe(weightsBytes + kvBytes + stateBytes);
+    expect(t4Speed!.tokPerSecMax).toBeLessThan(65);
+    expect(t4Speed!.tokPerSecMin).toBeGreaterThanOrEqual(30);
+    expect(t4Speed!.formulaText).toContain("pre-Ampere SM < 8.0 penalty");
+
+    // 2. Switching KV precision (FP16 -> Q8 -> Q4) at high context updates BOTH KV memory and decode speed range
+    const qwen3Meta: HfModelApiResponse = {
+      id: "Qwen/Qwen3-4B",
+      author: "Qwen",
+      sha: "kv-speed-toggle-sha",
+      pipeline_tag: "text-generation",
+      library_name: "transformers",
+      safetensors: {
+        total: 4_022_000_000,
+        parameters: { BF16: 4_022_000_000 },
+      },
+      siblings: [
+        { rfilename: "model-00001-of-00002.safetensors", size: 8_044_000_000 },
+      ],
+    };
+    const qwen3Config: HfConfigJson = {
+      architectures: ["Qwen3ForCausalLM"],
+      model_type: "qwen3",
+      num_hidden_layers: 36,
+      hidden_size: 2560,
+      num_attention_heads: 32,
+      num_key_value_heads: 8,
+      head_dim: 128,
+      max_position_embeddings: 131_072,
+    };
+    const verified = extractVerifiedModelMetadata(qwen3Meta.id, qwen3Meta, qwen3Config);
+
+    const fp16Run = evaluateHardwareCompatibility(verified, "llm", {
+      platformId: "workstation-cloud",
+      devicePresetId: "cloud-l4-24",
+      installedMemoryGiB: 24,
+      backend: "llama.cpp",
+      variantId: "theoretical-q4",
+      contextTokens: 65_536,
+      kvPrecision: "fp16",
+    });
+    const q8Run = evaluateHardwareCompatibility(verified, "llm", {
+      platformId: "workstation-cloud",
+      devicePresetId: "cloud-l4-24",
+      installedMemoryGiB: 24,
+      backend: "llama.cpp",
+      variantId: "theoretical-q4",
+      contextTokens: 65_536,
+      kvPrecision: "q8",
+    });
+    const q4Run = evaluateHardwareCompatibility(verified, "llm", {
+      platformId: "workstation-cloud",
+      devicePresetId: "cloud-l4-24",
+      installedMemoryGiB: 24,
+      backend: "llama.cpp",
+      variantId: "theoretical-q4",
+      contextTokens: 65_536,
+      kvPrecision: "q4",
+    });
+
+    expect(fp16Run.memory.kvCacheBytes!).toBeGreaterThan(q8Run.memory.kvCacheBytes!);
+    expect(q8Run.memory.kvCacheBytes!).toBeGreaterThan(q4Run.memory.kvCacheBytes!);
+    expect(q8Run.bandwidthEstimate!.tokPerSecMax).toBeGreaterThan(
+      fp16Run.bandwidthEstimate!.tokPerSecMax
+    );
+    expect(q4Run.bandwidthEstimate!.tokPerSecMax).toBeGreaterThan(
+      q8Run.bandwidthEstimate!.tokPerSecMax
+    );
+
+    // 3. Confidence enum formatting produces human-readable UI labels
+    expect(formatConfidenceLabel("ESTIMATED_RANGE")).toBe("Estimated range");
+    expect(formatConfidenceLabel("MEASURED")).toBe("Measured");
+    expect(formatConfidenceLabel("CALCULATED")).toBe("Calculated");
+    expect(formatConfidenceLabel("ESTIMATED_FALLBACK")).toBe("Estimated fallback");
   });
 });

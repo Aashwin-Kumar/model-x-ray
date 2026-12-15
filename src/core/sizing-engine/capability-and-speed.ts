@@ -130,6 +130,10 @@ export function calculateDecodeSpeedRange(params: {
   readonly totalParameters: number | null;
   readonly activeParameters: number | null;
   readonly kvCacheBytes: number;
+  readonly recurrentStateBytes?: number;
+  readonly backend?: InferenceBackendId;
+  readonly architecture?: CanonicalDevicePreset["architecture"];
+  readonly hasFlashAttn?: boolean;
   readonly gpuCount?: number;
   readonly isCpuOffload?: boolean;
   readonly requiresSoftwareDequant?: boolean;
@@ -144,6 +148,10 @@ export function calculateDecodeSpeedRange(params: {
     totalParameters,
     activeParameters,
     kvCacheBytes,
+    recurrentStateBytes = 0,
+    backend,
+    architecture,
+    hasFlashAttn,
     gpuCount = 1,
     isCpuOffload = false,
     requiresSoftwareDequant = false,
@@ -173,20 +181,35 @@ export function calculateDecodeSpeedRange(params: {
       : 1;
 
   const activeWeightBytes = Math.max(100_000_000, Math.round(residentWeightBytes * activeRatio));
-  // Conservative per-token KV read at ~50% of active context window
-  const kvReadBytesPerToken = Math.max(0, Math.round(kvCacheBytes * 0.5));
-  const activeBytesPerToken = activeWeightBytes + kvReadBytesPerToken;
+  const kvReadBytesPerToken = Math.max(0, Math.round(kvCacheBytes));
+  const stateReadBytesPerToken = Math.max(0, Math.round(recurrentStateBytes));
+  const activeBytesPerToken =
+    activeWeightBytes + kvReadBytesPerToken + stateReadBytesPerToken;
 
   const activeGBPerToken = Math.max(0.1, activeBytesPerToken / 1_000_000_000);
   const activeWeightGiB = Math.max(0.1, bytesToGiB(activeWeightBytes, 2));
 
   let [effMin, effMax] = efficiencyFactorRange;
+  const isPreAmpereNvidia =
+    architecture === "nvidia-turing" ||
+    (hasFlashAttn === false && Boolean(architecture?.startsWith("nvidia-")));
+
   if (isCpuOffload) {
     effMin = 0.15;
     effMax = 0.28;
   } else if (requiresSoftwareDequant) {
     effMin = Math.min(effMin, 0.35);
     effMax = Math.min(effMax, 0.52);
+  } else if (backend === "transformers") {
+    // PyTorch transformers / SDPA achieves lower sustained bandwidth utilization than fused CUDA kernels
+    effMin = Math.min(effMin, 0.5);
+    effMax = Math.min(effMax, 0.65);
+  }
+
+  if (!isCpuOffload && isPreAmpereNvidia) {
+    // Additional penalty on pre-Ampere GPUs (e.g., Turing SM 7.5) lacking FlashAttention-2 and native BF16
+    effMin = Math.round(effMin * 0.78 * 100) / 100;
+    effMax = Math.round(effMax * 0.78 * 100) / 100;
   }
 
   const rawMin = (effBwMin * effMin) / activeGBPerToken;
@@ -207,11 +230,15 @@ export function calculateDecodeSpeedRange(params: {
     effBwMin === effBwMax ? `${effBwMax} GB/s` : `${effBwMin}–${effBwMax} GB/s`;
   const kvPart =
     kvReadBytesPerToken > 0
-      ? ` + ${formatMemoryAuto(kvReadBytesPerToken)} KV read`
+      ? ` + ${formatMemoryAuto(kvReadBytesPerToken)} KV`
+      : "";
+  const statePart =
+    stateReadBytesPerToken > 0
+      ? ` + ${formatMemoryAuto(stateReadBytesPerToken)} state`
       : "";
 
   const formulaText =
-    `[${bwLabel} × ${effMinPct}–${effMaxPct}% eff.] ÷ (${activeWeightGiB} GiB active weights${kvPart}) = ${tokPerSecMin}–${tokPerSecMax} tok/s${isCpuOffload ? " (PCIe/RAM offload penalty)" : ""}${memoryType ? ` · ${memoryType}` : ""}`;
+    `[${bwLabel} × ${effMinPct}–${effMaxPct}% eff.] ÷ (${activeWeightGiB} GiB active weights${kvPart}${statePart}) = ${tokPerSecMin}–${tokPerSecMax} tok/s${isCpuOffload ? " (PCIe/RAM offload penalty)" : ""}${isPreAmpereNvidia ? " (pre-Ampere SM < 8.0 penalty)" : ""}${memoryType ? ` · ${memoryType}` : ""}`;
 
   return {
     tokPerSecMin,
@@ -220,7 +247,7 @@ export function calculateDecodeSpeedRange(params: {
     bandwidthGBpsMax: effBwMax,
     efficiencyRange: [effMin, effMax],
     activeWeightBytes,
-    kvReadBytesPerToken,
+    kvReadBytesPerToken: kvReadBytesPerToken + stateReadBytesPerToken,
     activeBytesPerToken,
     activeWeightGiB,
     memoryTypeNote: isGenericBandwidthRange ? "DDR4–DDR5 range" : memoryType,

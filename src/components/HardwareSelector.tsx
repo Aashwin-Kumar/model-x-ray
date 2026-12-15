@@ -42,6 +42,7 @@ import {
   inferOsFromPresetId,
   type ClientOsFamily,
 } from "@/lib/analyzer/platform-detection";
+import { formatConfidenceLabel } from "@/core/sizing-engine";
 import {
   evaluateBackendsForOsAndPreset,
   findDevicePreset,
@@ -350,7 +351,7 @@ function TokPerSecTooltip({
           className="absolute bottom-full right-0 z-30 mb-2 w-80 max-w-[calc(100vw-3rem)] rounded-lg border border-[var(--border-hover)] bg-[var(--bg-elevated)] p-3 text-left font-sans text-xs font-normal leading-relaxed text-[var(--text-secondary)] shadow-xl"
         >
           <span className="font-tech mb-1 block text-[10px] font-semibold uppercase tracking-wider text-[var(--text-primary)]">
-            Bandwidth-bound decode formula [ESTIMATED_RANGE]
+            Bandwidth-bound decode formula (Estimated range)
           </span>
           <span className="font-tech tabular-nums text-[11px] text-[var(--text-secondary)]">
             {formulaText}
@@ -2445,7 +2446,7 @@ export function HardwareSelector({
                         formulaText={compatibility.bandwidthEstimate.formulaText}
                       />{" "}
                       <span className="text-[var(--text-muted)]">
-                        · ESTIMATED_RANGE
+                        · Estimated range
                       </span>
                     </dd>
                   </div>
@@ -2690,10 +2691,10 @@ export function HardwareSelector({
                             ) ·{" "}
                             {compatibility.audit.headerInspectionStatus === "failed" ||
                             compatibility.audit.headerInspectionStatus === "partial"
-                              ? "ESTIMATED_FALLBACK"
+                              ? formatConfidenceLabel("ESTIMATED_FALLBACK")
                               : compatibility.memory.checkpointStorageBasis === "measured"
-                                ? "MEASURED"
-                                : "ESTIMATED_RANGE"}
+                                ? formatConfidenceLabel("MEASURED")
+                                : formatConfidenceLabel("ESTIMATED_RANGE")}
                           </span>
                         </div>
                         <div className="mt-0.5 text-[10px] text-[var(--text-muted)]">
@@ -2912,7 +2913,7 @@ export function HardwareSelector({
                               {item.label}
                             </span>
                             <span className="font-tech rounded border border-[var(--border-subtle)] bg-[var(--bg-card)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--text-secondary)]">
-                              {item.confidence}
+                              {formatConfidenceLabel(item.confidence)}
                             </span>
                           </div>
                           <p className="break-words text-[var(--text-secondary)]">{item.detail}</p>
@@ -2983,8 +2984,8 @@ export function HardwareSelector({
                         role="alert"
                         className="rounded-xs border border-[var(--warn-border)] bg-[var(--warn-soft)] px-3 py-2 text-[11px] leading-relaxed text-[var(--warn-text)]"
                       >
-                        <span className="font-tech font-bold uppercase tracking-wider">
-                          ESTIMATED_FALLBACK ·{" "}
+                        <span className="font-tech font-bold tracking-wider">
+                          Estimated fallback ·{" "}
                         </span>
                         <span>{compatibility.audit.headerInspectionReason}</span>
                       </div>
@@ -3073,7 +3074,7 @@ export function HardwareSelector({
                                       : "bg-[#f5b72a]/12 text-[#f5b72a]"
                                 }`}
                               >
-                                {row.confidence}
+                                {formatConfidenceLabel(row.confidence)}
                               </span>
                               <span className="font-bold text-[var(--text-primary)]">
                                 {row.valueDisplay}

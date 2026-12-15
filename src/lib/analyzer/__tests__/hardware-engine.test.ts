@@ -71,7 +71,7 @@ describe("hardware-engine & hardware-advisor", () => {
 
     const mac = result.tiers.find((t) => t.tierId === "apple-silicon");
     expect(mac?.level).toBe("smooth");
-    expect(mac?.estimatedTokPerSec).toBeGreaterThan(50);
+    expect(mac?.estimatedTokPerSec).toBeGreaterThan(35);
   });
 
   it("dynamically recalculates verdict, precision, speed, and safe context when user changes platform or memory", () => {
@@ -150,7 +150,7 @@ describe("hardware-engine & hardware-advisor", () => {
       appleChipTier: "pro",
     });
     expect(mac24.chosenFormatTitle).toContain("8-bit");
-    expect(mac24.estimatedTokPerSec).toBeGreaterThan(20);
+    expect(mac24.estimatedTokPerSec).toBeGreaterThanOrEqual(20);
     expect(mac24.safeContextTokens).toBeGreaterThan(8000);
 
     // 32 GB Dedicated GPU (e.g. RTX 5090: no arbitrary 24 GB cap!) -> fits 16-bit natively at very high speed
